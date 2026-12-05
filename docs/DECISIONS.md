@@ -639,3 +639,43 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 3. 擋兩次或 merger 判定語意衝突 → 發頁給主線(`audience: "main"`,不推播、不提醒使用者)。修正者不再被叫去合併 main,
    測試稽核只看它自己的一般 commit;拒絕訊息列出被算進去的行與來源 commit。
 4. 主線審查時退回一次(實測：第一版區塊內接受任何數字變體，能把測試的 5 改成 6),收緊後才合入。
+
+## D-133(2026-12-05)issue #70、#68、#69:一組只一個 fixer;等額度的那輪不算;branch 已修好可直接送回 regression
+使用者原話:「等這些完成 你自己去通知T那邊更新 然後請他繼續工作」(#68–#73 由使用者的 T 主線代為提出並轉交)
+1. 實測(T 回報):g153 有三個 `auto_fixer` 同時醒來、在同一個 worktree 跑 agent;重啟 controller 把一輪從沒起過 agent 的 r2 變成用掉的一輪;
+   主線自己修好 int/g153 後，`ready` 拒絕 fixing 的組。
+2. 做法:每組一把 flock(`<worktrees>/locks/fixer-<gid>.lock`),fixer 從頭拿到尾;controller 起 fixer 時給一個 claim,fixer 在起 agent 前、
+   等額度/登入的每次 poll 都確認「組是 fixing、輪次相符、claim 是我的」,不是就 exit 5(不寫 pool、不起 agent)。
+   不靠掃程序、不用名稱比對殺程序(CLAUDE.md 重啟規則不變)。
+3. 這些情況那一輪不算(fix_round 退一):exit 5(讓位)、exit 6(branch 已超過量測的 sha,直接回 regression)、
+   fixer 在等額度時結束且 branch 還在這輪起點(同一輪號重來，不暫停、不發頁)。這推翻 #32 舊測試「SIGTERM 等待中那輪算數」的預期。
+4. `actl tickets ready gN` 也接受 fixing 的組(或等開下一輪的 pr 組),條件：branch 是量測 sha 的後代且不相等、fixer 的 agent 沒在跑。
+   通過後該輪不算、回 regression,fix 輪數不歸零(那輪沒算;D-050 輪數跨重啟不歸零)。agent 正在跑時拒絕(預設的安全做法)。
+5. 等額度的 fixer 每個 poll 重新探帳號鏈，鏈上有帳號解除(login-ok、probe、no-credit 到期)就提早醒來、從鏈首重來。
+6. 推論(未實測):#68 的根因可能是 macOS 上 `boot_id` 變動讓 stamp 被判死;鎖的接管不依賴 stamp,regression/release job 的同類風險另開票。
+   升級前起的舊版 fixer 不拿鎖，新 controller 管不到，要手動停一次。
+
+## D-134(2026-12-05)issue #71:agent 不准整份讀大檔，工具輸出設上限(預設開)
+使用者原話：同 D-133。
+1. 實測(T 回報):307 次 claude run 只用了 2 次 subagent;一個 `sed` 印 78 KB、一次整份 Read 28 KB,之後每輪都帶著。
+2. 做法:claude run 的 `--settings` 加 PreToolUse hook(`devloop/hooks/large_read.py`):不帶範圍的 Read、單純的 `cat`,檔案超過
+   `devloop.large_read_bytes`(預設 20000)就擋，理由附 `grep -n` 讀區段的做法與 DELEGATE_LINE;subagent 內不擋;擋的紀錄寫 `agent-<n>.hook.jsonl`。
+   `devloop.bash_max_output`(預設 15000)→ claude 的 `BASH_MAX_OUTPUT_LENGTH`,codex 的 `tool_output_token_limit`(字元數 ÷ 4);agy 沒有對應設定，doctor 會說。
+3. 預設就開，改變所有專案的行為:issue 明確要求(20 KB、15000)。null 或 0 關閉。
+4. 推論(未實測):codex 的換算可能比 codex 自己的預設緊(codex 預設值沒查到);效果要看 #73 的指標。
+
+## D-135(2026-12-05)issue #73:一張票 = 使用者看得到的一件事;一次需求超過 10 張要寫理由;記每個需求的 token
+使用者原話：同 D-133。
+1. 實測(T 回報):一個需求開了 34 張票;8 天裡開題、驗證、審查佔約六成 token。
+2. 做法：開題者規則改成「先合併再拆」:同一需求、同一畫面、能一起驗的放一張;只有能單獨落地且本身大，或 DAG 需要時才拆。
+   `devloop.max_tickets_per_request`(預設 10,null 關閉):超過就要 `split_reason`,沒有就退回一次，理由印在 created 頁。
+3. 每張票記 `request_id`(只有開題路徑寫);每次 run 的 cost 記 `turns`、`peak_context_tokens`、`top_tool_results`(CLI 沒給就是 null,不猜)。
+   `actl tickets usage`、`api/usage` 的 `breakdown`、看板 Token 分頁：每個需求、每張落地票、每個角色的 token,每次 run 的輪數與峰值 context。
+4. 群組層級的 merger/fixer/regression 花費歸在 `outside_requests`,不平攤到票上(平攤的方法本身是推論)。
+
+## D-136(2026-12-05)issue #72:測試 helper 進 code map,專案測試指南進 prompt
+使用者原話：同 D-133。
+1. 實測(T 回報):verifier 每張票都整份讀 28 KB 的 harness 檔，只為了知道函式簽名。
+2. 做法:`tests.helpers`(路徑或 glob):這些檔在 code map 尾端列出公開函式、class、方法的簽名與 docstring 第一行(即使在 test root 裡);
+   每檔 40 項、整段 12000 字元。`tests.guide`(repo 內的檔):放進 verifier 與 worker 的 prompt,8000 字元截斷。
+   內容屬於專案,KeepDAG 只讀檔;doctor 檢查兩個 key。驗證者獨立出題的規則不變。

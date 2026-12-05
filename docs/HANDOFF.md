@@ -947,3 +947,14 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
      之後沒有程序持有那個鎖)→ 下一輪 `commit -a` 失敗 → 票 stuck error/env。修法:`abort_in_progress` 先刪 worktree 的 stale `index.lock`
      (它的呼叫點都在該票的 agent 結束之後)。負載下 2/96 → 0/96。
 - 全套 2819 過。重現方法：同一個測試 `xargs -P 12` 跑 48–96 次。
+
+## 2026-12-05 issue #68–#73(D-133–D-136)
+- T 主線代使用者轉交六張 issue,分四條線由 subagent 在 worktree 做，主線逐項驗收後合入:
+  #70/#68/#69 fixer 生命週期(組鎖 + claim、exit 5/6、等額度那輪不算、`ready` 接受 fixing 組、等額度時重探帳號鏈);
+  #71 大檔 hook(`devloop/hooks/large_read.py`)與輸出上限;#72 `tests.helpers`/`tests.guide`;#73 開題合併規則、每需求上限、run 指標與 `actl tickets usage`。
+- 合併時補了一個整合漏洞:#71 的 `test_context_limits` 沒進 `board/config.json` 的測試對照表(test_groups 擋下)。全套 2905 過、2 略過。
+- 待使用者裁示(目前是安全預設):fixer agent 正在跑時 `ready` 拒絕;`ready` 不歸零 fix 輪數;codex 上限用字元 ÷ 4。
+- 另開題候選:macOS `boot_id` 是否穩定(#68 的推論根因，同樣可能誤判 regression/release job)。
+- T 要做的(已整理成訊息):先問使用者後停掉舊版孤兒 fixer(依 pid)→ 拉 A、`actl check`、只重啟 controller → g153 可 `actl tickets ready g153`;
+  `tests` 加 `helpers`、`guide` 兩個 key 並 commit `docs/TESTING-CASES.md`。
+- 這個雲端 session 傳不了訊息到使用者電腦上的 session(平台信任限制;核准因請求紀錄過長沒被計入),也推不了 tag(proxy 擋)。
