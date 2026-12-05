@@ -67,6 +67,17 @@ hooks); then rename the clone to `../keepdag`. Step by step:
   The merger runs the shared chain unless `devloop.agents.merger` is set.
 - A refused fix round's line for a test file names the lines counted against it and the commit or
   merge each came from (#63).
+- The merge audit takes numbers only as sums or shifts (#67 review): inside a conflict hunk a line
+  may change only its numbers, to `ours + theirs - base` (its shape on one line each of base, ours
+  and theirs) or, on a line one side added, by a step the other side moved a counter of the file by;
+  a line both sides changed the same way may become only the sum of both changes. Any other number
+  is refused, naming the line and its numbers.
+- A clean merge of main that takes a test line both sides changed the same way (a counter both
+  bumped from 108 to 109, which git merges as 109) is no longer committed at once: the controller
+  sends the group to a fix round, where the merger reviews each such line (two increments: the sum;
+  the same value twice: leave it). Phase `explore` still commits git's merge.
+- The merger gets role memory (`memory/role/merger.md`) and may hand in lessons, like the fixer.
+- The board labels a page for the main session 「給主線」, on its card and in the inbox list.
 
 ## [0.1.0] - 2026-12-04
 

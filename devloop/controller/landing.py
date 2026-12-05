@@ -63,7 +63,7 @@ class LandingMixin:
                 self.set_group(gid, "pr", "branch moved after verification: verify again")
                 return
             why = self.main_event(kind, old, g["branch"])
-            if kind != "conflict":              # clean: verify the merged branch, no fix round
+            if kind not in ("conflict", "review"):  # clean: verify the merged branch, no fix round
                 self.set_group(gid, "pr", why + "; verify again", drop=("verified_sha",), main_tried=old)
                 return
             self.set_group(gid, None, why, main_tried=old)

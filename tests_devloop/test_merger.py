@@ -193,6 +193,141 @@ class MergeAuditUnits(GitIsolatedCase):
         self.assertEqual(merging.finish(self.g, again), [])
         self.assertEqual(merging.audit(self.g, self.g.sha("HEAD"), again), [])
 
+    # ---- numbers inside a hunk: a sum or a shift by the other side's step, never any number
+
+    COUNTER = "A = 0\nN = %d\nZ = 0\n"
+
+    def counter_conflict(self):
+        self.sides({"t/test_n.py": self.COUNTER % 5}, {"t/test_n.py": self.COUNTER % 7},
+                   {"t/test_n.py": self.COUNTER % 6})
+        return self.conflict()
+
+    def test_a_sum_in_a_hunk_passes(self):
+        snap = self.counter_conflict()
+        self.assertEqual(self.resolve(snap, {"t/test_n.py": self.COUNTER % 8}), [])
+
+    def test_a_number_in_a_hunk_that_is_not_the_sum_is_refused(self):
+        snap = self.counter_conflict()
+        found = self.resolve(snap, {"t/test_n.py": self.COUNTER % 9})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("t/test_n.py: conflict hunk 1:", found[0])
+        self.assertIn("'N = 9'", found[0])
+        self.assertIn("ours 6 + theirs 7 - base 5 = 8", found[0])
+
+    CALLS = "CHECKS = (\n    check(a, 1),\n%s)\n"
+
+    def test_an_arbitrary_number_on_a_line_one_side_added_is_refused(self):
+        # the merger turns the group's new `check(x, 5)` into 6: main applied no step in this file
+        self.sides({"t/test_c.py": self.CALLS % ""}, {"t/test_c.py": self.CALLS % "    check(m, 2),\n"},
+                   {"t/test_c.py": self.CALLS % "    check(x, 5),\n"})
+        snap = self.conflict()
+        self.assertEqual(self.resolve(snap, {"t/test_c.py": self.CALLS % "    check(x, 5),\n    check(m, 2),\n"}), [])
+        git(self.tmp, "reset", "-q", "--hard", self.ours)
+        snap = self.conflict()
+        found = self.resolve(snap, {"t/test_c.py": self.CALLS % "    check(x, 6),\n    check(m, 2),\n"})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("t/test_c.py: conflict hunk 1:", found[0])
+        self.assertIn("check(x, 6)", found[0])
+        self.assertIn("ours' 'check(x, 5),'", found[0])
+        self.assertIn("theirs changed no counter in this file", found[0])
+
+    def test_63_prose_shifted_by_a_step_the_other_side_did_not_take_is_refused(self):
+        snap = self.route_conflict()
+        found = self.resolve(snap, {"demo/test_routes.py": self.routes(
+            [MAIN_DOC, GROUP_DOC.replace("(108 -> 109, 148 -> 149)", "(110 -> 111, 150 -> 151)")],
+            [MAIN_ROUTE, GROUP_ROUTE], 110, 150)})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("demo/test_routes.py: conflict hunk 1:", found[0])
+        self.assertIn("(110 -> 111, 150 -> 151)", found[0])
+        self.assertIn("by +2", found[0])
+        self.assertIn("theirs moved counters in this file only by +1", found[0])
+
+    # ---- a line both sides changed the same way (git took it once): only the sum
+
+    def test_63_a_bumped_counter_may_only_become_the_sum(self):
+        snap = self.route_conflict()
+        found = self.resolve(snap, {"demo/test_routes.py": self.routes(
+            [MAIN_DOC, GROUP_DOC], [MAIN_ROUTE, GROUP_ROUTE], 111, 150)})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("self.assertEqual(len(ROUTES), 111)", found[0])
+        self.assertIn("self.assertEqual(len(ROUTES), 110)", found[0])
+
+    def test_a_bumped_line_without_one_base_line_of_its_shape_may_not_change(self):
+        tail = "\n\n\n\nX = %d\nY = 0\nX = 1\n"
+        self.sides({"t/test_c.py": self.TUPLE % "" + tail % 1},
+                   {"t/test_c.py": self.TUPLE % "    \"main_line\",\n" + tail % 2},
+                   {"t/test_c.py": self.TUPLE % "    \"group_line\",\n" + tail % 2})
+        snap = self.conflict()
+        both = self.TUPLE % "    \"group_line\",\n    \"main_line\",\n"
+        self.assertEqual(self.resolve(snap, {"t/test_c.py": both + tail % 2}), [])
+        git(self.tmp, "reset", "-q", "--hard", self.ours)
+        snap = self.conflict()
+        found = self.resolve(snap, {"t/test_c.py": both + tail % 3})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("not git's own merge result", found[0])
+        self.assertIn("X = 3", found[0])
+
+    # ---- a clean merge that took a test line both sides bumped is reviewed, not committed
+
+    @staticmethod
+    def is_test(path):
+        from core.cases import is_test_path
+        return is_test_path(path)
+
+    def bumped_clean(self, path):
+        self.sides({path: "N = 108\nM = 1\n", "a.txt": "a\n"}, {path: "N = 109\nM = 1\n", "a.txt": "main\n"},
+                   {path: "N = 109\nM = 1\n", "b.txt": "group\n"})
+        return merging.start(self.g, self.main, review=self.is_test)
+
+    def test_a_clean_merge_with_a_counter_both_sides_bumped_in_a_test_is_a_review(self):
+        kind, snap = self.bumped_clean("t/test_n.py")
+        self.assertEqual(kind, "review", snap)
+        self.assertEqual(sorted(snap.conflicts), ["t/test_n.py"])
+        self.assertEqual(snap.conflicts["t/test_n.py"]["review"],
+                         [{"line": "N = 109", "base": "N = 108", "sum": "N = 110"}])
+        self.assertEqual(git(self.tmp, "rev-parse", "HEAD"), self.ours, "nothing is committed yet")
+        self.assertEqual(self.resolve(snap, {"t/test_n.py": "N = 110\nM = 1\n"}), [])
+        self.assertEqual(git(self.tmp, "show", "HEAD:a.txt"), "main")
+
+    def test_a_review_may_leave_the_line_as_git_merged_it(self):
+        kind, snap = self.bumped_clean("t/test_n.py")
+        self.assertEqual(self.resolve(snap, {}), [])
+        self.assertEqual(git(self.tmp, "show", "HEAD:t/test_n.py"), "N = 109\nM = 1")
+
+    def test_a_review_refuses_any_other_number(self):
+        kind, snap = self.bumped_clean("t/test_n.py")
+        found = self.resolve(snap, {"t/test_n.py": "N = 111\nM = 1\n"})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("N = 111", found[0])
+        self.assertIn("N = 110", found[0])
+        git(self.tmp, "reset", "-q", "--hard", self.ours)
+        kind, snap = merging.start(self.g, self.main, review=self.is_test)
+        found = self.resolve(snap, {"t/test_n.py": "N = 109\nM = 2\n"})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("M = 2", found[0])
+
+    def test_a_clean_merge_bumping_a_line_outside_the_tests_is_committed(self):
+        kind, sha = self.bumped_clean("app.py")
+        self.assertEqual(kind, "clean")
+        self.assertEqual(git(self.tmp, "show", "%s:app.py" % sha), "N = 109\nM = 1")
+
+    def test_a_clean_merge_without_bumped_lines_is_committed(self):
+        self.sides({"t/test_n.py": "N = 108\n", "a.txt": "a\n"}, {"a.txt": "main\n"},
+                   {"t/test_n.py": "N = 109\n"})
+        kind, sha = merging.start(self.g, self.main, review=self.is_test)
+        self.assertEqual(kind, "clean")
+
+    def test_a_conflicted_merge_also_reviews_a_test_git_merged_itself(self):
+        self.sides({"t/test_c.py": self.TUPLE % "", "t/test_n.py": "N = 108\n"},
+                   {"t/test_c.py": self.TUPLE % "    \"main_line\",\n", "t/test_n.py": "N = 109\n"},
+                   {"t/test_c.py": self.TUPLE % "    \"group_line\",\n", "t/test_n.py": "N = 109\n"})
+        kind, snap = merging.start(self.g, self.main, review=self.is_test)
+        self.assertEqual(kind, "conflict", snap)
+        self.assertEqual(sorted(snap.conflicts), ["t/test_c.py", "t/test_n.py"])
+        self.assertNotIn("t/test_n.py", snap.index)
+        self.assertEqual(self.resolve(snap, {"t/test_c.py": self.TUPLE % "    \"group_line\",\n    \"main_line\",\n",
+                                             "t/test_n.py": "N = 110\n"}), [])
+
     def test_parse_reads_diff3_markers(self):
         text = "a\n<<<<<<< HEAD\no\n||||||| base\nb\n=======\nt\n>>>>>>> main\nz\n"
         parts = merging.parse(text)
@@ -314,6 +449,57 @@ class MergerLoop(LoopCase):
         self.assertEqual(git(self.proj, "show", "main:app.txt"), "worker\nmain")
 
 
+class ReviewLoop(LoopCase):
+    """Issue #67 review: main and the group bump the same counter in a test file the same way, so
+    git's merge is clean but takes the bump once; the merge step hands it to the merger as a review."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.pop("DEVLOOP_TICKET", None)
+        self.env.pop("DEVLOOP_GROUP", None)
+        os.makedirs(os.path.join(self.proj, "tests"))
+        with open(os.path.join(self.proj, "tests", "test_count.py"), "w") as fh:
+            fh.write("COUNT = 108\n")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "count")
+        self.env["FAKE_WORKER_FILES"] = json.dumps({"tests/test_count.py": "COUNT = 109\n", "w.txt": "w\n"})
+        self.env["FAKE_MAIN_DURING_FULL"] = json.dumps({"tests/test_count.py": "COUNT = 109\n", "m.txt": "m\n"})
+
+    def prompt(self):
+        with open(os.path.join(self.tmp, "wt", "runs", "fix", "g1", "r1", "merge-1", "prompt.md")) as fh:
+            return fh.read()
+
+    def test_the_merger_reviews_a_counter_both_sides_bumped(self):
+        self.env["FAKE_MERGER_FILES"] = json.dumps({"tests/test_count.py": "COUNT = 110\n"})
+        self.add(1)
+        self.plan(worker={"1": ["write_files"]}, merger={"g1": ["files"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        g = self.snap().groups["g1"]
+        self.assertEqual(self.state(1), "landed", g.get("history"))
+        self.assertEqual(git(self.proj, "show", "main:tests/test_count.py"), "COUNT = 110", [h.get("event") for h in g.get("history") or []])
+        prompt = self.prompt()
+        self.assertIn("## Lines to review", prompt)
+        self.assertIn("tests/test_count.py: `COUNT = 109` (merge base `COUNT = 108`; the sum: `COUNT = 110`)",
+                      prompt)
+        self.assertNotIn("diff3", prompt, "no conflict hunks to explain")
+        self.assertIn("## What earlier agents learned", prompt)
+        self.assertIn("Role memory: merger", prompt)
+        self.assertTrue(any("reviewed by the merger (attempt 1), audit passed" in h.get("event", "")
+                            for h in g.get("history") or []), g.get("history"))
+
+    def test_a_review_that_sets_another_number_is_refused(self):
+        self.env["FAKE_MERGER_FILES"] = json.dumps({"tests/test_count.py": "COUNT = 111\n"})
+        self.add(1)
+        self.plan(worker={"1": ["write_files"]}, merger={"g1": ["files"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        rows = [r for r in self.snap().inbox.values() if r["kind"] == "decision"]
+        self.assertEqual(len(rows), 1, self.snap().inbox)
+        self.assertEqual(rows[0].get("audience"), "main")
+        self.assertIn("COUNT = 111", rows[0]["text"])
+
+
 INV = '''"""Inventory.
 
 #0 adds a (0 -> 1)
@@ -411,3 +597,30 @@ class MainSessionPages(LoopCase):
         import tickets
         row = {"kind": "decision", "ref": "g1", "text": "t", "audience": "main"}
         self.assertEqual(tickets.page_lines("p1", row)[0], "* decision g1         p1  (for the main session)")
+
+
+class MainSessionBoard(unittest.TestCase):
+    """Issue #67: the board labels a page meant for the main session, on its card and in the inbox list."""
+
+    @staticmethod
+    def snap(row):
+        import types
+        page = dict({"kind": "decision", "ref": "g1", "at": "2026-01-01T00:00:00Z", "text": "t"}, **row)
+        return types.SimpleNamespace(tickets={}, groups={"g1": {"state": "stuck", "id": "g1"}},
+                                     inbox={"p1": page})
+
+    def test_a_main_session_card_is_labelled(self):
+        import board
+        card, = board.waiting_cards(self.snap({"audience": "main"}), 0)
+        self.assertEqual(card.get("audience"), "main")
+        out = board.render_card(card, (), None, False)
+        self.assertIn('data-audience="main"', out)
+        self.assertIn('<span class="audience">給主線</span>', out)
+        card, = board.waiting_cards(self.snap({}), 0)
+        self.assertNotIn("給主線", board.render_card(card, (), None, False))
+
+    def test_the_inbox_list_labels_a_main_session_page(self):
+        import board_render
+        self.assertEqual(board_render.page_head({"kind": "decision", "ref": "g1", "at": "t", "audience": "main"}),
+                         "decision · g1 · t · 給主線")
+        self.assertEqual(board_render.page_head({"kind": "decision", "ref": "g1", "at": "t"}), "decision · g1 · t")

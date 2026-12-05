@@ -228,16 +228,22 @@ MERGE_ATTEMPTS = 2       # issue #67: a refused merge is tried once more with th
 
 def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live):
     """Issue #67: bring main_sha into `branch` (checked out in g's worktree) before any fix.
-    A clean merge is committed as git made it. On a conflict the merger agent resolves the hunks
-    (at most MERGE_ATTEMPTS runs, the next one told why the last was refused) and
-    core.merging.audit checks its merge commit. Returns None when main is in (the branch has the
-    merge commit), else 3 after the decision page for the main session: a merge git refuses for
-    another reason, a `semantic` (or any other non-done) hand-in, every attempt refused. A refused
-    merge commit is kept under refs/devloop/refused/<gid>-r<rnd>-merge<attempt>; when it stops the
-    branch is back on its head from before the merge. Anything but a clean merge marks the round
-    (mark_agent_round): the controller counts it."""
+    A clean merge is committed as git made it, unless it took a line both sides changed the same
+    way in a test file (core.merging.start with the project's test roots): then, as on a
+    conflict, the merger agent resolves the hunks or reviews those lines (at most MERGE_ATTEMPTS
+    runs, the next one told why the last was refused) and core.merging.audit checks its merge
+    commit. Returns None when main is in (the branch has the merge commit), else 3 after the
+    decision page for the main session: a merge git refuses for another reason, a `semantic` (or
+    any other non-done) hand-in, every attempt refused. A refused merge commit is kept under
+    refs/devloop/refused/<gid>-r<rnd>-merge<attempt>; when it stops the branch is back on its head
+    from before the merge. Anything but a clean merge marks the round (mark_agent_round): the
+    controller counts it."""
     pre = g.sha("HEAD")
-    kind, got = merging.start(g, main_sha)
+    roots = casediff.test_roots(cfg)
+
+    def is_test(path):
+        return casediff.is_test_path(path, roots)
+    kind, got = merging.start(g, main_sha, review=is_test)
     if kind == "clean":
         _merge_event(pool, gid, "main %s merged into %s by git (clean)" % (main_sha[:12], branch), rnd)
         return None
@@ -245,7 +251,7 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live):
     feedback, kept = [], []
     for attempt in range(1, MERGE_ATTEMPTS + 1):
         if attempt > 1:
-            kind, got = merging.start(g, main_sha)
+            kind, got = merging.start(g, main_sha, review=is_test)
         if kind == "clean":             # cannot happen with the same two commits; it is git's own
             _merge_event(pool, gid, "main %s merged into %s by git (clean)" % (main_sha[:12], branch), rnd)
             return None
@@ -263,6 +269,7 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live):
         hand = pending.finish()
         live.clear()
         _record_cost(pool, gid, hand.cost)
+        memory.collect(pool, hand, "group %s merge r%d" % (gid, rnd))
         if g.current_branch() != branch:
             problems = ["the merger left %s" % branch]
         elif hand.kind == "done":
@@ -276,8 +283,10 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live):
             problems = ["no usable hand-in: %s" % (hand.problem() or "kind %r" % hand.kind)]
         if not problems:
             g.run("reset", "-q", "--hard")          # what the merger left uncommitted is not the merge
-            _merge_event(pool, gid, "main %s merged into %s by the merger (attempt %d), audit passed" % (
-                main_sha[:12], branch, attempt), rnd, conflicts=sorted(snap.conflicts)[:20])
+            how = "merged into %s by the merger" % branch if snap.hunked() else (
+                "merged into %s by git and reviewed by the merger" % branch)
+            _merge_event(pool, gid, "main %s %s (attempt %d), audit passed" % (main_sha[:12], how, attempt), rnd,
+                         conflicts=snap.hunked()[:20], reviewed=sorted(snap.reviewed())[:20])
             return None
         head = g.sha("HEAD")
         if head and head != pre:
@@ -305,11 +314,24 @@ def merger_values(cfg, group, gid, g, branch, main_sha, snap, members, feedback,
     if feedback:
         shown = ("## Your last attempt was refused\n\nThe merge was reset and started again. The audit "
                  "found:\n\n%s\n\n" % "\n".join("- " + p for p in feedback))
+    conflicts = ""
+    if snap.hunked():
+        conflicts = ("## Conflicts\n\ngit stopped on conflicts in:\n\n%s\n\nEach conflict is marked in the file "
+                     "in diff3 style: `<<<<<<<` this branch's lines, `|||||||` the lines of the merge base, "
+                     "`=======` %s's lines, `>>>>>>>`.\n\n" % (
+                         "\n".join("- %s" % p for p in snap.hunked()), cfg.main_branch))
+    review = ""
+    if snap.reviewed():
+        review = ("## Lines to review\n\nBoth sides changed these lines of test files the same way, and git "
+                  "took the change once:\n\n%s\n\n" % "\n".join(
+                      "- %s: `%s` (merge base `%s`; the sum: `%s`)" % (path, row["line"], row["base"], row["sum"])
+                      for path, rows in snap.reviewed().items() for row in rows))
     return {"group": gid, "branch": branch, "worktree": g.cwd, "main": cfg.main_branch, "main_sha": main_sha,
-            "conflicts": "\n".join("- %s" % p for p in sorted(snap.conflicts)),
+            "conflicts": conflicts, "review": review,
             "tickets_json": json.dumps([{k: m.get(k) for k in ("id", "title", "objective")} for m in members],
                                        indent=2, ensure_ascii=False),
             "ruling": ruling, "feedback": shown,
+            "memory": agents.MEMORY_MARK, "project_memory": memory.project_path(cfg),
             "test_cmd": "python3 %s <ids>" % os.path.join(LOOP, "run_tests.py"),
             "result_path": os.path.join(run_dir, "result.json")}
 

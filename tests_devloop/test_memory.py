@@ -1316,7 +1316,7 @@ class T18Acceptance(unittest.TestCase):
     """#18 / D-109: KeepDAG's memory/ is the seed of every project's memory; its own live
     memory is the default local repository (no devloop.memory in its config, .devloop/ ignored)."""
 
-    TRACKED = ("memory/role/consolidator.md", "memory/role/creator.md", "memory/role/fixer.md",
+    TRACKED = ("memory/role/consolidator.md", "memory/role/creator.md", "memory/role/fixer.md", "memory/role/merger.md",
                "memory/role/reviewer.md", "memory/role/verifier.md", "memory/role/worker.md",
                "memory/model/fable.md", "memory/model/opus.md", "memory/model/sonnet.md",
                "memory/project.md")
