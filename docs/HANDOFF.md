@@ -930,3 +930,9 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - #65:`testrun.cut_margin`、`DEADLINE_RE`、`enforced()`;T 的 adapter 要把沒跑完的層標 `finished: false`,並讓選中的層塞得進時限。
 - #66:`chain.start_wait`、`dispatch` 只派鏈首組;doctor/看板/api 顯示。
 - 全套 2771 過。#67(merger 角色)還在收緊數字稽核，沒合。
+
+## 2026-12-05 issue #67、#63(D-132)
+- 新:`devloop/core/merging.py`、`devloop/prompts/merger.md`、`memory/role/merger.md`、`tests_devloop/test_merger.py`(40)。
+  `auto_fixer.merge_main`、`controller/groups.merge_main` 都走 `merging.start`;main-audience 頁(`pool.MAIN`)。
+- 全套 2814 過,1 紅 T176 item3(負載下等落地逾時，單獨 3/3 過、整個模組過)→ 加進 #47。
+- T:更新 A、只重啟 controller;g153 若再被擋，頁上會列出被算的行。不需新設定(merger 用共用鏈)。
