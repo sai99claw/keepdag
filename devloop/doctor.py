@@ -7,7 +7,8 @@
 Prints the rows of `scripts/project_config.py doctor`, then one row per devloop.agents command
 that cannot start on this machine (checked against this shell's PATH), the devloop.sandbox
 setting with whether its program is on PATH (an error when it is on and missing, #44), the project
-phase in force (D-114), devloop.groups_in_parallel (#66), the devloop.availability probe run once (#53: its row count, or a warning
+phase in force (D-114), devloop.groups_in_parallel (#66), devloop.large_read_bytes and
+devloop.bash_max_output with what each agent CLI gets (#71), the devloop.availability probe run once (#53: its row count, or a warning
 with why it failed), a warning when the pool
 lies inside KeepDAG's checkout with no remote (#226), and a warning when the project's test
 files are not test files under its tests config (#50), in the same form; rc 1
@@ -130,6 +131,26 @@ def sandbox_rows(root, path=None, platform=None):
     except osx.OSFailure:
         return []
     return [sandbox.describe(cfg, path, platform)]
+
+
+def context_rows(root):
+    """Two info rows (#71): devloop.large_read_bytes (the claude agents' large-read hook; codex and
+    agy have none) and devloop.bash_max_output (what each CLI gets: claude BASH_MAX_OUTPUT_LENGTH,
+    codex tool_output_token_limit; agy has no setting devloop can pass, so its output is not
+    capped); none when the config cannot be read."""
+    try:
+        cfg = config.Config(root)
+    except osx.OSFailure:
+        return []
+    limit, cap = agents.context_limits(cfg)
+    read = ("devloop.large_read_bytes: %d (a claude agent's Read without offset/limit, or bare cat, of a "
+            "larger file is denied by a hook; codex and agy agents have no such hook)" % limit if limit
+            else "devloop.large_read_bytes: off (claude agents may read whole files of any size)")
+    out = ("devloop.bash_max_output: %d (claude agents: BASH_MAX_OUTPUT_LENGTH=%d; codex agents: "
+           "tool_output_token_limit=%d tokens; agy agents: not capped, the agy CLI has no setting devloop "
+           "can pass)" % (cap, cap, max(1, cap // agents.CODEX_CHARS_PER_TOKEN)) if cap
+           else "devloop.bash_max_output: off (every agent CLI keeps its own output limit)")
+    return [("info", read, None), ("info", out, None)]
 
 
 def availability_rows(root):
@@ -275,7 +296,7 @@ def main(argv):
     rows = [("warning", text, fix) for text, fix in warnings] + rows
     code = project_config.print_rows(rows + agent_rows(root, rows, os.environ.get("PATH", ""))
                                      + sandbox_rows(root, os.environ.get("PATH", "")) + phase_rows(root)
-                                     + groups_rows(root)
+                                     + groups_rows(root) + context_rows(root)
                                      + availability_rows(root)
                                      + pool_rows(root) + test_file_rows(root))
     if not argv:
