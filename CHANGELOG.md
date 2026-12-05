@@ -156,6 +156,9 @@ hooks); then rename the clone to `../keepdag`. Step by step:
   noticed it before the pool commit: the issuer's poll reads the ticket only while no write holds
   the pool lock, and a revision whose `ticket_creator.py` was stopped with the worker is applied
   before the round's feedback is chosen (a flake of `T20Acceptance` under load, #47).
+- A worker stopped while its `git commit` ran no longer sticks the next round with "git commit -a
+  failed": git stopped by SIGTERM can leave `index.lock` in the ticket's worktree, and the issuer
+  now removes it once the agents there have ended (a flake of `FreeRounds` and `T20Acceptance`, #47).
 
 ### Known limitations
 

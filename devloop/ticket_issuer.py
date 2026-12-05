@@ -142,7 +142,17 @@ DEVLOOP_WHO = {"GIT_AUTHOR_NAME": "devloop", "GIT_AUTHOR_EMAIL": "devloop@localh
 
 
 def abort_in_progress(g):
-    """Abort a merge, rebase, cherry-pick or revert in progress in Git `g`'s worktree."""
+    """Abort a merge, rebase, cherry-pick or revert in progress in Git `g`'s worktree. Its callers
+    run once the ticket's agents in that worktree have ended (kill_tree waits for their process
+    groups), so an index.lock left there is stale: a git stopped by SIGTERM can leave it (measured,
+    git 2.43, `git commit` of a stopped worker), and every later git command there would fail."""
+    res = g.run("rev-parse", "--path-format=absolute", "--git-path", "index.lock", check=False)
+    lock = res.out.strip() if res.ok else ""
+    if lock and os.path.isfile(lock):
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
     for op in ("merge", "rebase", "cherry-pick", "revert"):
         g.run(op, "--abort", check=False)
 

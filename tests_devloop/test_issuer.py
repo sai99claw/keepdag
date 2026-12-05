@@ -2609,6 +2609,35 @@ class T20Acceptance(LoopCase):
         drop.assert_called_once_with(issuer.cfg, "1")
 
 
+class AbortInProgress(GitIsolatedCase):
+    """abort_in_progress: a stale index.lock a stopped agent's git left in the worktree goes"""
+
+    def test_a_stale_index_lock_in_a_worktree_is_removed(self):
+        import ticket_issuer
+        from core.gitx import Git
+        tmp = tempfile.mkdtemp(prefix="loop-abort-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        repo, wt = os.path.join(tmp, "repo"), os.path.join(tmp, "wt")
+        git(tmp, "init", "-q", repo)
+        for k, v in (("user.name", "t"), ("user.email", "t@t")):
+            git(repo, "config", k, v)
+        with open(os.path.join(repo, "a.txt"), "w") as fh:
+            fh.write("a\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "a")
+        git(repo, "worktree", "add", "-q", "-b", "t/1", wt)
+        lock = os.path.join(repo, ".git", "worktrees", "wt", "index.lock")
+        open(lock, "w").close()
+        with open(os.path.join(wt, "a.txt"), "w") as fh:
+            fh.write("b\n")
+        g = Git(wt)
+        self.assertFalse(g.run("commit", "-q", "-a", "-m", "x", check=False).ok, "the lock blocks git")
+        ticket_issuer.abort_in_progress(g)
+        self.assertFalse(os.path.exists(lock))
+        g.run("commit", "-q", "-a", "-m", "x")
+        self.assertFalse(g.dirty())
+
+
 class T22Acceptance(LoopCase):
     """Ticket #22: an interrupted ticket_issuer records one cost row for every agent run of the
     interrupted round; Pending.stop() returns the stopped run's row."""
