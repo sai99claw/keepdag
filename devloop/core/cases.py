@@ -204,8 +204,9 @@ class RoundChange:
     def __init__(self, git, old, new, also=None, roots=()):
         self.git, self.old, self.new, self.also, self.roots = git, old, new, also, tuple(roots)
         self.merged_in, self.dropped_main = [], {}
-        self._commits, self._merge_lines = {}, {}      # path -> [non-merge sha]; path -> [(sign, text)]
-        self._summed_memo = {}
+        self._commits, self._merge_lines = {}, {}      # path -> [non-merge sha]; path -> [(sign, text, merge sha)]
+        self._dropped_by = {}                           # path -> the merge sha that dropped main's lines there
+        self._summed_memo, self._not_summed = {}, {}    # (merge, path) -> {line: why it is not a sum}
         self.own = self._walk() if git.is_ancestor(old, new) else None
         self.base = None
         if also:
@@ -232,7 +233,7 @@ class RoundChange:
                                                                "--", path), n)
                         if marks in ("+" * n, "-" * n)]
                 summed = self._summed(sha, parents, path)
-                rows = [(s, t) for s, t in rows if t not in summed[s]]
+                rows = [(s, t, sha) for s, t in rows if t not in summed[s]]
                 if rows:
                     own.add(path)
                     self._merge_lines.setdefault(path, []).extend(rows)
@@ -264,6 +265,7 @@ class RoundChange:
                 lost = [t for t in lost if kept.count(t) < main.count(t)]
             if lost:
                 self.dropped_main.setdefault(path, []).extend(lost)
+                self._dropped_by.setdefault(path, merge)
                 found.append(path)
         return found
 
@@ -278,6 +280,7 @@ class RoundChange:
             return self._summed_memo[key]
         found = {"+": set(), "-": set()}
         self._summed_memo[key] = found
+        why = self._not_summed[key] = {}
         if len(parents) != 2:
             return found
         git = self.git
@@ -288,7 +291,11 @@ class RoundChange:
         shaped = [_by_shape(v) for v in versions]
         for line, shape in ((t, _shape(t)) for t in set(versions[3]) if _NUMBER.search(t)):
             rows = [by.get(shape, []) for by in shaped[:3]]
-            if any(len(r) != 1 for r in rows) or line in (rows[1][0], rows[2][0]):
+            if any(len(r) != 1 for r in rows):
+                why[line] = ("not a sum: lines of its shape (numbers blanked): %d at the merge base, %d in "
+                             "ours, %d in theirs; each must be exactly 1" % tuple(len(r) for r in rows))
+                continue
+            if line in (rows[1][0], rows[2][0]):
                 continue
             base, ours, theirs = ([int(x) for x in _NUMBER.findall(r[0])] for r in rows)
             got = [int(x) for x in _NUMBER.findall(line)]
@@ -296,6 +303,9 @@ class RoundChange:
             if both and all(r == o + t - b for b, o, t, r in zip(base, ours, theirs, got)):
                 found["+"].add(line)
                 found["-"].update((rows[1][0], rows[2][0]))
+            else:
+                why[line] = ("not a sum: base %s, ours %s, theirs %s, result %s" % (base, ours, theirs, got)
+                             + ("" if both else "; no number was changed by both sides"))
         return found
 
     def lines(self, path, sign):
@@ -308,8 +318,29 @@ class RoundChange:
             patch = self.git.out("diff-tree", "--no-commit-id", "-p", "--no-renames", "-U0", "-r", "--root", sha,
                                  "--", path)
             out += [t for m, t in _hunk_lines(patch) if m == sign]
-        out += [t for s, t in self._merge_lines.get(path, []) if s == sign]
+        out += [t for s, t, _ in self._merge_lines.get(path, []) if s == sign]
         return out + (self.dropped_main.get(path, []) if sign == "-" else [])
+
+    def counted(self, path):
+        """Issue #63: [(sign, line, where)] of every line the round's own changes in path are made
+        of (what lines() counts), where = "commit <sha12>", "merge <sha12>" (with why a number
+        line is not a sum, _summed), "merge <sha12>: dropped a line main added" or "net diff <old12>..<new12>"."""
+        if self.own is None:
+            patch = self.git.out("diff", "--no-renames", "-U0", self.old, self.new, "--", path)
+            where = "net diff %s..%s" % (self.old[:12], self.new[:12])
+            return [(m, t, where) for m, t in _hunk_lines(patch) if m in "+-"]
+        out = []
+        for sha in self._commits.get(path, []):
+            patch = self.git.out("diff-tree", "--no-commit-id", "-p", "--no-renames", "-U0", "-r", "--root", sha,
+                                 "--", path)
+            out += [(m, t, "commit %s" % sha[:12]) for m, t in _hunk_lines(patch) if m in "+-"]
+        for sign, text, sha in self._merge_lines.get(path, []):
+            why = self._not_summed.get((sha, path), {}).get(text) if sign == "+" else None
+            out.append((sign, text, "merge %s%s" % (sha[:12], ", " + why if why else "")))
+        by = self._dropped_by.get(path)
+        out += [("-", t, "merge %s: dropped a line main added" % (by or "?")[:12])
+                for t in self.dropped_main.get(path, [])]
+        return out
 
     def _changes(self):
         git, old, new, also, mark = self.git, self.old, self.new, self.also, self.MARK
@@ -358,12 +389,34 @@ class RoundChange:
         """One line per changed acceptance case and per changed test file ([] when none)."""
         return self.case_lines() + [self.test_line(path) for path in self.tests]
 
-    def test_line(self, path, why="test file changed"):
-        """`path: why`, naming main's lines a merge dropped there."""
+    def test_line(self, path, why="test file changed", counted=False):
+        """`path: why`, naming main's lines a merge dropped there; with `counted` (a refusal,
+        issue #63) also how many lines the round's own changes there are made of and up to
+        COUNTED_SHOWN of them (counted()), each cut to COUNTED_CHARS, with the commit or merge
+        each came from."""
         lost = self.dropped_main.get(path) or []
         shown = next((t.strip() for t in lost if t.strip()), "")
-        return "%s: %s%s" % (path, why, " (a merge dropped %d line(s) main added%s)"
+        line = "%s: %s%s" % (path, why, " (a merge dropped %d line(s) main added%s)"
                              % (len(lost), ", e.g. " + shown[:60] if shown else "") if lost else "")
+        if not counted:
+            return line
+        rows = self.counted(path)
+        if not rows:
+            return line + " - no counted line (the file differs as a whole)"
+        some = [r for r in rows if r[1].strip()] or rows
+        return "%s - counted %d line(s): %s%s" % (
+            line, len(rows), "; ".join("%s%r (%s)" % (sign, _cut(text), where)
+                                      for sign, text, where in some[:COUNTED_SHOWN]),
+            "; ..." if len(some) > COUNTED_SHOWN else "")
+
+
+COUNTED_SHOWN = 3       # issue #63: counted lines a refusal line names
+COUNTED_CHARS = 60
+
+
+def _cut(text):
+    text = text.strip()
+    return text if len(text) <= COUNTED_CHARS else text[:COUNTED_CHARS - 3] + "..."
 
 
 def round_changes(git, old, new, also=None, roots=()):

@@ -186,7 +186,9 @@ See [Project phase](../devloop/README.md#project-phase).
 ### Agents and roles
 
 Roles: `creator` (the opener), `worker`, `worker_simple`, `verifier`, `verifier_simple`,
-`reviewer`, `fixer`, `consolidator`, `consolidator_peer`.
+`reviewer`, `fixer`, `merger` (resolves a conflict merging main into an integration branch, #67),
+`consolidator`, `consolidator_peer`. Like every role, `merger` runs the shared chain unless
+`devloop.agents.merger` gives it its own.
 
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |

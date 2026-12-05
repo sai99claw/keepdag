@@ -1,0 +1,413 @@
+"""Issue #67: the merge step that brings main into an integration branch - git's own merge, the
+merger agent's resolution of the conflicts, and the deterministic audit of that resolution."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from loop_harness import GitIsolatedCase, LoopCase, git  # noqa: E402
+from core import merging  # noqa: E402
+from core.gitx import Git  # noqa: E402
+
+# the file of issue #63 (g153): a route inventory test whose docstring tells each route added, with
+# the counters it moved; main (#618) and the group (#625) each add one route
+ROUTES = '''"""Route inventory.
+
+#600 adds POST /api/a (107 -> 108, 147 -> 148)
+%s"""
+import unittest
+
+ROUTES_AWAITING_A_PERSONA = (
+    "POST /api/a",
+%s)
+
+
+class Inventory(unittest.TestCase):
+    def test_routes(self):
+        self.assertEqual(len(GET_ROUTES), 40)
+        self.assertEqual(len(ROUTES), %d)
+        self.assertEqual(len(self.routes()), %d)
+'''
+MAIN_DOC = "#618 adds POST /api/bank/unbind (108 -> 109, 148 -> 149)\n"
+GROUP_DOC = "#625 adds POST /api/me/drop (108 -> 109, 148 -> 149)\n"
+MAIN_ROUTE = '    "POST /api/bank/unbind",\n'
+GROUP_ROUTE = '    "POST /api/me/drop",\n'
+
+
+class MergeAuditUnits(GitIsolatedCase):
+    """merging.start / finish / audit on a small repo: main and int/g1 change one file each way."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        git(self.tmp, "init", "-q", "-b", "main")
+        self.g = Git(self.tmp)
+
+    def write(self, path, text):
+        full = os.path.join(self.tmp, path)
+        os.makedirs(os.path.dirname(full) or ".", exist_ok=True)
+        with open(full, "w") as fh:
+            fh.write(text)
+
+    def commit(self, files):
+        for path, text in files.items():
+            self.write(path, text)
+        git(self.tmp, "add", "-A")
+        git(self.tmp, "commit", "-q", "-m", "c")
+        return git(self.tmp, "rev-parse", "HEAD")
+
+    def sides(self, base, main, group):
+        """base on main, then `main` on main and `group` on int/g1 (each {path: text}); int/g1 checked out."""
+        self.commit(base)
+        git(self.tmp, "branch", "int/g1")
+        self.main = self.commit(main)
+        git(self.tmp, "checkout", "-q", "int/g1")
+        self.ours = self.commit(group)
+
+    def conflict(self):
+        kind, snap = merging.start(self.g, self.main)
+        self.assertEqual(kind, "conflict", snap)
+        return snap
+
+    def resolve(self, snap, files):
+        for path, text in files.items():
+            self.write(path, text)
+        self.assertEqual(merging.finish(self.g, snap), [])
+        return merging.audit(self.g, self.g.sha("HEAD"), snap)
+
+    TUPLE = "NAMES = (\n    \"a\",\n%s)\n"
+
+    def tuple_conflict(self):
+        self.sides({"t/test_c.py": self.TUPLE % ""}, {"t/test_c.py": self.TUPLE % "    \"main_line\",\n"},
+                   {"t/test_c.py": self.TUPLE % "    \"group_line\",\n"})
+        return self.conflict()
+
+    def test_a_clean_merge_is_committed_without_an_agent(self):
+        self.sides({"a.txt": "a\n", "b.txt": "b\n"}, {"a.txt": "main\n"}, {"b.txt": "group\n"})
+        kind, sha = merging.start(self.g, self.main)
+        self.assertEqual(kind, "clean")
+        self.assertEqual(git(self.tmp, "rev-list", "--parents", "-n1", sha).split()[1:], [self.ours, self.main])
+        self.assertEqual(git(self.tmp, "show", "HEAD:a.txt"), "main")
+
+    def test_the_union_of_both_sides_passes(self):
+        snap = self.tuple_conflict()
+        self.assertIn("t/test_c.py", snap.conflicts)
+        self.assertEqual(self.resolve(snap, {"t/test_c.py": self.TUPLE % "    \"group_line\",\n    \"main_line\",\n"}), [])
+
+    def test_a_line_from_neither_side_is_refused(self):
+        snap = self.tuple_conflict()
+        found = self.resolve(snap, {"t/test_c.py": self.TUPLE % "    \"group_line\",\n    \"invented\",\n"})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("t/test_c.py: conflict hunk 1 has 1 line(s) from neither side", found[0])
+        self.assertIn("invented", found[0])
+
+    def test_a_change_outside_the_conflict_hunks_is_refused(self):
+        snap = self.tuple_conflict()
+        found = self.resolve(snap, {"t/test_c.py": "NAMES = (\n    \"changed\",\n    \"group_line\",\n"
+                                                   "    \"main_line\",\n)\n"})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("t/test_c.py: the text outside the conflict hunks is not git's own merge result", found[0])
+
+    def test_a_change_to_a_file_git_merged_itself_is_refused(self):
+        self.sides({"t/test_c.py": self.TUPLE % "", "app.py": "x = 1\n"},
+                   {"t/test_c.py": self.TUPLE % "    \"main_line\",\n"},
+                   {"t/test_c.py": self.TUPLE % "    \"group_line\",\n"})
+        snap = self.conflict()
+        found = self.resolve(snap, {"t/test_c.py": self.TUPLE % "    \"group_line\",\n    \"main_line\",\n"})
+        self.assertEqual(found, [])
+        git(self.tmp, "reset", "-q", "--hard", self.ours)
+        snap = self.conflict()
+        self.write("app.py", "x = 2\n")
+        git(self.tmp, "add", "app.py")
+        found = self.resolve(snap, {"t/test_c.py": self.TUPLE % "    \"group_line\",\n    \"main_line\",\n"})
+        self.assertEqual(found, ["app.py: changed outside the conflicts (git merged this path itself)"])
+
+    def test_a_commit_beyond_the_merge_is_refused(self):
+        snap = self.tuple_conflict()
+        self.assertEqual(self.resolve(snap, {"t/test_c.py": self.TUPLE % "    \"group_line\",\n    \"main_line\",\n"}), [])
+        head = self.commit({"other.txt": "x\n"})
+        found = merging.audit(self.g, head, snap)
+        self.assertEqual(len(found), 1)
+        self.assertIn("is not one merge commit of", found[0])
+
+    def test_conflict_markers_left_are_not_committed(self):
+        snap = self.tuple_conflict()
+        self.assertEqual(merging.finish(self.g, snap),
+                         ["conflict markers or unmerged entries are left in t/test_c.py"])
+
+    def routes(self, docs, routes, total, all_routes):
+        return ROUTES % ("".join(docs), "".join(routes), total, all_routes)
+
+    def route_conflict(self):
+        self.sides({"demo/test_routes.py": self.routes([], [], 108, 148)},
+                   {"demo/test_routes.py": self.routes([MAIN_DOC], [MAIN_ROUTE], 109, 149)},
+                   {"demo/test_routes.py": self.routes([GROUP_DOC], [GROUP_ROUTE], 109, 149)})
+        return self.conflict()
+
+    def test_63_summed_counters_pass(self):
+        snap = self.route_conflict()
+        found = self.resolve(snap, {"demo/test_routes.py": self.routes(
+            [MAIN_DOC, GROUP_DOC], [MAIN_ROUTE, GROUP_ROUTE], 110, 150)})
+        self.assertEqual(found, [])
+
+    def test_63_git_takes_a_counter_both_sides_bumped_once(self):
+        snap = self.route_conflict()
+        text = snap.conflicts["demo/test_routes.py"]["text"]
+        stable = [p for p in merging.parse(text)[0::2]]
+        self.assertIn("        self.assertEqual(len(ROUTES), 109)\n", stable[-1])
+
+    def test_63_a_counter_only_git_merged_may_not_change(self):
+        snap = self.route_conflict()
+        text = self.routes([MAIN_DOC, GROUP_DOC], [MAIN_ROUTE, GROUP_ROUTE], 110, 150)
+        found = self.resolve(snap, {"demo/test_routes.py": text.replace("GET_ROUTES), 40", "GET_ROUTES), 41")})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("outside the conflict hunks is not git's own merge result", found[0])
+        self.assertIn("GET_ROUTES), 41", found[0])
+
+    def test_63_prose_renumbered_next_to_the_counter_passes(self):
+        snap = self.route_conflict()
+        found = self.resolve(snap, {"demo/test_routes.py": self.routes(
+            [MAIN_DOC, GROUP_DOC.replace("(108 -> 109, 148 -> 149)", "(109 -> 110, 149 -> 150)")],
+            [MAIN_ROUTE, GROUP_ROUTE], 110, 150)})
+        self.assertEqual(found, [])
+
+    def test_63_a_new_assertion_in_a_hunk_is_refused(self):
+        snap = self.route_conflict()
+        text = self.routes([MAIN_DOC, GROUP_DOC], [MAIN_ROUTE, GROUP_ROUTE], 110, 150)
+        text = text.replace("    \"POST /api/me/drop\",\n", "    \"POST /api/me/drop\",\n    \"POST /api/new\",\n")
+        found = self.resolve(snap, {"demo/test_routes.py": text})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("from neither side", found[0])
+        self.assertIn("POST /api/new", found[0])
+
+    def test_a_snapshot_survives_json(self):
+        snap = self.tuple_conflict()
+        again = merging.Snapshot.from_json(json.loads(json.dumps(snap.to_json())))
+        self.write("t/test_c.py", self.TUPLE % "    \"group_line\",\n    \"main_line\",\n")
+        self.assertEqual(merging.finish(self.g, again), [])
+        self.assertEqual(merging.audit(self.g, self.g.sha("HEAD"), again), [])
+
+    def test_parse_reads_diff3_markers(self):
+        text = "a\n<<<<<<< HEAD\no\n||||||| base\nb\n=======\nt\n>>>>>>> main\nz\n"
+        parts = merging.parse(text)
+        self.assertEqual(parts[0], ["a\n"])
+        self.assertEqual((parts[1].ours, parts[1].base, parts[1].theirs), (["o\n"], ["b\n"], ["t\n"]))
+        self.assertEqual(parts[2], ["z\n"])
+        self.assertIsNone(merging.parse("<<<<<<< HEAD\no\n"))
+
+
+class MergerLoop(LoopCase):
+    """Issue #67 end to end: main moves while the group's regression runs and conflicts with the
+    group's ticket in app.txt; the merge step's merger (a fake agent) resolves it."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.pop("DEVLOOP_TICKET", None)
+        self.env.pop("DEVLOOP_GROUP", None)
+        with open(os.path.join(self.proj, "app.txt"), "w") as fh:
+            fh.write("base\n")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "app")
+        self.env["FAKE_WORKER_FILES"] = json.dumps({"app.txt": "worker\n"})
+        self.env["FAKE_MAIN_DURING_FULL"] = json.dumps({"app.txt": "main\n"})
+
+    def run_group(self, merger):
+        self.add(1)
+        self.plan(worker={"1": ["write_files"]}, merger={"g1": merger})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return self.snap().groups["g1"]
+
+    def runs(self, role):
+        path = os.path.join(os.path.dirname(self.plan_path), "count-%s-g1" % role)
+        if not os.path.exists(path):
+            return 0
+        with open(path) as fh:
+            return int(fh.read())
+
+    @staticmethod
+    def events(g):
+        return [h.get("event") for h in g.get("history") or []]
+
+    def page(self):
+        rows = [row for row in self.snap().inbox.values() if row["kind"] == "decision"]
+        self.assertEqual(len(rows), 1, self.snap().inbox)
+        return rows[0]
+
+    def prompt(self, attempt):
+        with open(os.path.join(self.tmp, "wt", "runs", "fix", "g1", "r1", "merge-%d" % attempt, "prompt.md")) as fh:
+            return fh.read()
+
+    def lacks_main(self):
+        main = git(self.proj, "rev-parse", "main")
+        return subprocess.run(["git", "merge-base", "--is-ancestor", main, "int/g1"], cwd=self.proj).returncode != 0
+
+    def test_a_conflict_is_combined_by_the_merger_and_lands(self):
+        g = self.run_group(["union"])
+        self.assertEqual(self.state(1), "landed", g.get("history"))
+        self.assertEqual(git(self.proj, "show", "main:app.txt"), "worker\nmain")
+        self.assertNotIn("decision", self.inbox_kinds(), self.snap().inbox)
+        self.assertEqual(self.runs("merger"), 1)
+        self.assertEqual(self.runs("fixer"), 0, "a main-moved round runs no fixer agent")
+        self.assertEqual(g["fix_round"], 1)
+        self.assertTrue(any("by the merger (attempt 1), audit passed" in e for e in self.events(g)), self.events(g))
+        self.assertIn("- app.txt", self.prompt(1))
+        self.assertNotIn("Your last attempt was refused", self.prompt(1))
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "wt", "runs", "fix", "g1", "r1", "merge-1",
+                                                    "git-merge.json")))
+
+    def test_a_staged_merge_is_committed_for_the_merger(self):
+        g = self.run_group(["union_staged"])
+        self.assertEqual(self.state(1), "landed", g.get("history"))
+        self.assertEqual(git(self.proj, "show", "main:app.txt"), "worker\nmain")
+
+    def test_a_refused_merge_is_tried_once_more_with_the_refusal(self):
+        g = self.run_group(["invent", "union"])
+        self.assertEqual(self.state(1), "landed", g.get("history"))
+        self.assertEqual(self.runs("merger"), 2)
+        self.assertTrue(any(e.startswith("merge of main") and e.endswith("refused (attempt 1)")
+                            for e in self.events(g)), self.events(g))
+        self.assertIn("Your last attempt was refused", self.prompt(2))
+        self.assertIn("invented line", self.prompt(2))
+        self.assertTrue(git(self.proj, "rev-parse", "refs/devloop/refused/g1-r1-merge1"))
+
+    def test_two_refusals_page_the_main_session(self):
+        g = self.run_group(["invent"])
+        self.assertEqual(g["state"], "stuck")
+        self.assertEqual(self.state(1), "merged")
+        self.assertEqual(self.runs("merger"), 2)
+        row = self.page()
+        self.assertEqual(row.get("audience"), "main")
+        self.assertIn("refused 2 times", row["text"])
+        self.assertIn("app.txt: conflict hunk 1 has 1 line(s) from neither side", row["text"])
+        self.assertIn("refs/devloop/refused/g1-r1-merge2", row["text"])
+        self.assertEqual([o["action"] for o in row["options"]], ["group-ready", "group-cancel"])
+        self.assertTrue(self.lacks_main(), "int/g1 is back on its head from before the merge")
+
+    def test_a_semantic_conflict_pages_the_main_session_at_once(self):
+        g = self.run_group(["semantic"])
+        self.assertEqual(g["state"], "stuck")
+        self.assertEqual(self.runs("merger"), 1)
+        row = self.page()
+        self.assertEqual(row.get("audience"), "main")
+        self.assertIn("the merger reports a semantic conflict: both sides changed what impl returns", row["text"])
+        self.assertTrue(self.lacks_main())
+
+    def test_a_commit_beyond_the_merge_is_refused(self):
+        self.run_group(["extra_commit"])
+        self.assertIn("is not one merge commit of", self.page()["text"])
+
+    def test_the_ruling_reaches_the_next_merger(self):
+        self.run_group(["semantic", "union"])
+        res = self.run_py("tickets.py", "ready", "g1", "--note", "keep both lines, worker first")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.state(1), "landed")
+        self.assertIn("keep both lines, worker first", self.prompt(1))
+        self.assertEqual(git(self.proj, "show", "main:app.txt"), "worker\nmain")
+
+
+INV = '''"""Inventory.
+
+#0 adds a (0 -> 1)
+%s"""
+NAMES = (
+    "a",
+%s)
+COUNT = %d
+'''
+
+
+class FixerDoesNotSeeTheMerge(LoopCase):
+    """Issue #67 step 4: a red round whose branch lacks main merges main first (the merger, audited
+    by core.merging), and the fixer's round starts after that merge, so the fixer's test audit sees
+    only its own commits. The merge renumbers prose next to a counter both sides bumped (#63), which
+    the fixer's own audit (core.cases.RoundChange, D-125/D-129) still counts when the fixer merges."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.pop("DEVLOOP_TICKET", None)
+        self.env.pop("DEVLOOP_GROUP", None)
+        os.makedirs(os.path.join(self.proj, "tests"))
+        with open(os.path.join(self.proj, "tests", "test_inv.py"), "w") as fh:
+            fh.write(INV % ("", "", 1))
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "inventory")
+        self.env["FAKE_WORKER_FILES"] = json.dumps({
+            "red.txt": "x", "tests/test_inv.py": INV % ("#1 adds g (1 -> 2)\n", '    "g",\n', 2)})
+        self.env["FAKE_MAIN_DURING_FULL"] = json.dumps({
+            "tests/test_inv.py": INV % ("#9 adds m (1 -> 2)\n", '    "m",\n', 2)})
+        self.merged = INV % ("#1 adds g (2 -> 3)\n#9 adds m (1 -> 2)\n", '    "g",\n    "m",\n', 3)
+        self.env["FAKE_MERGER_FILES"] = json.dumps({"tests/test_inv.py": self.merged})
+
+    def test_the_fixer_starts_after_the_audited_merge(self):
+        from core import cases
+        from core.gitx import Git
+        self.add(1)
+        self.plan(worker={"1": ["write_files"]}, merger={"g1": ["files"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        g = self.snap().groups["g1"]
+        self.assertEqual(self.state(1), "landed", g.get("history"))
+        self.assertNotIn("decision", self.inbox_kinds(), self.snap().inbox)
+        self.assertEqual(git(self.proj, "show", "main:tests/test_inv.py") + "\n", self.merged)
+        self.assertFalse(self.main_has("red.txt"))
+        start = g["fix_start_sha"]
+        parents = git(self.proj, "rev-list", "--parents", "-n1", start).split()[1:]
+        self.assertEqual(len(parents), 2, "the fixer's round starts at the merge commit")
+        # the same merge made by the fixer itself is counted by its own audit (D-125/D-129 kept), and
+        # the refusal line names the counted lines and the merge they came from (#63 diagnostics)
+        rc = cases.RoundChange(Git(self.proj), parents[0], start, also=parents[1])
+        self.assertEqual(rc.tests, ["tests/test_inv.py"])
+        line = rc.test_line("tests/test_inv.py", counted=True)
+        self.assertIn("#1 adds g (2 -> 3)", line)
+        self.assertIn("merge %s" % start[:12], line)
+
+
+class MainSessionPages(LoopCase):
+    """Issue #67: the merge step's page is the main session's (audience "main"): in the inbox like
+    any page, but no notify push and no reminder."""
+
+    def setUp(self):
+        super().setUp()
+        for key in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            self.env.pop(key)
+        self.config(notify="echo notified", notify_remind_hours=1)
+
+    def spawned(self, **extra):
+        from unittest import mock
+        from core import osx
+        from core.config import Config, pool_for
+        calls = []
+        pool = pool_for(Config(self.proj))
+
+        def spawn(*args, **kwargs):
+            calls.append(kwargs.get("env"))
+            return mock.Mock(pid=0)
+        with mock.patch.object(osx, "spawn", side_effect=spawn):
+            name = pool.report("decision", "g1", "first line", **extra)
+            self.pool.update(lambda tx: tx.write("inbox/%s.json" % name, dict(
+                tx.data.inbox[name], at="2020-01-01T00:00:00Z")), "test: age the page")
+            pool.remind(1, 3)
+        return name, calls
+
+    def test_a_main_session_page_is_neither_pushed_nor_reminded(self):
+        name, calls = self.spawned(audience="main")
+        self.assertEqual(calls, [])
+        self.assertEqual(self.snap().inbox[name]["audience"], "main")
+        self.assertNotIn("reminded", self.snap().inbox[name])
+        # positive control: the same page without the audience is pushed and reminded
+        name, calls = self.spawned()
+        self.assertEqual(len(calls), 2)
+
+    def test_inbox_marks_a_main_session_page(self):
+        import tickets
+        row = {"kind": "decision", "ref": "g1", "text": "t", "audience": "main"}
+        self.assertEqual(tickets.page_lines("p1", row)[0], "* decision g1         p1  (for the main session)")

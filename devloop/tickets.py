@@ -237,7 +237,8 @@ PAGE_KINDS = ("created", "landed", "decision", "env", "cancelled", "idle", "phas
 def page_lines(name, row):
     """The lines inbox prints for one page: a header, up to 8 text lines and, when the page carries
     a valid question (core/pages.py), the question, each option with its command and the recommendation."""
-    out = ["%s %-8s %-10s %s" % ("." if row.get("acked") else "*", row.get("kind"), row.get("ref"), name)]
+    out = ["%s %-8s %-10s %s%s" % ("." if row.get("acked") else "*", row.get("kind"), row.get("ref"), name,
+                                   "  (for the main session)" if row.get("audience") == "main" else "")]
     for line in str(row.get("text") or "").splitlines()[:8]:
         out.append("    " + line)
     return out + pages.lines(name, row)

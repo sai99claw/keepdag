@@ -5,8 +5,16 @@ Started only by ticket_controller, once per fix round (the controller counts rou
 regression afterwards). Two kinds of red:
 
   * main moved: the branch cannot fast-forward main any more (the controller merges clean moves
-    itself, so this is a conflict). First a plain `git merge main`; the agent runs either way,
-    told whether main still needs merging.
+    itself, so this is a conflict). Issue #67: the merge step (merge_main) brings main in before
+    anything else, in any round whose branch lacks main: git's own merge, committed as it is when
+    clean; on a conflict a merger agent resolves only the conflict hunks and core.merging.audit
+    checks its merge commit against git's own merge (outside the hunks git's text, inside each
+    hunk only either side's lines or their numeric-only variants). A refused merge is tried once
+    more with the refusal as feedback; a second refusal, a merger that judges the conflict
+    semantic, or a merge git refuses for another reason is a decision page for the main session
+    (audience "main": no notify push) and exit 3. A round from a main-moved report ends after the
+    merge (no fixer agent); a red round's fixer starts after it, so the fixer's audit never sees
+    the merge.
   * tests red: a fixer agent gets the red list, the group's tickets and what each changed, and
     commits fixes on the integration branch. It fixes by the tickets' current content: a merged
     ticket is frozen and cannot be revised. It only makes tests that passed before and fail now
@@ -32,7 +40,8 @@ regression afterwards). Two kinds of red:
     Every round starts with the fix worktree put back on the integration branch at its current
     head (unfinished merges aborted, tracked edits dropped).
 
-Right before the fixer agent starts, the group's `fix_agent_round` is set to the round and its
+Right before the merger or the fixer agent starts (and before a main-moved round's merge, which may
+need no agent), the group's `fix_agent_round` is set to the round and its
 `fix_start_sha` to the branch head the agent starts from (one pool write); an exit without that
 mark means no agent ran, and the controller neither counts the round nor verifies again: it pauses
 the group and the rerun starts the fixer again. A round after which the regression fails more cases
@@ -54,7 +63,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import agents, cases as casediff, chain, inflight, memory, osx, pages, sandbox, worktrees  # noqa: E402
+from core import agents, cases as casediff, chain, inflight, memory, merging, osx, pages, sandbox, worktrees  # noqa: E402
 from core.pool import event  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
 from core.gitx import Git  # noqa: E402
@@ -138,10 +147,6 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None):
     g = Git(tree)
     before = g.sha("HEAD")
     main = cfg.main_branch
-    main_moved = not g.is_ancestor(main, "HEAD")
-    if main_moved:
-        g.merge(main)                  # a clean merge goes in here; the agent still runs
-
     if rnd is None:
         rnd = int(group.get("fix_round") or 0)
     run_dir = cfg.runs_dir("fix", gid, "r%d" % rnd)
@@ -152,10 +157,18 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None):
             members.append({"id": ident, "title": t.get("title"), "objective": t.get("objective"),
                             "acceptance": t.get("acceptance"), "case_mark": case_mark(ident),
                             "updates_tests": t.get("updates_tests") or []})
+    only_main = report.get("status") == "main_moved"
+    if only_main:
+        mark_agent_round(pool, gid, rnd, before)      # the merge is this round's work, agent or not
+    main_sha = g.sha(main)
+    if main_sha and not g.is_ancestor(main_sha, "HEAD"):
+        stop = merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live)
+        if stop is not None:
+            return stop
+    if only_main:
+        return 0 if g.sha(branch) != before else 1
     values = {
         "group": gid, "branch": branch, "worktree": tree, "main": main,
-        "main_moved": "yes - merge %s into this branch and resolve the conflicts" % main
-                      if main_moved and not g.is_ancestor(main, "HEAD") else "no",
         "red": report.get("summary") or "(no red list)",
         "report_source": report_source(report_path, report),
         "ruling": ruling_section(group),
@@ -208,6 +221,135 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None):
     if g.dirty():
         return 1
     return 0 if g.sha(branch) != before else 1
+
+
+MERGE_ATTEMPTS = 2       # issue #67: a refused merge is tried once more with the refusal as feedback
+
+
+def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live):
+    """Issue #67: bring main_sha into `branch` (checked out in g's worktree) before any fix.
+    A clean merge is committed as git made it. On a conflict the merger agent resolves the hunks
+    (at most MERGE_ATTEMPTS runs, the next one told why the last was refused) and
+    core.merging.audit checks its merge commit. Returns None when main is in (the branch has the
+    merge commit), else 3 after the decision page for the main session: a merge git refuses for
+    another reason, a `semantic` (or any other non-done) hand-in, every attempt refused. A refused
+    merge commit is kept under refs/devloop/refused/<gid>-r<rnd>-merge<attempt>; when it stops the
+    branch is back on its head from before the merge. Anything but a clean merge marks the round
+    (mark_agent_round): the controller counts it."""
+    pre = g.sha("HEAD")
+    kind, got = merging.start(g, main_sha)
+    if kind == "clean":
+        _merge_event(pool, gid, "main %s merged into %s by git (clean)" % (main_sha[:12], branch), rnd)
+        return None
+    mark_agent_round(pool, gid, rnd, pre)
+    feedback, kept = [], []
+    for attempt in range(1, MERGE_ATTEMPTS + 1):
+        if attempt > 1:
+            kind, got = merging.start(g, main_sha)
+        if kind == "clean":             # cannot happen with the same two commits; it is git's own
+            _merge_event(pool, gid, "main %s merged into %s by git (clean)" % (main_sha[:12], branch), rnd)
+            return None
+        if kind == "failed":
+            _merge_reset(g, branch, pre)
+            return _merge_page(pool, gid, branch, main_sha, "git refused the merge: %s" % got, kept)
+        snap = got
+        run_dir = cfg.runs_dir("fix", gid, "r%d" % rnd, "merge-%d" % attempt)
+        snap.save(os.path.join(run_dir, "git-merge.json"))
+        pending = agents.start(cfg, "merger", agents.render("merger.md", merger_values(
+            cfg, group, gid, g, branch, main_sha, snap, members, feedback, run_dir)), g.cwd, run_dir,
+            cfg.agent_timeout_seconds, extra_env={"KEEPDAG_CODE_ROOT": g.cwd, "DEVLOOP_GROUP": gid},
+            on_quota=quota_hook(pool, gid))
+        live.append(pending)
+        hand = pending.finish()
+        live.clear()
+        _record_cost(pool, gid, hand.cost)
+        if g.current_branch() != branch:
+            problems = ["the merger left %s" % branch]
+        elif hand.kind == "done":
+            problems = merging.finish(g, snap) or merging.audit(g, g.sha("HEAD"), snap)
+        elif hand.kind in ("semantic", "blocked", "decision", "rejected"):
+            _merge_reset(g, branch, pre)
+            what = "a semantic conflict" if hand.kind == "semantic" else "a %s hand-in" % hand.kind
+            return _merge_page(pool, gid, branch, main_sha, "the merger reports %s: %s" % (
+                what, (hand.result or {}).get("text") or "(no text)"), kept)
+        else:
+            problems = ["no usable hand-in: %s" % (hand.problem() or "kind %r" % hand.kind)]
+        if not problems:
+            g.run("reset", "-q", "--hard")          # what the merger left uncommitted is not the merge
+            _merge_event(pool, gid, "main %s merged into %s by the merger (attempt %d), audit passed" % (
+                main_sha[:12], branch, attempt), rnd, conflicts=sorted(snap.conflicts)[:20])
+            return None
+        head = g.sha("HEAD")
+        if head and head != pre:
+            ref = "refs/devloop/refused/%s-r%d-merge%d" % (gid, rnd, attempt)
+            g.run("update-ref", ref, head)
+            kept.append("%s (%s)" % (ref, head[:12]))
+        _merge_reset(g, branch, pre)
+        _merge_event(pool, gid, "merge of main %s refused (attempt %d)" % (main_sha[:12], attempt), rnd,
+                     problems=problems[:10])
+        feedback = problems
+    return _merge_page(pool, gid, branch, main_sha, "the merger's merge was refused %d times: %s" % (
+        MERGE_ATTEMPTS, "; ".join(feedback[:10])), kept)
+
+
+def merger_values(cfg, group, gid, g, branch, main_sha, snap, members, feedback, run_dir):
+    """The merger prompt's values (prompts/merger.md)."""
+    notes = group.get("notes") or []
+    ruling = ""
+    if notes:
+        last = notes[-1]
+        text = agents.web_guarded(last["text"]) if last.get("via") == "web" else last["text"]
+        ruling = ("## The ruling for this group\n\n%s\n\nFollow it where it says how the two sides "
+                  "combine. It never allows new behaviour or a change outside the conflict hunks.\n\n" % text)
+    shown = ""
+    if feedback:
+        shown = ("## Your last attempt was refused\n\nThe merge was reset and started again. The audit "
+                 "found:\n\n%s\n\n" % "\n".join("- " + p for p in feedback))
+    return {"group": gid, "branch": branch, "worktree": g.cwd, "main": cfg.main_branch, "main_sha": main_sha,
+            "conflicts": "\n".join("- %s" % p for p in sorted(snap.conflicts)),
+            "tickets_json": json.dumps([{k: m.get(k) for k in ("id", "title", "objective")} for m in members],
+                                       indent=2, ensure_ascii=False),
+            "ruling": ruling, "feedback": shown,
+            "test_cmd": "python3 %s <ids>" % os.path.join(LOOP, "run_tests.py"),
+            "result_path": os.path.join(run_dir, "result.json")}
+
+
+def _merge_reset(g, branch, pre):
+    """Back on `branch` at `pre` with no merge in progress and no tracked change."""
+    g.run("merge", "--abort", check=False)
+    if g.current_branch() != branch:
+        g.run("checkout", "-q", "--force", branch)
+    g.run("reset", "-q", "--hard", pre)
+
+
+def _merge_event(pool, gid, text, rnd, **detail):
+    def change(tx):
+        group = tx.data.groups.get(gid)
+        if group is not None:
+            event(group, text, round=rnd, **detail)
+            tx.put_group(group)
+    try:
+        pool.update(change, "group %s: %s" % (gid, text))
+    except osx.OSFailure as exc:
+        print("auto_fixer: could not record the merge step: %s" % exc, file=sys.stderr)
+
+
+def _merge_page(pool, gid, branch, main_sha, why, kept):
+    """The merge step's decision page, for the main session (audience "main"); returns 3."""
+    pool.report("decision", gid, chain.with_behind(
+        "group %s: merging main %s into %s needs the main session: %s%s\n%s is back on its head from before "
+        "the merge. Write how the two sides combine as the note of `actl tickets ready %s --note ...` (the "
+        "merger's ruling), or merge main into %s yourself and run `actl tickets ready %s`." % (
+            gid, main_sha[:12], branch, why, "; refused merges kept under " + ", ".join(kept) if kept else "",
+            branch, gid, branch, gid), pool.snapshot(), gid),
+        audience="main", **pages.ask(
+            "%s: main %s does not merge into %s by combining both sides: merge it again with a ruling?"
+            % (gid, main_sha[:12], branch),
+            [pages.option("group-ready", "the merger merges main again with your note as its ruling",
+                          "Combine both sides: <how>"),
+             pages.option("group-cancel", "the group's tickets are cancelled")],
+            "a merge conflict is an engineering problem: the main session settles it, not the user"))
+    return 3
 
 
 def _page_keys(result):
@@ -379,10 +521,11 @@ def audit_round(g, start, main, cfg=None, members=(), declared=None):
         why = never_allowed(rc, path)
         grant = None if why else edit_grant(path, members, declared)
         if why:
-            refused.append(rc.test_line(path, why))
+            refused.append(rc.test_line(path, why, counted=True))
         elif grant is None:
             refused.append(rc.test_line(path, "test file changed, and no member ticket lists it in updates_tests "
-                                              "or is named for it in test_updates with one of its acceptance items"))
+                                              "or is named for it in test_updates with one of its acceptance items",
+                                        counted=True))
         else:
             allowed.append(grant)
     return refused, allowed

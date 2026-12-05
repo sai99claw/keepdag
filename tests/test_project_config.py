@@ -356,7 +356,7 @@ class T219Acceptance(ConfigSandbox):
     ROLES_BLOCK = {"creator": {"effort": "xhigh"}, "worker": {"effort": "medium"},
                    "worker_simple": {"effort": "medium", "model": "sonnet"}, "verifier": {"effort": "medium"},
                    "verifier_simple": {"effort": "medium", "model": "sonnet"}, "reviewer": {"effort": "medium"},
-                   "fixer": {"effort": "medium"}, "consolidator": {"effort": "medium"},
+                   "fixer": {"effort": "medium"}, "merger": {"effort": "medium"}, "consolidator": {"effort": "medium"},
                    "consolidator_peer": {"effort": "medium"}}
 
     def _account(self, reg, ident, body):

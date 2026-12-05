@@ -57,6 +57,17 @@ launchd/systemd units, and the paths in `CLAUDE.md` (and `AGENTS.md`, `.claude/s
 hooks); then rename the clone to `../keepdag`. Step by step:
 [docs/MIGRATING-TO-KEEPDAG.md](docs/MIGRATING-TO-KEEPDAG.md).
 
+### Added
+
+- A `merger` role and a merge step (#67, resolves #63): a fix round whose integration branch lacks
+  main first merges main itself; a conflict goes to the merger, whose merge commit is checked line
+  by line against git's own merge (only both sides' lines, or their numeric-only variants, inside
+  the conflict hunks). A merge it cannot combine pages the main session (`audience: "main"`: no
+  notify push), not the user. The fixer no longer merges main, so its test audit never sees a merge.
+  The merger runs the shared chain unless `devloop.agents.merger` is set.
+- A refused fix round's line for a test file names the lines counted against it and the commit or
+  merge each came from (#63).
+
 ## [0.1.0] - 2026-12-04
 
 First versioned release. KeepDAG turns requests into a persistent, git-backed DAG of tickets and
