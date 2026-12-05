@@ -295,7 +295,7 @@ class RegressionMixin:
         if g.get("fix_agent_round") != g.get("fix_round"):
             self.fixer_did_not_run(gid, rc, rnd)
             return
-        if self.ended_waiting(g, rnd):
+        if self.ended_waiting(g):
             self.set_group(gid, "pr", "fix round %d not counted: its fixer ended (rc %s) while the round waited "
                            "for quota or a login, before its agent changed the branch; the round starts again"
                            % (rnd, "unknown" if rc is None else rc), job=None, fix_round=max(0, rnd - 1),
@@ -308,12 +308,12 @@ class RegressionMixin:
             return
         self.set_group(gid, "pr", "fixer done (rc %s): verify again" % rc, job=None, drop=("waiting",), **end)
 
-    def ended_waiting(self, g, rnd):
-        """#68: the group still carries its fixer's quota/login `waiting` mark of round `rnd` (a mark
-        without a round counts as this round's) and its branch is at the round's fix_start_sha: the
-        fixer ended during the wait and its agent changed nothing."""
+    def ended_waiting(self, g):
+        """#68: the group still carries its fixer's quota/login `waiting` mark (every fix round's
+        start and end drops it, so it is this round's) and its branch is at the round's
+        fix_start_sha: the fixer ended during the wait and its agent changed nothing."""
         mark = g.get("waiting")
-        if not isinstance(mark, dict) or mark.get("reason") != "quota" or mark.get("round", rnd) != rnd:
+        if not isinstance(mark, dict) or mark.get("reason") != "quota":
             return False
         start = g.get("fix_start_sha")
         return bool(start and g.get("branch")) and self.repo.sha("refs/heads/" + g["branch"]) == start

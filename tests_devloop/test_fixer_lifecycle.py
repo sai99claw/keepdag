@@ -160,7 +160,7 @@ class OneFixerPerGroup(FixerCase):
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "wt", "runs", "live", "fixer-g1.json")))
 
     def test_a_restarted_controller_adopts_a_fixer_that_holds_the_lock_whatever_its_stamp(self):
-        self.put(fix_agent_round=1, waiting={"reason": "quota", "round": 1}, fix_start_sha=self.measured)
+        self.put(fix_agent_round=1, waiting={"reason": "quota"}, fix_start_sha=self.measured)
         self.hold_lock()
         ctl = self.ctl()
         ctl.finish_jobs(self.snap())
@@ -253,7 +253,7 @@ class UncountedRound(FixerCase):
 
     def test_a_fixer_gone_during_its_quota_wait_does_not_count_the_round(self):
         self.put(fix_round=2, fix_agent_round=2, fix_start_sha=self.measured,
-                 waiting={"reason": "quota", "round": 2, "until": "2026-12-08T10:34:00Z"})
+                 waiting={"reason": "quota", "until": "2026-12-08T10:34:00Z"})
         self.ctl(forever=False).after_fixer("g1", None)
         g = self.group()
         self.assertEqual((g["state"], g["fix_round"], g.get("fix_retry"), g.get("job")), ("pr", 1, True, None), g)
@@ -264,18 +264,12 @@ class UncountedRound(FixerCase):
 
     def test_a_round_whose_branch_moved_during_the_wait_counts(self):
         self.put(fix_round=2, fix_agent_round=2, fix_start_sha=self.measured,
-                 waiting={"reason": "quota", "round": 2})
+                 waiting={"reason": "quota"})
         self.commit_on_branch("impl_2.txt", "x\n", "moved")
         self.ctl(forever=False).after_fixer("g1", None)
         g = self.group()
         self.assertEqual((g["state"], g["fix_round"], g.get("fix_retry")), ("pr", 2, None), g)
         self.assertNotIn("waiting", g)
-
-    def test_a_mark_of_another_round_does_not_count(self):
-        self.put(fix_round=2, fix_agent_round=2, fix_start_sha=self.measured,
-                 waiting={"reason": "quota", "round": 1})
-        self.ctl(forever=False).after_fixer("g1", 0)
-        self.assertEqual(self.group()["fix_round"], 2)
 
     def test_a_fixer_that_stepped_aside_starts_the_same_round_again(self):
         self.put(fix_round=2, fix_agent_round=1)
@@ -294,7 +288,7 @@ class UncountedRound(FixerCase):
         rc, out = self.finish(proc)
         self.assertEqual(rc, 4, out)
         g = self.group()
-        self.assertEqual((g.get("waiting") or {}).get("round"), 1, g)
+        self.assertEqual((g.get("waiting") or {}).get("reason"), "quota", g)
         self.assertEqual(g.get("fix_agent_round"), 1, g)
         self.ctl(forever=False).after_fixer("g1", rc)
         g = self.group()
@@ -315,7 +309,7 @@ class BranchMovedPastTheRound(FixerCase):
 
     def test_ready_ends_a_fix_round_whose_agent_waits_and_the_group_is_verified_again(self):
         self.put(fix_round=2, fix_agent_round=2, fix_start_sha=self.measured,
-                 waiting={"reason": "quota", "round": 2})
+                 waiting={"reason": "quota"})
         head = self.fix_it()
         res = self.ready("--note", "fixed by hand")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

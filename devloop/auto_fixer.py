@@ -65,8 +65,7 @@ starts no agent and exits 6: the controller verifies again. The same holds when 
 while the round waits for quota or a login with no commit of its own, checked right before the
 chain starts again.
 
-While the round waits for quota or a login, the group carries a `waiting` mark naming the round;
-a fixer stopped by SIGTERM/SIGINT during that wait leaves the mark, so the controller does not
+While the round waits for quota or a login, the group carries a `waiting` mark; a fixer stopped by SIGTERM/SIGINT during that wait leaves the mark, so the controller does not
 count the round (it starts the same round again, #68).
 
 Exit: 0 something was committed (verify again) · 1 nothing usable came back · 3 the fixer handed
@@ -316,7 +315,7 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=Non
     guard.start = start
     pending = agents.start(cfg, "fixer", agents.render("fixer.md", values), tree, run_dir,
                            cfg.agent_timeout_seconds, extra_env={"KEEPDAG_CODE_ROOT": tree, "DEVLOOP_GROUP": gid},
-                           on_quota=quota_hook(pool, gid, rnd, guard), before_spawn=guard.before_spawn,
+                           on_quota=quota_hook(pool, gid, guard), before_spawn=guard.before_spawn,
                            wait_check=guard.wait_check)
     live.append(pending)
     hand = pending.finish()
@@ -398,7 +397,7 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
         pending = agents.start(cfg, "merger", agents.render("merger.md", merger_values(
             cfg, group, gid, g, branch, main_sha, snap, members, feedback, run_dir)), g.cwd, run_dir,
             cfg.agent_timeout_seconds, extra_env={"KEEPDAG_CODE_ROOT": g.cwd, "DEVLOOP_GROUP": gid},
-            on_quota=quota_hook(pool, gid, rnd, guard),
+            on_quota=quota_hook(pool, gid, guard),
             before_spawn=guard.before_spawn if guard is not None else None,
             wait_check=guard.wait_check if guard is not None else None)
         live.append(pending)
@@ -790,25 +789,21 @@ def _record_cost(pool, gid, cost):
         pass
 
 
-def quota_mark(until, text, rnd=None):
-    """The group's "waiting" mark while its fixer waits for a quota reset (the issuer's shape),
-    plus the fix round it belongs to (#68)."""
-    mark = {"reason": "quota", "since": osx.now(),
+def quota_mark(until, text):
+    """The group's "waiting" mark while its fixer waits for a quota reset (the issuer's shape)."""
+    return {"reason": "quota", "since": osx.now(),
             "until": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(until)), "text": (text or "")[:200]}
-    if rnd is not None:
-        mark["round"] = rnd
-    return mark
 
 
-def quota_hook(pool, gid, rnd=None, guard=None):
+def quota_hook(pool, gid, guard=None):
     """agents.start's on_quota for the fixer: before the wait the run's row goes into the group's
-    cost with the "waiting" mark (naming round `rnd`) and an event; after it the mark goes and an
-    event says so. `guard` notes the branch head as the wait begins (#69)."""
+    cost with the "waiting" mark and an event; after it the mark goes and an event says so.
+    `guard` notes the branch head as the wait begins (#69)."""
     def on_quota(phase, row=None, until=None, text=None):
         if phase == "wait":
             if guard is not None:
                 guard.waiting()
-            mark = quota_mark(until, text, rnd)
+            mark = quota_mark(until, text)
 
             def change(tx):
                 group = tx.data.groups.get(gid)

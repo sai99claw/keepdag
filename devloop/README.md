@@ -854,8 +854,8 @@ counted, no regression starts, the group is paused with one "env" page saying wh
 starts the fixer again.
 A fix round is not counted either, without a pause or a page, when its fixer ended (any exit, or
 gone: a restart, a reboot, SIGTERM) while the round waited for quota or a login (the group still
-carries the fixer's `waiting` mark of that round; a fixer stopped by SIGTERM during the wait leaves
-it) and the branch is still at the round's `fix_start_sha` (#68), and when the fixer stepped aside
+carries the fixer's `waiting` mark, which every fix round's start and end drops; a fixer stopped by
+SIGTERM during the wait leaves it) and the branch is still at the round's `fix_start_sha` (#68), and when the fixer stepped aside
 (exit 5): the group goes back to "pr" with `fix_retry`, and the next tick starts the same round
 number again once no fixer holds the group's lock. A fixer that finds the integration branch moved
 past the sha its round's report measured (exit 6, #69: checked before the merge step, and right
