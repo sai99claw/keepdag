@@ -210,6 +210,76 @@ class TestFileRows(GitIsolatedCase):
         self.assertEqual(doctor.test_file_rows(self.proj), [])
 
 
+class TestToolingRows(GitIsolatedCase):
+    """#72: doctor checks tests.helpers (every entry matches a tracked file, none leaves the
+    repository) and tests.guide (exists, committed, inside the repository, within the prompt cap)."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="tooling-rows-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.proj = os.path.join(self.tmp, "one")
+        for rel, text in (("tests/harness.py", "def run(x):\n    pass\n"), ("tests/probe.py", "x = 1\n"),
+                          ("docs/TESTS.md", "How we test.\n")):
+            path = os.path.join(self.proj, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(text)
+        git(self.proj, "init", "-q", "-b", "main")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "init")
+
+    def rows(self, **tests):
+        os.makedirs(os.path.join(self.proj, "board"), exist_ok=True)
+        with open(os.path.join(self.proj, "board", "config.json"), "w") as fh:
+            json.dump({"config_version": 2, "tests": tests,
+                       "devloop": {"pool": os.path.join(self.tmp, "pool"), "worktrees": os.path.join(self.tmp, "wt")}},
+                      fh)
+        return doctor.test_tooling_rows(self.proj)
+
+    def test_matching_helpers_and_a_committed_guide_are_one_info_row_each(self):
+        self.assertEqual(self.rows(helpers=["tests/harness.py", "tests/*.py"], guide="docs/TESTS.md"), [
+            ("info", "tests.helpers: 2 file(s) listed with their signatures at the end of every agent's code map",
+             None),
+            ("info", "tests.guide: docs/TESTS.md (12 characters, in the verifier's and the worker's prompts)", None)])
+        self.assertEqual(self.rows(), [])
+
+    def test_a_helper_entry_matching_nothing_warns_and_one_outside_the_repository_is_an_error(self):
+        rows = self.rows(helpers=["tests/harness.py", "tests/gone_*.py", "../other/h.py", "/abs/h.py", 3])
+        self.assertEqual([r[:2] for r in rows], [
+            ("warning", 'tests.helpers entry "tests/gone_*.py" matches no tracked file: the code map lists '
+                        'nothing for it'),
+            ("error", 'tests.helpers entry "../other/h.py" is outside the repository: it is never listed'),
+            ("error", 'tests.helpers entry "/abs/h.py" is outside the repository: it is never listed'),
+            ("error", "tests.helpers entry 3 is not a path or glob: it is never listed"),
+            ("info", "tests.helpers: 1 file(s) listed with their signatures at the end of every agent's code map")])
+
+    def test_a_missing_guide_warns(self):
+        self.assertEqual(self.rows(guide="docs/NOPE.md"), [
+            ("warning", "tests.guide docs/NOPE.md does not exist: the verifier's and the worker's prompts get no "
+             "test guide", "write the file or remove tests.guide")])
+
+    def test_a_guide_outside_the_repository_is_an_error(self):
+        outside = os.path.join(self.tmp, "outside.md")
+        with open(outside, "w") as fh:
+            fh.write("x\n")
+        os.symlink(outside, os.path.join(self.proj, "docs", "link.md"))
+        for value in (outside, "../outside.md", "docs/link.md"):
+            rows = self.rows(guide=value)
+            self.assertEqual([r[0] for r in rows], ["error"], (value, rows))
+            self.assertIn("is outside the repository: no prompt gets it", rows[0][1])
+
+    def test_an_uncommitted_or_over_long_guide_warns(self):
+        with open(os.path.join(self.proj, "docs", "LONG.md"), "w") as fh:
+            fh.write("y" * (doctor.codemap.GUIDE_LIMIT + 5))
+        rows = self.rows(guide="docs/LONG.md")
+        self.assertEqual([r[0] for r in rows], ["warning", "warning"], rows)
+        self.assertIn("docs/LONG.md is not committed", rows[0][1])
+        self.assertEqual(rows[1][1], "tests.guide docs/LONG.md has %d characters: the prompts get the first %d and "
+                         "a line naming the file for the rest" % (doctor.codemap.GUIDE_LIMIT + 5,
+                                                                   doctor.codemap.GUIDE_LIMIT))
+
+
 class AvailabilityRows(GitIsolatedCase):
     """#53: doctor runs devloop.availability once and shows its row count or why it failed."""
 

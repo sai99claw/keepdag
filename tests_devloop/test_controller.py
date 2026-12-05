@@ -1143,6 +1143,43 @@ class Landing(LoopCase):
         self.assertIn("map: unavailable (it could not be built: no tree here); search the tree instead", prompt)
         self.assertFalse(os.path.exists(os.path.join(run_dir, "code-map.md")))
 
+    def test_worker_and_verifier_get_the_test_guide_and_the_helpers_signatures(self):
+        """#72: tests.guide's text is the section "How tests are written in this project" of the
+        worker's and the verifier's prompts (read from their own worktrees), and the code map lists
+        the tests.helpers files with their signatures; the reviewer gets no guide section."""
+        os.makedirs(os.path.join(self.proj, "docs"))
+        with open(os.path.join(self.proj, "docs", "TESTING.md"), "w") as fh:
+            fh.write("Write cases with harness.check(page, expect).\n")
+        os.makedirs(os.path.join(self.proj, "cases"))
+        with open(os.path.join(self.proj, "cases", "harness.py"), "w") as fh:
+            fh.write('"""Case harness."""\n\n\ndef check(page, expect, timeout=5):\n    """Check a page."""\n')
+        path = os.path.join(self.proj, "board", "config.json")
+        with open(path) as fh:
+            conf = json.load(fh)
+        conf["tests"].update(guide="docs/TESTING.md", helpers=["cases/harness.py"])
+        with open(path, "w") as fh:
+            json.dump(conf, fh)
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "guide and harness")
+        self.add(1, complexity="complex")
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.state(1), "landed")
+        runs = os.path.join(self.tmp, "wt", "runs", "1")
+        for role in ("worker", "verifier", "reviewer"):
+            with open(os.path.join(runs, "r1-" + role, "prompt.md")) as fh:
+                prompt = fh.read()
+            self.assertNotIn("<<devloop:test-guide>>", prompt)
+            with open(os.path.join(runs, "r1-" + role, "code-map.md")) as fh:
+                self.assertIn("\ncases/harness.py - Case harness.\n  def check(page, expect, timeout=5) - Check a page.\n",
+                              fh.read(), role)
+            if role == "reviewer":
+                self.assertNotIn("How tests are written", prompt)
+                continue
+            self.assertIn("\n## How tests are written in this project\n\nThe project's own notes (docs/TESTING.md)",
+                          prompt, role)
+            self.assertIn("\n\nWrite cases with harness.check(page, expect).\n\n## How to work\n", prompt, role)
+
 
 class T172Acceptance(LoopCase):
     """#172: the commit main lands on carries `Release: <UTC YYYYMMDD>-<group>` and `Tickets: <ids>`

@@ -1686,7 +1686,11 @@ Platform notes:
   characters) and its top-level class names (no functions or parameters), another source file its
   first comment line; each `tests.unittest.roots` folder is one summary line, and test
   files elsewhere (`test_*.py`, `*_test.*`, `*.test.*`) and harnesses (`*harness*`) are listed by
-  path only. `false` = no map.
+  path only, except the files `tests.helpers` names (#72): those are listed in a capped section at the
+  end with their public functions, classes and methods, signatures and first docstring lines. The
+  verifier's and the worker's prompts also get the project's `tests.guide` text as "How tests are
+  written in this project" (see docs/CONFIG.md, Test tooling for agents). `false` = no map (and no
+  helper section; the guide is still given).
 - `revise_effort` (default `"medium"`): the effort the revising opener (`actl new --revise`, and the
   issuer's revise of a worker's or verifier's `revise` hand-in) runs the creator chain with; its
   commands that take an effort get this one instead of their own (the opener of new requests keeps

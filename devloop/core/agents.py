@@ -171,6 +171,9 @@ MEMORY_MARK = "<<devloop:memory>>"
 # Where a prompt names its code map: start() builds the map of the agent's cwd into
 # <run_dir>/code-map.md and puts that path (or why there is none) here (D-115).
 CODE_MAP_MARK = "<<devloop:code-map>>"
+# Where a prompt takes the project's test guide (tests.guide, #72): start() puts the guide's text
+# read from the agent's cwd (codemap.guide_section) here, or nothing when there is none.
+TEST_GUIDE_MARK = "<<devloop:test-guide>>"
 
 
 def render(name, values):
@@ -328,12 +331,15 @@ def start(cfg, role, prompt, cwd, run_dir, timeout, extra_env=None, effort=None,
     devloop.agent_timeout_seconds).
 
     A prompt holding CODE_MAP_MARK gets the code map of `cwd`, built now into
-    <run_dir>/code-map.md (D-115); a failed build names why there is none and the run starts."""
+    <run_dir>/code-map.md (D-115); a failed build names why there is none and the run starts. A
+    prompt holding TEST_GUIDE_MARK gets the project's test guide read from `cwd` (#72), or nothing."""
     osx.makedirs(run_dir)
     # devloop.sandbox on but unusable (#44): refuse before waiting for a slot or starting anything
     sandbox.resolve(cfg, path=os.environ.get("PATH"))
     if CODE_MAP_MARK in prompt:
         prompt = prompt.replace(CODE_MAP_MARK, codemap.for_run(cfg, cwd, run_dir))
+    if TEST_GUIDE_MARK in prompt:
+        prompt = prompt.replace(TEST_GUIDE_MARK, codemap.guide_section(cfg, cwd))
     result_path = os.path.join(run_dir, "result.json")
     delegate = None
     if role in getattr(cfg, "delegate_reading", []) or chain_role in getattr(cfg, "delegate_reading", []):

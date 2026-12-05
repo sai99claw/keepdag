@@ -10,7 +10,9 @@ setting with whether its program is on PATH (an error when it is on and missing,
 phase in force (D-114), devloop.groups_in_parallel (#66), the devloop.availability probe run once (#53: its row count, or a warning
 with why it failed), a warning when the pool
 lies inside KeepDAG's checkout with no remote (#226), and a warning when the project's test
-files are not test files under its tests config (#50), in the same form; rc 1
+files are not test files under its tests config (#50), the test tooling agents are given
+(tests.helpers and tests.guide, #72: an entry outside the repository is an error, a helper entry
+matching no tracked file, a missing, uncommitted or over-long guide a warning), in the same form; rc 1
 when any row is an error. Rows are (severity, text, fix or None). With --rehearse the rehearsal
 follows the rows: rc 2 when it cannot start, else 1 when it or a row failed, else 0.
 """
@@ -26,7 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "scripts")]
 
 import project_config  # noqa: E402
-from core import accounts, agents, availability, cases, config, home_version, osx, phase, rehearse, sandbox  # noqa: E402
+from core import accounts, agents, availability, cases, codemap, config, home_version, osx, phase, rehearse, sandbox  # noqa: E402
 from core.gitx import Git  # noqa: E402
 from core.pool import Pool  # noqa: E402
 
@@ -260,6 +262,84 @@ def test_file_rows(root):
              "(devloop/README.md, Test files)" % (os.path.dirname(missing[0]) or missing[0]))]
 
 
+def test_tooling_rows(root):
+    """#72: rows for tests.helpers and tests.guide. A helpers entry that leaves the repository is an
+    error, one that matches no tracked file a warning; the guide outside the repository is an error;
+    a guide that does not exist, is not committed (agents work in worktrees of committed code), is
+    empty or is longer than the prompts take (codemap.GUIDE_LIMIT) a warning; otherwise one info row
+    each. A key of the wrong type is the schema's row; none when the config cannot be read."""
+    try:
+        cfg = config.Config(root)
+    except osx.OSFailure:
+        return []
+    tests = cfg.raw.get("tests")
+    if not isinstance(tests, dict):
+        return []
+    helpers, guide = tests.get("helpers"), tests.get("guide")
+    if not isinstance(helpers, list) and not isinstance(guide, str):
+        return []
+    res = Git(root).run("ls-files", check=False)
+    files = [f for f in res.out.splitlines() if f] if res.ok else []
+    rows, listed = [], set()
+    for entry in helpers if isinstance(helpers, list) else []:
+        rel = codemap.repo_rel(entry)
+        if rel is None:
+            rows.append(("error", "tests.helpers entry %s is %s: it is never listed" % (
+                json.dumps(entry), "outside the repository" if isinstance(entry, str) and entry.strip()
+                else "not a path or glob"),
+                "give a path or glob relative to the repository root"))
+            continue
+        hits = [f for f in files if codemap.is_helper(f, (rel,))]
+        if not hits:
+            rows.append(("warning", "tests.helpers entry %s matches no tracked file: the code map lists nothing "
+                         "for it" % json.dumps(entry),
+                         "fix the path or glob (relative to the repository root, globs as in tests.roots) or "
+                         "commit the file"))
+        listed.update(hits)
+    if listed:
+        where = ("at the end of every agent's code map" if cfg.code_map
+                 else "nowhere: devloop.code_map is false")
+        rows.append(("info" if cfg.code_map else "warning",
+                     "tests.helpers: %d file(s) listed with their signatures %s" % (len(listed), where), None))
+    if isinstance(guide, str):
+        rows += guide_rows(root, guide, files)
+    return rows
+
+
+def guide_rows(root, guide, files):
+    """test_tooling_rows' rows for tests.guide = `guide`, with `files` the tracked files."""
+    if not guide.strip():
+        return [("warning", "tests.guide is an empty string: no prompt gets a test guide",
+                 "set it to a file path or null")]
+    rel = codemap.repo_rel(guide)
+    path = os.path.join(root, rel) if rel else None
+    if rel is None or not os.path.realpath(path).startswith(os.path.realpath(root).rstrip(os.sep) + os.sep):
+        return [("error", "tests.guide %s is outside the repository: no prompt gets it" % json.dumps(guide),
+                 "give a file path relative to the repository root")]
+    if not os.path.isfile(path):
+        return [("warning", "tests.guide %s does not exist: the verifier's and the worker's prompts get no "
+                 "test guide" % rel, "write the file or remove tests.guide")]
+    try:
+        with open(path, errors="replace") as fh:
+            size = len(fh.read().strip())
+    except OSError as exc:
+        return [("warning", "tests.guide %s cannot be read (%s): no prompt gets it" % (rel, exc), None)]
+    rows = []
+    if rel not in files:
+        rows.append(("warning", "tests.guide %s is not committed: agents work in worktrees of committed code, "
+                     "so their prompts get no test guide" % rel, "commit it"))
+    if not size:
+        rows.append(("warning", "tests.guide %s is empty: no prompt gets a test guide" % rel, None))
+    elif size > codemap.GUIDE_LIMIT:
+        rows.append(("warning", "tests.guide %s has %d characters: the prompts get the first %d and a line "
+                     "naming the file for the rest" % (rel, size, codemap.GUIDE_LIMIT),
+                     "keep the guide to what a case writer needs at most %d characters" % codemap.GUIDE_LIMIT))
+    if not rows:
+        rows.append(("info", "tests.guide: %s (%d characters, in the verifier's and the worker's prompts)"
+                     % (rel, size), None))
+    return rows
+
+
 def main(argv):
     if argv not in ([], ["--rehearse"]):
         sys.stderr.write("usage: actl doctor [--rehearse]\n")
@@ -277,7 +357,7 @@ def main(argv):
                                      + sandbox_rows(root, os.environ.get("PATH", "")) + phase_rows(root)
                                      + groups_rows(root)
                                      + availability_rows(root)
-                                     + pool_rows(root) + test_file_rows(root))
+                                     + pool_rows(root) + test_file_rows(root) + test_tooling_rows(root))
     if not argv:
         return code
     sys.stdout.flush()

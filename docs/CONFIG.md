@@ -107,6 +107,26 @@ A starting point for such a script: [templates/project-tests.example.sh](../temp
 | `tests.timeout_seconds` | object | `{}` | Per command: `{"preflight": 60, "quick": 600, "select": 60, "run": 1800, "full": 3600, "regression": 2700}` are the defaults used for a missing entry. A caller's smaller `KEEPDAG_TEST_TIMEOUT` wins. See [Timeouts and stopping](../devloop/README.md#timeouts-and-stopping). |
 | `tests.timeout_grace_seconds` | int | `10` (0-60; larger counts as 60) | Seconds between SIGTERM and SIGKILL when a command runs out of time. |
 
+### Test tooling for agents (#72)
+
+What the case writer (verifier) and the worker are told about the project's own test tooling, so
+they do not re-learn it by reading whole files on every ticket. Both are optional; KeepDAG only
+reads the files, their content is the project's. The verifier still takes what to test from the
+ticket alone.
+
+| Key | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `tests.helpers` | list | `[]` | Test helper files, as paths relative to the repository root (a folder takes every file under it) or globs (`*` stays in one folder, `**` spans folders, as in `tests.roots`). The code map (`devloop.code_map`) lists them in a section at its end, also inside a test root and when they are named like test files: for a Python file its public top-level functions and classes, and each class's public methods, with their signatures (defaults shown compactly, no annotations) and the first line of their docstrings. A file that is not Python, larger than 1 MB, or that does not parse is one line with its path and size. Caps: 40 entries per file (then a "... N more" line), 12000 characters for the whole section (the files that do not fit are named on its last line). Every other test file stays unlisted. `actl doctor`: an entry outside the repository is an error, one matching no tracked file a warning. |
+| `tests.guide` | string? | null = none | A file, relative to the repository root, on how tests are written in this project (which helpers to use, how a case is laid out, how to run one). Its text becomes the section "How tests are written in this project" of the verifier's and the worker's prompts, read from the agent's own worktree (so it must be committed); a guide over 8000 characters is cut there with a line naming the file for the rest. A missing or empty file gives no section; a path outside the repository (absolute, `~/`, `../`, or a symlink leading out) is refused and gives no section. `actl doctor`: outside the repository is an error; missing, not committed, empty or over 8000 characters a warning. |
+
+Example:
+
+```json
+"tests": {"roots": ["tests"],
+          "helpers": ["tests/harness.py", "tests/support/*.py"],
+          "guide": "docs/TESTING.md"}
+```
+
 ### `tests.unittest` (built-in unittest adapter)
 
 | Key | Type | Default | What it does |
