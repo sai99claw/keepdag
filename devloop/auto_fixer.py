@@ -47,10 +47,35 @@ mark means no agent ran, and the controller neither counts the round nor verifie
 the group and the rerun starts the fixer again. A round after which the regression fails more cases
 than before is dropped by the controller back to fix_start_sha.
 
+One fixer per group (#70): auto_fixer holds <worktrees>/locks/fixer-<gid>.lock (core.ticketlock)
+from its start until it exits; while another process holds it, it exits 5 at once and writes
+nothing (not even runs/live/fixer-<gid>.json). A fixer the controller started gets its claim in
+$DEVLOOP_FIXER_CLAIM (the same token is the group job's `claim`; it is taken out of the
+environment, so no agent inherits it). Such a fixer is current while the group is `fixing` at its
+round and its job carries that claim; at its start, right before the merger or the fixer agent
+starts (inside the same pool write as the round's mark), on every poll of a quota or login wait
+(the local pool checkout) and right before every command start of the chain (the first, each
+fall-through, each restart after a wait), a fixer that is no longer current exits 5 and changes
+nothing: no agent starts for a round that a decision page, a reset (`tickets ready gN`), a newer
+round or a restart ended.
+
+Issue #69: a round whose report measured a sha other than the branch head the round starts from
+(the branch moved since the regression: the main session committed a fix, or main was merged in)
+starts no agent and exits 6: the controller verifies again. The same holds when the branch moves
+while the round waits for quota or a login with no commit of its own, checked right before the
+chain starts again.
+
+While the round waits for quota or a login, the group carries a `waiting` mark naming the round;
+a fixer stopped by SIGTERM/SIGINT during that wait leaves the mark, so the controller does not
+count the round (it starts the same round again, #68).
+
 Exit: 0 something was committed (verify again) · 1 nothing usable came back · 3 the fixer handed
 in `decision` / `blocked`: only the user can decide (already reported as a decision page) · 2 refused ·
 86 devloop.worktree_setup failed for the fixer's worktree (env page written) · 4 interrupted by SIGTERM/SIGINT (the
-running fixer is stopped and its cost recorded with outcome "interrupted").
+running fixer is stopped and its cost recorded with outcome "interrupted") · 5 stepped aside: another
+fixer of the group holds the lock, or this round is no longer current; nothing was done · 6 the
+branch moved past the sha the round's report measured before any agent of the round committed:
+verify again.
 """
 
 import argparse
@@ -63,12 +88,109 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import agents, cases as casediff, chain, inflight, memory, merging, osx, pages, sandbox, worktrees  # noqa: E402
+from core import agents, cases as casediff, chain, inflight, memory, merging, osx, pages, sandbox, ticketlock, worktrees  # noqa: E402
 from core.pool import event  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
 from core.gitx import Git  # noqa: E402
 
 LOOP = os.path.dirname(os.path.abspath(__file__))
+CLAIM_ENV = "DEVLOOP_FIXER_CLAIM"   # #70: the controller's token for this fixer (the group job's `claim`)
+STEPPED_ASIDE = 5                   # #70: another fixer holds the group's lock, or the round is not current
+VERIFY_AGAIN = 6                    # #69: the branch moved past the measured sha: no agent, verify again
+LOCK_TRIES = 30                     # tenths of a second a starting fixer waits for the group's lock
+CLAIM_WAIT = 60                     # seconds a starting fixer waits for the controller's job write
+
+
+class Superseded(Exception):
+    """#70: this fixer's round is no longer the group's current one (exit STEPPED_ASIDE)."""
+
+
+class BranchMoved(Exception):
+    """#69: the branch moved past the sha the round was measured on (exit VERIFY_AGAIN)."""
+
+
+class Guard:
+    """#70 / #69: what one fix round checks before an agent starts and while it waits.
+
+    `claim` is the controller's token for this fixer (None for a fixer started by hand: then only
+    the lock and the branch checks apply). `start` is the branch head the agent starts from (set
+    by fix() right before the agent starts); `wait_head` the branch head when the last quota or
+    login wait began, until the next command start consumes it."""
+
+    def __init__(self, pool, gid, rnd, claim=None, repo=None, branch=None):
+        self.pool, self.gid, self.rnd, self.claim = pool, gid, rnd, claim
+        self.repo, self.branch = repo, branch
+        self.start = self.wait_head = None
+
+    def why_not_current(self, group):
+        """None while `group` (the group's pool record) still names this fixer's round, else why
+        not; always None without a claim."""
+        if self.claim is None:
+            return None
+        if not group:
+            return "group %s is gone" % self.gid
+        job = group.get("job") or {}
+        if job.get("kind") != "fixer" or job.get("claim") != self.claim:
+            return "group %s's job is no longer this fixer of round %d" % (self.gid, self.rnd)
+        if group.get("state") != "fixing":
+            return "group %s is %s, not fixing" % (self.gid, group.get("state"))
+        if int(group.get("fix_round") or 0) != self.rnd:
+            return "group %s is at fix round %s, not %d" % (self.gid, group.get("fix_round"), self.rnd)
+        return None
+
+    def check(self, group):
+        why = self.why_not_current(group)
+        if why is not None:
+            raise Superseded(why)
+
+    def await_claim(self, timeout=CLAIM_WAIT, interval=0.5):
+        """At the fixer's start: the controller spawns it first and writes the group's job after,
+        so wait (at most `timeout` seconds) until the group's job is a fixer job with a claim, then
+        check that it is this fixer's round. A job that never names a fixer's claim raises
+        Superseded (the controller stops a fixer whose job write failed)."""
+        if self.claim is None:
+            return
+        deadline = time.time() + timeout
+        while True:
+            group = self.pool.snapshot().groups.get(self.gid)
+            job = (group or {}).get("job") or {}
+            if group is None or (job.get("kind") == "fixer" and job.get("claim")):
+                self.check(group)
+                return
+            if time.time() >= deadline:
+                raise Superseded("group %s's job never named this fixer of round %d" % (self.gid, self.rnd))
+            time.sleep(interval)
+
+    def wait_check(self):
+        """Every poll of a wait: the group file of the local pool checkout (no sync); an unreadable
+        file counts as current."""
+        if self.claim is None:
+            return
+        try:
+            group = osx.read_json(os.path.join(self.pool.path, "groups", "%s.json" % self.gid), None)
+        except osx.OSFailure:
+            return
+        if group is not None:
+            self.check(group)
+
+    def head(self):
+        return self.repo.sha("refs/heads/" + self.branch) if self.repo is not None and self.branch else None
+
+    def waiting(self):
+        """A quota or login wait begins: remember the branch head."""
+        self.wait_head = self.head()
+
+    def before_spawn(self):
+        """Right before every command start: the round must be current (a synced read), and after
+        a wait that began with no commit of this round, the branch must not have moved."""
+        if self.claim is not None:
+            self.check(self.pool.snapshot().groups.get(self.gid))
+        seen, self.wait_head = self.wait_head, None
+        if seen is not None and self.start is not None and seen == self.start:
+            now = self.head()
+            if now and now != seen:
+                raise BranchMoved("%s moved from %s to %s while fix round %d waited" % (
+                    self.branch, seen[:12], now[:12], self.rnd))
 
 
 def round_start(cfg, pool, gid, repo, tree, branch):
@@ -101,17 +223,20 @@ def round_start(cfg, pool, gid, repo, tree, branch):
     return tree
 
 
-def mark_agent_round(pool, gid, rnd, start_sha=None):
+def mark_agent_round(pool, gid, rnd, start_sha=None, guard=None):
     """One pool write right before the fixer agent starts: the group's fix_agent_round is this
     round and its fix_start_sha the integration branch's head the agent starts from (after
     auto_fixer's own clean merge of main, if any). The controller counts a fix round (and verifies
     again) only when this mark equals the group's fix_round, and drops a round that left the
     branch redder back to fix_start_sha; a failed write is a failure before the agent
-    (OSFailure, exit 2)."""
+    (OSFailure, exit 2). With `guard`, a round that is no longer current raises Superseded from
+    inside the same write (#70), so nothing is marked."""
     def change(tx):
         group = tx.data.groups.get(gid)
         if group is None:
             raise osx.OSFailure("no group %s" % gid)
+        if guard is not None:
+            guard.check(group)
         group["fix_agent_round"] = rnd
         if start_sha:
             group["fix_start_sha"] = start_sha
@@ -129,7 +254,7 @@ def report_source(report_path, report):
         report_path or "(no path)", report.get("sha") or "no sha")
 
 
-def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None):
+def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=None):
     live = [] if live is None else live
     snap = pool.snapshot()
     group = snap.groups.get(gid)
@@ -149,6 +274,13 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None):
     main = cfg.main_branch
     if rnd is None:
         rnd = int(group.get("fix_round") or 0)
+    if guard is None:
+        guard = Guard(pool, gid, rnd)
+    guard.repo, guard.branch = repo, branch
+    measured = report.get("sha")
+    if measured and before and before != measured:   # #69: the branch moved since the regression
+        raise BranchMoved("%s is at %s, not at %s, the sha the regression of fix round %d measured" % (
+            branch, before[:12], measured[:12], rnd))
     run_dir = cfg.runs_dir("fix", gid, "r%d" % rnd)
     members = []
     for ident in group.get("members") or []:
@@ -159,10 +291,10 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None):
                             "updates_tests": t.get("updates_tests") or []})
     only_main = report.get("status") == "main_moved"
     if only_main:
-        mark_agent_round(pool, gid, rnd, before)      # the merge is this round's work, agent or not
+        mark_agent_round(pool, gid, rnd, before, guard)   # the merge is this round's work, agent or not
     main_sha = g.sha(main)
     if main_sha and not g.is_ancestor(main_sha, "HEAD"):
-        stop = merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live)
+        stop = merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard)
         if stop is not None:
             return stop
     if only_main:
@@ -180,10 +312,12 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None):
         "project_memory": memory.project_path(cfg),
     }
     start, known = g.sha("HEAD"), g.all_ref_shas()
-    mark_agent_round(pool, gid, rnd, start)
+    mark_agent_round(pool, gid, rnd, start, guard)
+    guard.start = start
     pending = agents.start(cfg, "fixer", agents.render("fixer.md", values), tree, run_dir,
                            cfg.agent_timeout_seconds, extra_env={"KEEPDAG_CODE_ROOT": tree, "DEVLOOP_GROUP": gid},
-                           on_quota=quota_hook(pool, gid))
+                           on_quota=quota_hook(pool, gid, rnd, guard), before_spawn=guard.before_spawn,
+                           wait_check=guard.wait_check)
     live.append(pending)
     hand = pending.finish()
     live.clear()
@@ -226,7 +360,7 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None):
 MERGE_ATTEMPTS = 2       # issue #67: a refused merge is tried once more with the refusal as feedback
 
 
-def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live):
+def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard=None):
     """Issue #67: bring main_sha into `branch` (checked out in g's worktree) before any fix.
     A clean merge is committed as git made it, unless it took a line both sides changed the same
     way in a test file (core.merging.start with the project's test roots): then, as on a
@@ -237,7 +371,7 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live):
     any other non-done) hand-in, every attempt refused. A refused merge commit is kept under
     refs/devloop/refused/<gid>-r<rnd>-merge<attempt>; when it stops the branch is back on its head
     from before the merge. Anything but a clean merge marks the round (mark_agent_round): the
-    controller counts it."""
+    controller counts it. `guard` (#70): a fix round's checks, before and while the merger runs."""
     pre = g.sha("HEAD")
     roots = casediff.test_roots(cfg)
 
@@ -247,7 +381,7 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live):
     if kind == "clean":
         _merge_event(pool, gid, "main %s merged into %s by git (clean)" % (main_sha[:12], branch), rnd)
         return None
-    mark_agent_round(pool, gid, rnd, pre)
+    mark_agent_round(pool, gid, rnd, pre, guard)
     feedback, kept = [], []
     for attempt in range(1, MERGE_ATTEMPTS + 1):
         if attempt > 1:
@@ -264,7 +398,9 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live):
         pending = agents.start(cfg, "merger", agents.render("merger.md", merger_values(
             cfg, group, gid, g, branch, main_sha, snap, members, feedback, run_dir)), g.cwd, run_dir,
             cfg.agent_timeout_seconds, extra_env={"KEEPDAG_CODE_ROOT": g.cwd, "DEVLOOP_GROUP": gid},
-            on_quota=quota_hook(pool, gid))
+            on_quota=quota_hook(pool, gid, rnd, guard),
+            before_spawn=guard.before_spawn if guard is not None else None,
+            wait_check=guard.wait_check if guard is not None else None)
         live.append(pending)
         hand = pending.finish()
         live.clear()
@@ -654,18 +790,25 @@ def _record_cost(pool, gid, cost):
         pass
 
 
-def quota_mark(until, text):
-    """The group's "waiting" mark while its fixer waits for a quota reset (the issuer's shape)."""
-    return {"reason": "quota", "since": osx.now(),
+def quota_mark(until, text, rnd=None):
+    """The group's "waiting" mark while its fixer waits for a quota reset (the issuer's shape),
+    plus the fix round it belongs to (#68)."""
+    mark = {"reason": "quota", "since": osx.now(),
             "until": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(until)), "text": (text or "")[:200]}
+    if rnd is not None:
+        mark["round"] = rnd
+    return mark
 
 
-def quota_hook(pool, gid):
+def quota_hook(pool, gid, rnd=None, guard=None):
     """agents.start's on_quota for the fixer: before the wait the run's row goes into the group's
-    cost with the "waiting" mark and an event; after it the mark goes and an event says so."""
+    cost with the "waiting" mark (naming round `rnd`) and an event; after it the mark goes and an
+    event says so. `guard` notes the branch head as the wait begins (#69)."""
     def on_quota(phase, row=None, until=None, text=None):
         if phase == "wait":
-            mark = quota_mark(until, text)
+            if guard is not None:
+                guard.waiting()
+            mark = quota_mark(until, text, rnd)
 
             def change(tx):
                 group = tx.data.groups.get(gid)
@@ -694,6 +837,18 @@ def _drop_waiting(pool, gid, what=None):
     pool.update(change, "group %s: %s" % (gid, what or "quota wait dropped"))
 
 
+def take_lock(cfg, gid):
+    """The group's fixer lock (core.ticketlock): its fd, kept open until this process exits, or
+    None when another process still holds it after LOCK_TRIES tenths of a second (the controller
+    takes it for a moment when it looks at it)."""
+    for _ in range(LOCK_TRIES):
+        fd = ticketlock.take_fixer(cfg, gid)
+        if fd is not None:
+            return fd
+        time.sleep(0.1)
+    return None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--group", required=True)
@@ -707,19 +862,34 @@ def main(argv=None):
     live = []
     pool = None
     cfg = fixer_name = None
+    claim = os.environ.pop(CLAIM_ENV, None) or None    # no agent inherits it
     try:
         cfg = Config()
+        if take_lock(cfg, args.group) is None:
+            print("auto_fixer: another fixer of %s holds %s; this one does nothing" % (
+                args.group, ticketlock.fixer_path(cfg, args.group)), file=sys.stderr)
+            return STEPPED_ASIDE
         report = osx.read_json(args.report, {}) or {}
         pool = pool_for(cfg)
-        fixer_name = "fixer-" + args.group
         grp = pool.snapshot().groups.get(args.group) or {}
+        rnd = args.round if args.round is not None else int(grp.get("fix_round") or 0)
+        guard = Guard(pool, args.group, rnd, claim)
+        guard.await_claim()
+        fixer_name = "fixer-" + args.group
         inflight.put(cfg, fixer_name, {
             "kind": "fixer", "stamp": osx.stamp(), "group": args.group,
-            "round": args.round if args.round is not None else grp.get("fix_round") or 0, "max_rounds": cfg.max_rounds, "result": None})
-        return fix(cfg, pool, args.group, report, live, args.round, report_path=args.report)
+            "round": rnd, "max_rounds": cfg.max_rounds, "result": None})
+        return fix(cfg, pool, args.group, report, live, args.round, report_path=args.report, guard=guard)
+    except Superseded as exc:
+        print("auto_fixer: %s; this fixer starts no agent and changes nothing" % exc, file=sys.stderr)
+        return STEPPED_ASIDE
+    except BranchMoved as exc:
+        print("auto_fixer: %s; no fixer agent: verify again" % exc, file=sys.stderr)
+        return VERIFY_AGAIN
     except agents.Interrupted:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
+        waited = any(getattr(p, "sleeping", False) for p in live)
         for p in list(live):
             try:
                 row = p.stop()
@@ -727,7 +897,7 @@ def main(argv=None):
                     _record_cost(pool, args.group, row)
             except Exception as exc:
                 print("auto_fixer: could not record the fixer's cost: %s" % exc, file=sys.stderr)
-        if pool is not None:
+        if pool is not None and not waited:   # #68: a mark left by a wait tells the controller no agent ran
             try:
                 _drop_waiting(pool, args.group)
             except Exception as exc:

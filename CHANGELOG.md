@@ -7,6 +7,24 @@ All notable changes to KeepDAG are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `actl tickets ready gN` takes a `fixing` group (or a `pr` group waiting to start a fix round) whose
+  integration branch moved past the sha its fix round was measured on while no fixer agent runs:
+  the round ends uncounted and the group goes back to the regression (#69).
+
+### Fixed
+- One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
+  that holds it whatever its job stamp says and starts no regression or fixer beside it; each fixer
+  carries the claim of its group job and steps aside (exit 5, no agent) once its round is no longer
+  current, checked before the agent starts, while it waits for quota and after the wait.
+- A fix round whose fixer ended during its quota or login wait (a restart, SIGTERM) with the branch
+  unchanged is not counted against `devloop.max_rounds`; the same round starts again (#68).
+- A fixer whose branch moved past the sha its regression measured (the main session committed a fix)
+  starts no agent and the group is verified again, also when the branch moves during a quota wait
+  (#69).
+- A quota sleep ends early when a command of the chain that was parked as it began becomes usable
+  (e.g. after `actl tickets login-ok`), instead of waiting for the reset of the one it picked (#69).
+
 ## [0.1.0] - 2026-12-05
 
 First versioned release. KeepDAG turns requests into a persistent, git-backed DAG of tickets and

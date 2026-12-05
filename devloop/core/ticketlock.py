@@ -9,6 +9,11 @@ pattern is slots._try.
 One memory_keeper per project (#49) uses the same kind of lock on <worktrees>/memory-keeper.lock:
 the keeper holds it from its start until it exits and refuses to run while another holds it; the
 controller starts no keeper while it is held.
+
+One auto_fixer per group (#70) uses the same kind of lock on <worktrees>/locks/fixer-<gid>.lock:
+the fixer holds it from its start until it exits and refuses to run while another holds it; the
+controller treats a held lock as a live fixer of that group whatever the group's job stamp says,
+and starts no fixer for the group while it is held.
 """
 
 import fcntl
@@ -23,6 +28,10 @@ def path(cfg, ident):
 
 def keeper_path(cfg):
     return os.path.join(cfg.worktree_root, "memory-keeper.lock")
+
+
+def fixer_path(cfg, gid):
+    return os.path.join(cfg.worktree_root, "locks", "fixer-%s.lock" % gid)
 
 
 def _take(p, what):
@@ -69,3 +78,14 @@ def take_keeper(cfg):
 def keeper_held(cfg):
     """True when a memory_keeper holds the project's keeper lock (taken for a moment when free)."""
     return _held(take_keeper(cfg))
+
+
+def take_fixer(cfg, gid):
+    """Group gid's fixer lock: its fd, or None when another fixer of the group holds it."""
+    return _take(fixer_path(cfg, gid), "fixer")
+
+
+def fixer_held(cfg, gid):
+    """True when a fixer of group gid holds its lock (taken for a moment when free, so never call
+    it while this process is about to start that group's fixer and the fixer may already run)."""
+    return _held(take_fixer(cfg, gid))
