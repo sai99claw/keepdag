@@ -25,7 +25,7 @@ def claude(model, effort, edit=True):
             "--allowedTools"] + tools + ["--output-format", "json"]
 
 
-ROLES = ("creator", "worker", "worker_simple", "verifier", "verifier_simple", "reviewer", "fixer",
+ROLES = ("creator", "worker", "worker_simple", "verifier", "verifier_simple", "reviewer", "fixer", "merger",
          "consolidator", "consolidator_peer")
 
 # The chain a simple ticket's role runs instead (D-075 complexity); configured as [] or null it

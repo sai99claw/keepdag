@@ -26,7 +26,7 @@ counter = os.path.join(os.path.dirname(plan_path), "count-%s-%s" % (role, ticket
 n = int(open(counter).read()) if os.path.exists(counter) else 0
 open(counter, "w").write(str(n + 1))
 default = {"worker": "ok", "verifier": "ok", "reviewer": "pass", "fixer": "fix", "creator": "tickets",
-           "consolidator": "merge", "consolidator_peer": "change"}[role]
+           "merger": "union", "consolidator": "merge", "consolidator_peer": "change"}[role]
 actions = (plan.get(role) or {}).get(ticket) or (plan.get(role) or {}).get("*") or [default]
 action = actions[min(n, len(actions) - 1)]
 sys.stdin.read()
@@ -316,17 +316,6 @@ elif role == "fixer":
             done["test_updates"] = json.loads(os.environ["FAKE_FIXER_DECLARE"])
         hand(done)
         sys.exit(0)
-    if action == "merge_resolve":   # #61: finish the conflicted merge of main with $FAKE_FIXER_FILES, then
-        # $FAKE_FIXER_AFTER (if set) as a commit of its own; hand in done
-        for rel, text in json.loads(os.environ.get("FAKE_FIXER_FILES") or "{}").items():
-            open(rel, "w").write(text)
-        commit("Merge main into the integration branch")
-        if os.environ.get("FAKE_FIXER_AFTER"):
-            for rel, text in json.loads(os.environ["FAKE_FIXER_AFTER"]).items():
-                open(rel, "w").write(text)
-            commit("after the merge")
-        hand({"kind": "done", "summary": "merged main"})
-        sys.exit(0)
     if action == "worse":   # #74: every impl_*.txt says 'bad', red.txt stays: more failing cases
         import glob
         for path in glob.glob("impl_*.txt"):
@@ -338,6 +327,46 @@ elif role == "fixer":
         os.unlink("red.txt")
     commit("fix")
     hand({"kind": "done", "summary": "removed red"})
+elif role == "merger":
+    # issue #67: the merge of main is in progress with conflicts. "union" (default) replaces each
+    # conflict hunk with this branch's lines then main's and commits; "union_staged" stages that
+    # without committing; "invent" also adds a line from neither side; "files" writes
+    # $FAKE_MERGER_FILES and commits; "extra_commit" is "union" plus one more commit; "semantic"
+    # hands in kind semantic, touching nothing
+    if action == "semantic":
+        hand({"kind": "semantic", "text": "both sides changed what impl returns"})
+        sys.exit(0)
+    paths = [p for p in git("diff", "--name-only", "--diff-filter=U").stdout.splitlines() if p]
+    for path in paths:
+        out, part = [], None
+        for line in open(path).read().splitlines(True):
+            if part is None and line.startswith("<<<<<<<"):
+                part, ours, theirs = "ours", [], []
+            elif part == "ours" and line.startswith("|||||||"):
+                part = "base"
+            elif part in ("ours", "base") and line.rstrip("\n") == "=======":
+                part = "theirs"
+            elif part == "theirs" and line.startswith(">>>>>>>"):
+                out += ours + theirs + (["invented line\n"] if action == "invent" else [])
+                part = None
+            elif part == "ours":
+                ours.append(line)
+            elif part == "theirs":
+                theirs.append(line)
+            elif part is None:
+                out.append(line)
+        open(path, "w").write("".join(out))
+    for rel, text in json.loads(os.environ.get("FAKE_MERGER_FILES") or "{}").items():
+        open(rel, "w").write(text)
+    git("add", "--", *paths, check=False)
+    if action == "files":
+        git("add", "-A", check=False)
+    if action != "union_staged":
+        git("commit", "-q", "--no-edit", check=False)
+    if action == "extra_commit":
+        open("after_merge.txt", "w").write("x\n")
+        commit("after the merge")
+    hand({"kind": "done", "summary": "combined both sides", "tests_run": []})
 elif role == "consolidator_peer":
     hand({"kind": "review", "verdict": action, "notes": "merge lines 2 and 3" if action == "change" else ""})
 elif role == "consolidator":

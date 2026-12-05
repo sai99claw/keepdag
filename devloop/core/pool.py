@@ -279,7 +279,7 @@ class Pool:
         if not self.notify:
             return
         for kind, ref, text, name in tx.paged:
-            if kind in ("decision", "env", "idle"):
+            if kind in ("decision", "env", "idle") and (tx.data.inbox.get(name) or {}).get("audience") != MAIN:
                 self._notify(kind, ref, text, name)
 
     def _notify(self, kind, ref, text, name):
@@ -329,7 +329,7 @@ def _due_reminders(data, hours, most, clock):
     inbox = data.inbox
     for name in sorted(inbox):
         row = inbox[name]
-        if row.get("kind") not in ("decision", "env") or row.get("acked") is True:
+        if row.get("kind") not in ("decision", "env") or row.get("acked") is True or row.get("audience") == MAIN:
             continue
         ref = str(row.get("ref"))
         subject = data.tickets.get(ref) or data.groups.get(ref) or {}
@@ -347,6 +347,12 @@ def _due_reminders(data, hours, most, clock):
             continue
         due.append((name, born, reminded))
     return due
+
+
+# Issue #67: a page with audience MAIN is the main session's to settle (an engineering problem such
+# as a merge the merger could not combine): it is in the inbox like any page, but the notify
+# command (a push to the user) and its reminders skip it.
+MAIN = "main"
 
 
 def page_in(tx, kind, ref, text, once=False, **extra):

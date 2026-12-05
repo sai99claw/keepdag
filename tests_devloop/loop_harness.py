@@ -29,7 +29,7 @@ from core.pool import Pool, shown_state, TICKET_STATES  # noqa: E402
 
 BARE_AGENT = ["python3", os.path.join(HERE, "fake_agent.py")]
 AGENT = BARE_AGENT + ["--model", "fake"]   # D-113: every configured agent command names its model
-ROLES = ("creator", "worker", "worker_simple", "verifier", "verifier_simple", "reviewer", "fixer",
+ROLES = ("creator", "worker", "worker_simple", "verifier", "verifier_simple", "reviewer", "fixer", "merger",
          "consolidator", "consolidator_peer")
 TESTS = "python3 %s" % os.path.join(HERE, "fake_tests.py")
 

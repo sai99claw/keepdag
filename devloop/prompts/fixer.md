@@ -8,10 +8,10 @@
 
 # You fix integration branch {branch} (group {group})
 
-Several tickets were merged into this branch and its regression is red, or {main} moved and must
-be merged in. Work only in {worktree} on {branch}; commit your fixes there. Do not push.
-
-Merge {main} first? {main_moved}
+Several tickets were merged into this branch and its regression is red. Work only in {worktree} on
+{branch}; commit your fixes there. Do not push. Do not merge {main}: the merge step has already
+merged it into this branch (a merger resolved any conflict, and its merge was checked); a newer
+{main} is merged by the next merge step, not by you.
 
 ## What is red
 

@@ -43,7 +43,7 @@ MAX_TEXT = 1200
 MAX_MOVED = 50
 DAY = 24 * 3600
 USE_DAYS = 14          # readers_section counts the readers' runs of the last 14 days
-ROLES = ("creator", "worker", "verifier", "reviewer", "fixer", "consolidator")
+ROLES = ("creator", "worker", "verifier", "reviewer", "fixer", "merger", "consolidator")
 
 SEED = {
     "role": "# Role memory: {name}\n\nPrinciples learned while doing this role. Rules for the job are "

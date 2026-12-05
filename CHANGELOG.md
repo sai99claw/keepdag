@@ -57,6 +57,30 @@ launchd/systemd units, and the paths in `CLAUDE.md` (and `AGENTS.md`, `.claude/s
 hooks); then rename the clone to `../keepdag`. Step by step:
 [docs/MIGRATING-TO-KEEPDAG.md](docs/MIGRATING-TO-KEEPDAG.md).
 
+### Added
+
+- A `merger` role and a merge step (#67, resolves #63): a fix round whose integration branch lacks
+  main first merges main itself; a conflict goes to the merger, whose merge commit is checked line
+  by line against git's own merge (only both sides' lines, or their numeric-only variants, inside
+  the conflict hunks). A merge it cannot combine pages the main session (`audience: "main"`: no
+  notify push), not the user. The fixer no longer merges main, so its test audit never sees a merge.
+  The merger runs the shared chain unless `devloop.agents.merger` is set.
+- A refused fix round's line for a test file names the lines counted against it and the commit or
+  merge each came from (#63).
+- The merge audit takes numbers only as sums or shifts (#67 review): inside a conflict hunk a line
+  may change only its numbers, to `ours + theirs - base` (its shape on one line each of base, ours
+  and theirs) or, on a line one side added, by a step the other side moved a counter of the file by;
+  a line both sides changed the same way may become only the sum of both changes. Any other number
+  is refused, naming the line and its numbers.
+- A clean merge of main that takes a test line both sides changed the same way (a counter both
+  bumped from 108 to 109, which git merges as 109) is no longer committed at once: the controller
+  sends the group to a fix round, where the merger reviews each such line (two increments: the sum;
+  the same value twice: leave it). Phase `explore` still commits git's merge.
+- The merger gets role memory (`memory/role/merger.md`) and may hand in lessons, like the fixer.
+- The board labels a page for the main session 「給主線」, on its card and in the inbox list.
+- `devloop.groups_in_parallel` (default true): when false, a group starts its tickets only after
+  every earlier group in the chain has landed or been cancelled (#66).
+
 ### Fixed
 
 - A worker's unit test that was already red on the integration branch before the ticket (an

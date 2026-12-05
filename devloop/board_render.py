@@ -141,6 +141,7 @@ section.wait p.want{margin:0;font-weight:650;font-size:15px;line-height:1.45;dis
 section.wait p.want::before{content:"";flex:none;width:16px;height:16px;margin-top:3px;background:var(--kc);-webkit-mask:var(--glyph) center/contain no-repeat;mask:var(--glyph) center/contain no-repeat}
 section.wait{--glyph:var(--g-wait)}section.wait[data-kind=env],section.wait[data-kind=ticket],section.wait[data-kind=group]{--glyph:var(--g-stuck)}
 section.wait span.cat{justify-self:start;font-size:12px;font-weight:600;color:var(--kc);background:color-mix(in srgb,var(--kc) 12%,transparent);border-radius:999px;padding:1px 10px}
+section.wait span.audience{justify-self:start;font-size:12px;font-weight:600;color:var(--quiet);border:1px solid var(--line);border-radius:999px;padding:0 10px}
 section.wait pre{margin:0;padding:var(--s2) var(--s3);background:var(--sunken);border-radius:var(--r-sm);max-height:22em;overflow:auto}
 section.wait a.timeline{justify-self:start;font-size:13px}
 section.wait p.last-act{margin:0;font-size:12.5px;color:var(--quiet)}
@@ -277,10 +278,24 @@ def render_options(c, may_submit):
     return "".join(out)
 
 
+AUDIENCE_TEXT = {"main": "給主線"}      # issue #67: a page meant for the main session, not the user
+
+
+def page_head(p):
+    """The inbox list's head line of page row `p`: kind · ref · at, and who it is for when not the user."""
+    head = "%s · %s · %s" % (p.get("kind"), p.get("ref"), p.get("at"))
+    who = AUDIENCE_TEXT.get(p.get("audience"))
+    return head + " · " + who if who else head
+
+
 def render_card(c, actions=(), last=None, may_submit=False):
-    parts = ['<section class="wait" data-kind="%s" data-subject="%s" data-page="%s">'
-             % (e(c["kind"]), e(c["subject"]), e(c["page"])),
+    who = AUDIENCE_TEXT.get(c.get("audience"))
+    parts = ['<section class="wait" data-kind="%s" data-subject="%s" data-page="%s"%s>'
+             % (e(c["kind"]), e(c["subject"]), e(c["page"]),
+                ' data-audience="%s"' % e(c["audience"]) if who else ""),
              '<p class="want">%s</p>' % e(c["want"])]
+    if who:
+        parts.append('<span class="audience">%s</span>' % e(who))
     if c["cat"]:
         parts.append('<span class="cat">%s</span>' % e(c["cat"]))
     if c["feedback"]:
@@ -415,8 +430,8 @@ def render_tickets_tab(cfg, snap, key, query, now):
     if not pages:
         out.append(empty_state("沒有。", "未讀的頁會在這裡;要你決定的事在「要你判」分頁。"))
     for name, p in pages:
-        out.append("<div class='page k-%s'><div class='ph'>%s · %s · %s</div><pre>%s</pre>" % (
-            e(p.get("kind")), e(p.get("kind")), e(p.get("ref")), e(p.get("at")), e(p.get("text"))))
+        out.append("<div class='page k-%s'><div class='ph'>%s</div><pre>%s</pre>" % (
+            e(p.get("kind")), e(page_head(p)), e(p.get("text"))))
         out.append("</div>")
     out.append("<p class='quiet'>要你決定的事在「要你判」分頁。收下:<code>python3 devloop/tickets.py ack &lt;頁名&gt;</code></p>"
                "</section>")

@@ -356,7 +356,7 @@ class T219Acceptance(ConfigSandbox):
     ROLES_BLOCK = {"creator": {"effort": "xhigh"}, "worker": {"effort": "medium"},
                    "worker_simple": {"effort": "medium", "model": "sonnet"}, "verifier": {"effort": "medium"},
                    "verifier_simple": {"effort": "medium", "model": "sonnet"}, "reviewer": {"effort": "medium"},
-                   "fixer": {"effort": "medium"}, "consolidator": {"effort": "medium"},
+                   "fixer": {"effort": "medium"}, "merger": {"effort": "medium"}, "consolidator": {"effort": "medium"},
                    "consolidator_peer": {"effort": "medium"}}
 
     def _account(self, reg, ident, body):
@@ -629,6 +629,7 @@ class DoctorAgentRowsUnit(unittest.TestCase):
             "effort medium)",
             "devloop.agents: reviewer runs the shared chain (devloop.agents.default) (model opus, effort medium)",
             "devloop.agents: fixer runs the shared chain (devloop.agents.default) (model opus, effort medium)",
+            "devloop.agents: merger runs the shared chain (devloop.agents.default) (model opus, effort medium)",
             "devloop.agents: consolidator runs its own chain (model fable, opus, effort -)",
             "devloop.agents: consolidator_peer runs the shared chain (devloop.agents.default) (model opus, "
             "effort medium)"])
@@ -681,7 +682,7 @@ class DoctorAgentRowsUnit(unittest.TestCase):
         self.assertIn('add "--model", "<name>"', rows[0][1])
         self.assertEqual(self.rows({"worker": [["claude", "-p", "--model", "opus"]]}), [])
         self.assertEqual(len([r for r in self.all_rows({"worker": [["claude", "-p", "--model", "opus"]]})
-                              if r[0] == "info"]), 9)
+                              if r[0] == "info"]), 10)
 
 
 class T184CoexistenceAndRelease(ConfigSandbox):

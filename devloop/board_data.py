@@ -255,6 +255,8 @@ def waiting_cards(snap, now):
         card = {"kind": kind, "subject": subject, "page": name, "at": p.get("at"),
                 "want": card_want(snap, kind, subject, subject), "cat": cat, "feedback": feedback,
                 "text": "" if p.get("text") is None else str(p.get("text"))}
+        if p.get("audience"):          # issue #67: "main", a page for the main session
+            card["audience"] = str(p.get("audience"))
         if p.get("options") and not pagemod.problems(p.get("ref"), p):
             card.update((k, p[k]) for k in pagemod.KEYS)
         cards.append(card)

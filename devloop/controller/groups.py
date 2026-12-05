@@ -4,7 +4,7 @@ and the one write every group state change goes through (set_group)."""
 import os
 import sys
 
-from core import chain, osx, pages
+from core import cases, chain, merging, osx, pages
 from core.gitx import Git
 from core.pool import GROUP_STATES, close_pages, event, page_in, set_group_state
 
@@ -43,7 +43,7 @@ class GroupsMixin:
                 if self.restart_to is not None:
                     continue                   # #227: nor while a restart on new code waits
                 if behind:
-                    self.fix_main_moved(g)     # main conflicts with the branch: the fixer merges it
+                    self.fix_main_moved(g)     # main conflicts (or needs a review): the merge step merges it
                     continue
                 if g.get("fix_retry") and g.get("fix_report") and os.path.isfile(g["fix_report"]):
                     self.start_fixer(g["id"], g["fix_report"], int(g.get("fix_round") or 0) + 1)
@@ -122,7 +122,7 @@ class GroupsMixin:
         if kind == LOST:
             return False                        # the branch moved: not tried; the next tick looks again
         self.set_group(g["id"], None, self.main_event(kind, main_sha, g["branch"]), main_tried=main_sha)
-        return kind == "conflict"
+        return kind in ("conflict", "review")
 
     def main_wait(self, g):
         """'<branch> to contain <main> <sha12> (<main> conflicts with it)' when the group's branch
@@ -138,14 +138,18 @@ class GroupsMixin:
     @staticmethod
     def main_event(kind, main_sha, branch):
         what = {"ff": "fast-forwarded %s to it" % branch, "merged": "merged it into %s" % branch,
-                "conflict": "it conflicts with %s; not merged" % branch}[kind]
+                "conflict": "it conflicts with %s; not merged" % branch,
+                "review": "git merges it into %s but takes a test line both sides changed the same way once; "
+                          "not merged, the merger reviews it" % branch}[kind]
         return "main moved to %s: %s" % (main_sha[:12], what)
 
     def merge_main(self, g, head, main_sha):
         """Bring main_sha into g's branch at `head`. Returns ("ff", main_sha) when head is an
         ancestor of main, ("merged", sha) for a clean merge commit (made as devloop in the
         throwaway detached worktree <worktrees>/main-<gid>, never set up, always removed),
-        ("conflict", None), or (LOST, None) when the branch moved under the compare-and-swap.
+        ("conflict", None), ("review", None) when git's clean merge takes a test line both sides
+        changed the same way (core.merging.start; issue #67: the merge step's merger reviews it, so
+        nothing is merged here), or (LOST, None) when the branch moved under the compare-and-swap.
         Only the branch ref changes; the caller records the event."""
         if self.repo.is_ancestor(head, main_sha):
             return ("ff", main_sha) if self.repo.move_ref(g["branch"], main_sha, head) else (LOST, None)
@@ -153,11 +157,10 @@ class GroupsMixin:
         try:
             self.repo.detached(tree, head, root=self.cfg.worktree_root)
             t = Git(tree)
-            res = t.run("-c", "user.name=devloop", "-c", "user.email=devloop@localhost", "merge",
-                        "--no-ff", "--no-edit", main_sha, check=False)
-            if not res.ok:
+            kind, _got = merging.start(t, main_sha, review=self.review_paths())
+            if kind != "clean":
                 t.run("merge", "--abort", check=False)
-                return "conflict", None
+                return ("review" if kind == "review" else "conflict"), None
             new = t.sha("HEAD")
             if not new or new == head:
                 return "conflict", None
@@ -173,6 +176,14 @@ class GroupsMixin:
                 self.repo.remove_worktree(tree)
             except osx.OSFailure:
                 pass
+
+    def review_paths(self):
+        """The test-file predicate a clean merge of main is reviewed by (core.merging.start), or None
+        in a phase without a fixer (D-114: nothing would review it, so git's merge stands)."""
+        if not self.rules.fixer:
+            return None
+        roots = cases.test_roots(self.cfg)
+        return lambda path: cases.is_test_path(path, roots)
 
     def fix_main_moved(self, g):
         """main conflicts with the branch: a fix round with a main-moved report, or at

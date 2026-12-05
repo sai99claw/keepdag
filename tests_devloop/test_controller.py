@@ -1651,7 +1651,9 @@ class T72Acceptance(LoopCase):
 
     # ------------------------------------------------------------ item 6: auto_fixer CLI
 
-    def test_6_auto_fixer_runs_the_agent_after_a_clean_main_merge(self):
+    def test_6_auto_fixer_merges_a_clean_main_without_an_agent(self):
+        # changed by issue #67: a main-moved round is the merge step alone; a clean merge is
+        # committed as git made it and no agent runs (before #67 the fixer agent ran after it)
         self.config(max_rounds=1)
         self.add(1)
         self.plan(worker={"1": ["red"]}, fixer={"g1": ["nothing"]})
@@ -1659,15 +1661,23 @@ class T72Acceptance(LoopCase):
         tree = os.path.join(self.tmp, "wt", "fix-g1")
         self.assertEqual(git(tree, "symbolic-ref", "--short", "HEAD"), "int/g1",
                          "fixture: fix-g1 is on int/g1 after the first round")
-        self.commit_file("main", "NOTES.md", "notes\n", "docs")
+        main = self.commit_file("main", "NOTES.md", "notes\n", "docs")
         report = os.path.join(self.tmp, "main-moved.json")
         with open(report, "w") as fh:
             json.dump({"status": "main_moved", "summary": "main moved"}, fh)
         self.plan(worker={"1": ["red"]}, fixer={"g1": ["nothing", "fix"]})
         before = self.fixer_calls()
+        marks = [h for h in self.history() if str(h.get("event")).startswith("fixer agent started")]
         res = self.run_py("auto_fixer.py", "--group", "g1", "--report", report)
-        self.assertEqual(self.fixer_calls() - before, 1,
-                         "the fake fixer is called once: %s" % (res.stdout + res.stderr))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(len([h for h in self.history() if str(h.get("event")).startswith("fixer agent started")]),
+                         len(marks) + 1, "the round is marked once")
+        self.assertEqual(self.fixer_calls() - before, 0, "no fixer agent: %s" % (res.stdout + res.stderr))
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(self.plan_path), "count-merger-g1")))
+        self.assertEqual(subprocess.run(["git", "merge-base", "--is-ancestor", main, "int/g1"],
+                                        cwd=self.proj).returncode, 0, "int/g1 holds main")
+        g = self.snap().groups["g1"]
+        self.assertEqual(g.get("fix_agent_round"), g.get("fix_round"), "the round is marked: the controller counts it")
 
 
 class T63Acceptance(LoopCase):

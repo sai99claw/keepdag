@@ -877,6 +877,56 @@ class FixerDiffAuditUnits(GitIsolatedCase):
         self.conflict_on_count(self.BOTH, 3, group_count=1)                   # the group left it at 1
         self.assertTrue(self.check(), "only main bumped it: 3 is the fixer's own number")
 
+    def refusal(self):
+        refused, _ = self.fixer.audit_round(self.g, self.start, "main")
+        self.assertEqual(len(refused), 1, refused)
+        return refused[0]
+
+    def test_63_a_refusal_names_the_counted_lines_and_their_merge(self):
+        self.conflict_on_count(self.BOTH, 4)
+        line = self.refusal()
+        merge = git(self.tmp, "rev-parse", "HEAD")[:12]
+        self.assertTrue(line.startswith("t/test_c.py: a verifier's acceptance case file"), line)
+        self.assertIn(" - counted 3 line(s): ", line)
+        self.assertIn("+'assert len(NAMES) == 4' (merge %s, not a sum: base [1], ours [2], theirs [2], "
+                      "result [4])" % merge, line)
+        self.assertIn("-'assert len(NAMES) == 2' (merge %s)" % merge, line)
+
+    def test_63_a_refusal_names_a_shape_that_is_not_unique(self):
+        # the count asserted twice: its shape is not unique, so _summed cannot tell which base line it settles
+        twice = self.COUNTED.replace("assert len(NAMES) == %d\n", "assert len(NAMES) == %d\n\n\ndef test_again():\n"
+                                     "    pass\nassert len(NAMES) == %d\n")
+        self.COUNTED = twice.replace("%d\n\n\ndef", "%(n)d\n\n\ndef").replace("== %d\n", "== %(n)d\n")
+        self.COUNTED = self.COUNTED.replace("%s)", "%(names)s)")
+
+        def fill(names, n):
+            return self.COUNTED % {"names": names, "n": n}
+        git(self.tmp, "checkout", "-q", "main")
+        self.write("t/test_c.py", fill("", 1))
+        self.commit()
+        git(self.tmp, "branch", "-f", "int/g1", "main")
+        self.write("t/test_c.py", fill("    \"main_line\",\n", 2))
+        self.commit()
+        git(self.tmp, "checkout", "-q", "int/g1")
+        self.write("t/test_c.py", fill("    \"group_line\",\n", 2))
+        self.start = self.commit()
+        res = subprocess.run(["git", "merge", "-q", "--no-edit", "main"], cwd=self.tmp, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0, "expected a conflict")
+        self.write("t/test_c.py", fill(self.BOTH, 3))
+        git(self.tmp, "add", "-A")
+        git(self.tmp, "commit", "-q", "--no-edit")
+        line = self.refusal()
+        self.assertIn("+'assert len(NAMES) == 3' (merge %s, not a sum: lines of its shape (numbers blanked): "
+                      "2 at the merge base, 2 in ours, 2 in theirs; each must be exactly 1)"
+                      % git(self.tmp, "rev-parse", "HEAD")[:12], line)
+
+    def test_63_a_commit_line_is_named_with_its_commit(self):
+        self.write("t/test_a.py", "class T1Acceptance:\n    x = 1\n\n\ndef test_other():\n    assert 0\n")
+        sha = self.commit()
+        line = self.refusal()
+        self.assertIn(" - counted 2 line(s): -'pass' (commit %s); +'assert 0' (commit %s)" % (sha[:12], sha[:12]),
+                      line)
+
 class RedefinedTestUpdates(LoopCase):
     """Issue #58: ticket #1's acceptance redefines a label an old test (tests/expect_label.txt, a
     test file on main) asserts; the group's regression goes red on that old test. The fixer may
@@ -996,10 +1046,11 @@ class RedefinedTestUpdates(LoopCase):
 
 
 class MainMergeTestsAreMains(LoopCase):
-    """Issue #61: main moves (a landed ticket's test update and its new acceptance case file) and
-    conflicts with int/g1 in a non-test file; the fixer merges main in one merge commit. Content the
-    merge takes whole from one side is that side's, not the fixer's: only what the fixer resolved
-    differently from both sides, or committed on its own, counts as its test change."""
+    """Issue #61, since #67 through the merge step: main moves (a landed ticket's test update and its
+    new acceptance case file) and conflicts with int/g1 in a non-test file; the merger resolves the
+    conflict and core.merging audits its merge commit. What git merged itself (main's test update,
+    main's case file) lands as git merged it; a line from neither side inside a conflict hunk, or a
+    change to a file git merged itself, refuses the merge (a page for the main session)."""
 
     TOP = "def test_top():\n    assert %s\n" + "\n# filler\n" * 12 + "\ndef test_bottom():\n    assert %s\n"
     CASE = ("import unittest\n\n\nclass T9Acceptance(unittest.TestCase):\n"
@@ -1023,45 +1074,45 @@ class MainMergeTestsAreMains(LoopCase):
                                                         "tests/test_shared.py": self.TOP % ("3", "1"),
                                                         "cases/test_case_9.py": self.CASE})
 
-    def run_group(self, files, after=None):
+    def run_group(self, files=None):
         self.add(1)
-        self.env["FAKE_FIXER_FILES"] = json.dumps(files)
-        if after is not None:
-            self.env["FAKE_FIXER_AFTER"] = json.dumps(after)
-        self.plan(worker={"1": ["write_files"]}, fixer={"g1": ["merge_resolve"]})
+        if files is not None:
+            self.env["FAKE_MERGER_FILES"] = json.dumps(files)
+        self.plan(worker={"1": ["write_files"]}, merger={"g1": ["files" if files is not None else "union"]})
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)
         return self.snap().groups["g1"]
 
     def refusal(self):
-        rows = [row["text"] for row in self.snap().inbox.values() if row["kind"] == "decision"]
+        rows = [row for row in self.snap().inbox.values() if row["kind"] == "decision"]
         self.assertEqual(len(rows), 1, self.snap().inbox)
-        self.assertIn("fix round 1 refused", rows[0])
+        self.assertEqual(rows[0].get("audience"), "main")
+        self.assertIn("the merger's merge was refused 2 times", rows[0]["text"])
         self.assertEqual(self.state(1), "merged")
-        return rows[0]
+        self.assertEqual(self.snap().groups["g1"]["state"], "stuck")
+        return rows[0]["text"]
 
     def test_a_merge_resolving_only_code_is_accepted(self):
-        g = self.run_group({"app.txt": "worker and main\n"})
+        g = self.run_group()
         self.assertNotIn("decision", self.inbox_kinds(), self.snap().inbox)
         self.assertEqual(self.state(1), "landed", g.get("history"))
-        self.assertEqual(git(self.proj, "show", "main:app.txt"), "worker and main")
+        self.assertEqual(git(self.proj, "show", "main:app.txt"), "worker\nmain")
         self.assertEqual(git(self.proj, "show", "main:tests/test_shared.py") + "\n", self.TOP % ("3", "2"))
         self.assertTrue(self.main_has("cases/test_case_9.py"))
 
-    def test_a_conflict_resolved_inside_a_test_file_still_counts(self):
+    def test_a_conflict_resolved_inside_a_test_file_with_new_text_is_refused(self):
         self.env["FAKE_WORKER_FILES"] = json.dumps({"app.txt": "worker\n",
                                                     "tests/test_shared.py": self.TOP % ("2", "1")})
-        g = self.run_group({"app.txt": "worker and main\n", "tests/test_shared.py": self.TOP % ("4", "1")})
+        self.run_group({"app.txt": "worker\nmain\n", "tests/test_shared.py": self.TOP % ("x", "1")})
         text = self.refusal()
-        self.assertIn("tests/test_shared.py: test file changed", text)
-        self.assertIn("a conflict resolved in a test file counts", text)
+        self.assertIn("tests/test_shared.py: conflict hunk 1 has 1 line(s) from neither side", text)
+        self.assertIn("assert x", text)
         self.assertNotIn("test_case_9", text)
-        self.assertEqual(g["state"], "stuck")
 
-    def test_a_commit_after_the_merge_editing_a_test_counts(self):
-        self.run_group({"app.txt": "worker and main\n"}, after={"tests/test_shared.py": self.TOP % ("3", "5")})
+    def test_a_change_to_a_test_git_merged_itself_is_refused(self):
+        self.run_group({"app.txt": "worker\nmain\n", "tests/test_shared.py": self.TOP % ("3", "5")})
         text = self.refusal()
-        self.assertIn("tests/test_shared.py: test file changed", text)
+        self.assertIn("tests/test_shared.py: changed outside the conflicts (git merged this path itself)", text)
         self.assertNotIn("test_case_9", text)
 
 
@@ -3531,12 +3582,23 @@ class DroppedFixRoundUnits(LoopCase):
         self.assertIn("Built from the regression result %s, which measured %s." % (out, self.end), prompt)
 
     def test_the_prompt_says_when_its_report_has_no_sha(self):
+        import auto_fixer
+        self.assertEqual(auto_fixer.report_source("/r.json", {"status": "red"}),
+                         "Built from the regression result /r.json, which measured no sha.")
+
+    def test_a_main_moved_report_starts_no_fixer_agent(self):
+        # issue #67: a main-moved round is the merge step alone (here main is already in the branch)
+        import auto_fixer
+        from core.config import Config
         moved = os.path.join(self.tmp, "main-moved.json")
         with open(moved, "w") as fh:
             json.dump({"status": "main_moved", "summary": "main moved; merge it in"}, fh)
         self.put(job=None)
-        prompt = self.fixer_prompt(moved, 1)
-        self.assertIn("Built from the regression result %s, which measured no sha." % moved, prompt)
+        with mock.patch.object(auto_fixer.agents, "start", side_effect=AssertionError("no agent")):
+            rc = auto_fixer.fix(Config(self.proj), self.pool, "g1", osx.read_json(moved, {}), rnd=1,
+                                report_path=moved)
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.snap().groups["g1"].get("fix_agent_round"), 1)
 
     def test_dropped_lists_every_commit_of_the_round_oldest_first(self):
         second = self.commit_on("int/g1", "impl_2.txt", "bad\n", "worse2")
