@@ -992,6 +992,9 @@ class Pending:
                 usage = usage_from_transcript(self.cwd, self.attempt_started, config_dir) or usage
             if not usage.get("from_transcript"):
                 usage.update(subagent_usage(self.cwd, usage.get("session_id"), config_dir))
+            usage.update(claude_metrics(self.log, self.cwd, usage.get("session_id"), config_dir))
+        else:
+            usage.update(log_metrics(self.log))
         cost.update(usage)
         return cost
 
@@ -1471,6 +1474,138 @@ def usage_from_transcript(cwd, since, config_dir=None):
     out.update(sub)
     out.update({k: totals[k] + (sub["subagent_" + k] or 0) for k in TOKENS})
     out["from_transcript"] = True
+    return out
+
+
+# ---------------------------------------------------------------- run metrics (#73, #71 item 4)
+
+METRICS = ("turns", "peak_context_tokens", "top_tool_results")
+TOP_TOOL_RESULTS = 3
+
+
+def _read(log):
+    try:
+        with open(log, errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _result_turns(text):
+    """num_turns of the last `claude -p --output-format json` result line in `text`, or None."""
+    for line in reversed((text or "").strip().splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("type") == "result":
+            turns = data.get("num_turns")
+            return turns if isinstance(turns, int) and not isinstance(turns, bool) else None
+    return None
+
+
+def _text_bytes(content):
+    """UTF-8 bytes of a tool result's text: a string, or the text parts of a list of blocks."""
+    if isinstance(content, str):
+        return len(content.encode("utf-8"))
+    if isinstance(content, list):
+        return sum(_text_bytes(b.get("text")) for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return 0
+
+
+def _top(results):
+    """The TOP_TOOL_RESULTS largest of [(bytes, tool)], largest first, as [{"tool", "bytes"}]."""
+    ranked = sorted(results, key=lambda r: -r[0])[:TOP_TOOL_RESULTS]
+    return [{"tool": tool, "bytes": size} for size, tool in ranked]
+
+
+def transcript_metrics(path):
+    """What a claude session transcript (<session_id>.jsonl) says about the run's own conversation,
+    its subagents' (isSidechain) rows left out: messages (distinct assistant message ids),
+    peak_context_tokens (the largest input + cache read + cache write of one assistant message: the
+    context that call read; None when no message has a usage) and top_tool_results (the largest
+    tool results, each tool named by its tool_use id). None when the file cannot be read."""
+    names, peak, results, seen = {}, None, [], set()
+    try:
+        with open(path, errors="replace") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict) or row.get("isSidechain") is True:
+                    continue
+                msg = row.get("message")
+                if not isinstance(msg, dict):
+                    continue
+                content = msg.get("content") if isinstance(msg.get("content"), list) else []
+                if row.get("type") == "assistant" or msg.get("role") == "assistant":
+                    if msg.get("id") is not None:
+                        seen.add(msg.get("id"))
+                    usage = msg.get("usage")
+                    if isinstance(usage, dict):
+                        ctx = sum(v for v in (usage.get(k) for k in ("input_tokens", "cache_read_input_tokens",
+                                                                    "cache_creation_input_tokens"))
+                                  if isinstance(v, int) and not isinstance(v, bool))
+                        peak = ctx if peak is None else max(peak, ctx)
+                    for block in content:
+                        if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id"):
+                            names[block["id"]] = block.get("name")
+                    continue
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        results.append((_text_bytes(block.get("content")), names.get(block.get("tool_use_id"))))
+    except OSError:
+        return None
+    return {"messages": len(seen), "peak_context_tokens": peak, "top_tool_results": _top(results)}
+
+
+def claude_metrics(log, cwd, session_id, config_dir=None):
+    """A claude run's METRICS: turns is num_turns of the log's result line (a run stopped before it
+    printed one: the transcript's assistant message count); peak_context_tokens and top_tool_results
+    come from the session's transcript (transcript_metrics). A value the run left no record of is
+    None, never a guess."""
+    out = dict.fromkeys(METRICS)
+    out["turns"] = _result_turns(_read(log))
+    if isinstance(session_id, str) and session_id:
+        got = transcript_metrics(os.path.join(_transcript_folder(cwd, config_dir), session_id + ".jsonl"))
+        if got is not None:
+            out["peak_context_tokens"] = got["peak_context_tokens"]
+            out["top_tool_results"] = got["top_tool_results"]
+            if out["turns"] is None and got["messages"]:
+                out["turns"] = got["messages"]
+    return out
+
+
+def log_metrics(log):
+    """METRICS of a run that is not claude: a codex `exec --json` log gives top_tool_results from its
+    command_execution items' aggregated_output; turns and peak context are not in such a log (codex
+    reports usage per turn of the whole exec, not per model call) and stay None, as does everything
+    for any other program."""
+    out = dict.fromkeys(METRICS)
+    results, found = [], False
+    for line in (_read(log) or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("type") in ("thread.started", "turn.completed"):
+            found = True
+        item = data.get("item")
+        if (data.get("type") == "item.completed" and isinstance(item, dict)
+                and item.get("type") == "command_execution" and isinstance(item.get("aggregated_output"), str)):
+            found = True
+            results.append((len(item["aggregated_output"].encode("utf-8")), "command_execution"))
+    if found:
+        out["top_tool_results"] = _top(results)
     return out
 
 

@@ -116,6 +116,9 @@ KEYS = [
     ("code_map", "bool", True),                 # D-038 / D-115: every agent start gets a code map built from its tree
                                                 # in <run_dir>/code-map.md; false = off
     ("required_fields", "object", {}),          # extra ticket fields the opener must fill: {"name": "what to write"}
+    ("max_tickets_per_request", "int?", 10),    # #73: an opener hand-in opening more tickets than this must say in
+                                                # "split_reason" why they cannot be merged (refused once without it;
+                                                # the created page shows it); null = no cap
     ("unlimited_tokens", "bool", False),        # D-084 Q1: when true, memory consolidation is a two-model discussion
     ("machine_slots", "int?", None),            # at most N agent / test runs at once on the machine; null = no limit
     ("regression_exclusive", "bool", False),    # true: a regression runs alone on the machine (needs machine_slots)
@@ -192,6 +195,10 @@ class Config:
         if slots is not None and (isinstance(slots, bool) or not isinstance(slots, int) or slots < 1):
             raise osx.OSFailure("board/config.json devloop.machine_slots must be null or a whole number "
                                 ">= 1, not %r" % (slots,))
+        cap = self.values.get("max_tickets_per_request")
+        if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap < 1):
+            raise osx.OSFailure("board/config.json devloop.max_tickets_per_request must be null or a whole "
+                                "number >= 1, not %r" % (cap,))
         mem = self.values.get("memory")
         if mem is not None and not (isinstance(mem, str) and mem):
             raise osx.OSFailure("board/config.json devloop.memory must be null or a folder path (a "

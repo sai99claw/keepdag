@@ -15,6 +15,18 @@ All notable changes to KeepDAG are recorded here. The format follows
 - `tests.guide` (a file in the repository) is given to the verifier and the worker as the prompt
   section "How tests are written in this project", cut at 8000 characters; `actl doctor` checks
   both keys (#72).
+- The opener's rule is now one ticket = one thing the user can see: changes of one request that touch
+  the same screen and can be verified together go in one ticket (#73).
+- `devloop.max_tickets_per_request` (default 10, null = off): a hand-in that opens more tickets must
+  carry `split_reason`; without it the hand-in is refused once with that feedback, and the created page
+  shows the reason (#73).
+- Every ticket the opener writes records `request_id`, also set on that request's opener pages (#73).
+- Every agent run's cost row records `turns`, `peak_context_tokens` and `top_tool_results` (claude:
+  from its result line and session transcript; codex: tool results only; null when not recorded)
+  (#73, #71 item 4).
+- `actl tickets usage [--days N] [--top N] [--json]`, `api/usage`'s `breakdown` and the Token tab's
+  依需求 / 每次執行的輪數與 context tables: tokens per request, per landed ticket and per role, turns
+  and peak context per run, the largest tool results (#73).
 
 ## [0.1.0] - 2026-12-05
 
