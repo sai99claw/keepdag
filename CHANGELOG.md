@@ -7,6 +7,15 @@ All notable changes to KeepDAG are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `tests.helpers` (paths or globs) lists the project's test helper files at the end of every agent's
+  code map with their public functions, classes and methods, signatures and first docstring lines,
+  also inside a test root; capped at 40 entries per file and 12000 characters in all (#72).
+- `tests.guide` (a file in the repository) is given to the verifier and the worker as the prompt
+  section "How tests are written in this project", cut at 8000 characters; `actl doctor` checks
+  both keys (#72).
+
 ## [0.1.0] - 2026-12-05
 
 First versioned release. KeepDAG turns requests into a persistent, git-backed DAG of tickets and

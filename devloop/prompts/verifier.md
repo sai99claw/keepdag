@@ -30,8 +30,10 @@ Project memory (this project's design reasons and invariants; read it when your 
 them): {project_memory}
 
 Code map (one line per file, generated from this tree right before this run; use it to pick which files to open, then Grep/Read those files; never edit it): <<devloop:code-map>>
-Start from the files and symbols the ticket's `outline` names: open those directly.
+Start from the files and symbols the ticket's `outline` names: open those directly. When the map ends
+with the project's test helpers, call them as listed there instead of reading the helper files whole.
 
+<<devloop:test-guide>>
 ## How to work
 
 1. For each acceptance item (unless the test_plan gives it to the implementer), write a case that

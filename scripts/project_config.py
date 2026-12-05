@@ -119,6 +119,8 @@ SCHEMA = [
     ("tests.parallel", "int?", NO_DEFAULT),           # cap on the run-time process count (#169)
     ("tests.unittest", "object", NO_DEFAULT),
     ("tests.unittest.serial", "list", NO_DEFAULT),    # modules run one at a time after (#169)
+    ("tests.helpers", "list", NO_DEFAULT),            # test helper paths or globs: signatures in the code map (#72)
+    ("tests.guide", "string?", NO_DEFAULT),           # the project's test guide, in the verifier/worker prompts (#72)
     # read at base, not in the design table
     ("gate", "object", NO_DEFAULT),
     ("guard_main_paths", "list", NO_DEFAULT),
