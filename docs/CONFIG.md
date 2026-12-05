@@ -275,6 +275,7 @@ Example (Linux desktop):
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
 | `devloop.required_fields` | object | `{}` | Extra ticket fields the opener must fill: `{"name": "what to write"}`. |
+| `devloop.max_tickets_per_request` | int? | `10` | Soft cap on the tickets one request opens: a hand-in with more must say in `split_reason` why they cannot be merged (refused once without it; the created page shows the reason). null = no cap. |
 | `devloop.base_tests` | list? | null = `tests.unittest.base` | Ids of the quick base set agents are told about. |
 | `devloop.rehearse_ids` | object? | null = one layer `base` | `actl doctor --rehearse` layers: `{"layer name": "one test id"}`. |
 | `devloop.rehearse_ignored_files` | list | `[".env*"]` | Gitignored files the rehearsal names when a fresh worktree lacks them; `[]` = off. |

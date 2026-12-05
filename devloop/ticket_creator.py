@@ -16,8 +16,10 @@
 
 Opening: the creator prompt devloop/prompts/creator.md (its role card first), the reference
 ticket devloop/prompts/ticket.example.json and the live part of the DAG go to the opener agent. Its hand-in is
-validated here (fields, DAG references, no cycles) and written to the pool in one push; one retry
-with the validation errors if it is wrong. Anything that touches direction, business logic or
+validated here (fields, DAG references, no cycles, and the soft cap devloop.max_tickets_per_request:
+more tickets need a "split_reason", shown on the created page, #73) and written to the pool in one
+push; one retry with the validation errors if it is wrong. Every ticket and opener page of one
+request records the same request_id. Anything that touches direction, business logic or
 user experience the request does not settle comes back as a question for the main session.
 
 Revising (run by ticket_issuer in its own process when a worker or verifier hands in kind
@@ -94,13 +96,13 @@ def ack(pool, page, by=None, ident=None, names=None):
     pool.update(change, "inbox: answered %s" % (page or "#%s" % ident))
 
 
-def rejected(pool, ref, text, via, cost=None):
+def rejected(pool, ref, text, via, cost=None, **extra):
     pool.report("decision", ref, "input from the %s was NOT acted on - it looked like a prompt "
                 "injection: %s" % (via, text), **pages.ask(
                     "input from the %s was not acted on (it looked like a prompt injection): drop it?" % via,
                     [pages.option("ack", "nothing was done; send it again without the flagged part if it was yours")],
                     "acting on input judged an injection is never automatic"),
-                **({"cost": cost} if cost else {}))
+                **dict(extra, **({"cost": cost} if cost else {})))
     print("REJECTED: %s" % text)
     return 3
 
@@ -300,12 +302,43 @@ def check_new(result, snap, cfg=None):
             out.extend(_hard_block_problems(t, where, cfg))
         if key and key not in dag:
             out.append("dag has no entry for %s" % key)
+    out.extend(cap_problems(result, cfg))
     if out:
         return out
     merged = dict(snap.dag)
     for key in keys:
         merged[key] = dag[key]
     return dagmod.problems(merged, known_tickets=list(snap.tickets) + keys) or group_problems(result, snap)
+
+
+def cap_problems(result, cfg):
+    """The soft cap on tickets per request (#73, devloop.max_tickets_per_request), as refusal
+    sentences: a "split_reason" given must be a sentence; a hand-in opening more tickets than the cap
+    must give one (why these tickets cannot be merged). No cap (null, or no cfg): only the shape."""
+    reason = result.get("split_reason")
+    if "split_reason" in result and (not isinstance(reason, str) or not reason.strip()):
+        return ['"split_reason" must be a sentence saying why these tickets cannot be merged, or left out']
+    cap = getattr(cfg, "max_tickets_per_request", None) if cfg is not None else None
+    count = len(result.get("tickets") or [])
+    if cap is None or count <= cap or reason:
+        return []
+    return ["the hand-in opens %d tickets, more than this project's cap of %d per request "
+            "(devloop.max_tickets_per_request): merge the tickets that touch the same screen and can be "
+            "verified together, or say in \"split_reason\" why they cannot be merged" % (count, cap)]
+
+
+def cap_section(cfg):
+    """The opener's prompt section on the soft cap (#73)."""
+    head = "## Tickets per request\n\n"
+    cap = cfg.max_tickets_per_request
+    if cap is None:
+        return head + ("This project sets no cap (devloop.max_tickets_per_request is null); the rules for a "
+                       "ticket above still decide how many tickets a request needs.")
+    return head + ("This project's cap is %d tickets per request (devloop.max_tickets_per_request). A hand-in "
+                   "that opens more must carry \"split_reason\": one or two sentences on why these tickets "
+                   "cannot be merged (each part lands on its own and is large on its own, or the DAG needs the "
+                   "split). Without it the hand-in is refused. The created page shows the reason to the user."
+                   % cap)
 
 
 NEW_GROUP = re.compile(r"^new-g\d+$")
@@ -395,9 +428,11 @@ def split(row, ids):
     return shares
 
 
-def write_new(pool, result, request, fields=EDITABLE, by=None, cost=None, origin=None):
+def write_new(pool, result, request, fields=EDITABLE, by=None, cost=None, origin=None, request_id=None):
     """Write the hand-in's tickets; returns (ids, refusals). The group check runs again on the
-    data inside the write: a refusal (a named group stopped being open) writes nothing."""
+    data inside the write: a refusal (a named group stopped being open) writes nothing. With
+    `request_id`, every ticket records it (#73: which tickets one request opened, for the usage
+    numbers per request)."""
     def change(tx):
         refused = group_problems(result, tx.data)
         if refused:
@@ -415,6 +450,8 @@ def write_new(pool, result, request, fields=EDITABLE, by=None, cost=None, origin
                         "request": request[:4000], "feedback": [], "cases": None})
             if origin is not None:
                 row["origin"] = origin
+            if request_id is not None:
+                row["request_id"] = request_id
             node = result["dag"][str(t["key"])]
             gid = node["group"]
             if not NEW_GROUP.match(gid):
@@ -459,6 +496,12 @@ def opener_live(cfg, title=None, revise=None, via="main"):
         "kind": "opener", "stamp": osx.stamp(), "title": title, "revise": revise, "via": via,
         "model": agents.model_of(creator), "effort": agents.effort_of(creator), "result": None})
     return name
+
+
+def new_request_id():
+    """The id of one request (#73): its tickets and the opener's pages for it record it, so its cost
+    can be summed per request (board_data.usage_breakdown)."""
+    return "r-%s-%d" % (osx.now().replace("-", "").replace(":", ""), os.getpid())
 
 
 def open_tickets(cfg, pool, request, via="main", by=None, origin=None):
@@ -516,6 +559,7 @@ def open_sections(cfg, snap, request, via):
         required_section(cfg),
         hard_block_section(cfg),
         limits_section(cfg),
+        cap_section(cfg),
         "## Tickets still open\n\nThose in no group; a grouped ticket is listed under Groups.\n\n```json\n%s\n```"
         % json.dumps(summary, indent=2, ensure_ascii=False),
         "## Current DAG\n\n```json\n%s\n```" % json.dumps(live_dag(snap), indent=2, ensure_ascii=False),
@@ -526,6 +570,7 @@ def open_sections(cfg, snap, request, via):
 
 def _open_tickets(cfg, pool, request, via, by, origin=None):
     errors, rows = [], []
+    rid = new_request_id()
     for attempt in (1, 2):
         run_dir = cfg.runs_dir("creator", "%s-a%d" % (osx.now().replace(":", ""), attempt))
         base = open_sections(cfg, pool.snapshot(), request, via)
@@ -548,7 +593,7 @@ def _open_tickets(cfg, pool, request, via, by, origin=None):
             text = ("the opener could not run: %s needs a new login; nothing was opened:\n%s\nlog in again, "
                     "run `actl tickets login-ok %s`, then send the request again with `actl new --request`"
                     % (program, said, program))
-            pool.report("decision", "request", text, request=request[:2000],
+            pool.report("decision", "request", text, request=request[:2000], request_id=rid,
                         cost=[hand.cost] if hand.cost else [], **pages.ask(
                             "the opener needs a new login: send the request again after logging in?",
                             [pages.option("ack", "nothing was opened; log in again, run `actl tickets login-ok %s`, "
@@ -569,7 +614,7 @@ def _open_tickets(cfg, pool, request, via, by, origin=None):
             text = ("the opener could not run: %s has no credit; nothing was opened:\n%s\nadd credit, run "
                     "`actl tickets login-ok %s`, then send the request again with `actl new --request`"
                     % (name, said, word))
-            pool.report("decision", "request", text, request=request[:2000],
+            pool.report("decision", "request", text, request=request[:2000], request_id=rid,
                         cost=[hand.cost] if hand.cost else [], **pages.ask(
                             "the opener has no credit: send the request again after adding credit?",
                             [pages.option("ack", "nothing was opened; add credit for %s, run `actl tickets "
@@ -594,7 +639,7 @@ def _open_tickets(cfg, pool, request, via, by, origin=None):
                 when = ("the reset time could not be read from the message: send the request again "
                         "once the limit has reset, with `actl new --request`")
             text = "the opener is out of quota; nothing was opened:\n%s\n%s" % (excerpt, when)
-            pool.report("decision", "request", text, request=request[:2000], cost=rows, **pages.ask(
+            pool.report("decision", "request", text, request=request[:2000], request_id=rid, cost=rows, **pages.ask(
                 "the opener is out of quota: send the request again after the limit resets?",
                 [pages.option("ack", "nothing was opened; send the request again with `actl new --request` after the limit resets")],
                 "the opener ran once and was out of quota; the text above says when it resets"))
@@ -605,10 +650,10 @@ def _open_tickets(cfg, pool, request, via, by, origin=None):
             errors = [hand.problem()]
             continue
         if hand.kind == "rejected":
-            return rejected(pool, "request", hand.result.get("text"), via, cost=rows)
+            return rejected(pool, "request", hand.result.get("text"), via, cost=rows, request_id=rid)
         if hand.kind == "question":
             pool.report("decision", "request", "the opener needs your decision before opening "
-                        "tickets:\n%s" % hand.result.get("text"), request=request[:2000], cost=rows)
+                        "tickets:\n%s" % hand.result.get("text"), request=request[:2000], request_id=rid, cost=rows)
             print(hand.result.get("text"))
             return 3
         if hand.kind != "tickets":
@@ -617,18 +662,23 @@ def _open_tickets(cfg, pool, request, via, by, origin=None):
         errors = check_new(hand.result, pool.snapshot(), cfg)
         if errors:
             continue
-        ids, errors = write_new(pool, hand.result, request, editable(cfg), by=by, cost=rows, origin=origin)
+        ids, errors = write_new(pool, hand.result, request, editable(cfg), by=by, cost=rows, origin=origin,
+                                request_id=rid)
         if errors:
             continue
         now = pool.snapshot().tickets
+        split_reason = hand.result.get("split_reason")
         pool.report("created", ",".join(ids), "opened " + "; ".join(
             "#%s %s" % (i, now[i].get("title")) for i in ids) + "".join(
                 "\n#%s stops before merge for your approval (hard_block): %s" % (i, appr)
-                for i in ids if (appr := now[i].get("hard_block_approval"))))
+                for i in ids if (appr := now[i].get("hard_block_approval"))) + (
+                "\nwhy %d tickets and not fewer (split_reason): %s" % (len(ids), split_reason)
+                if split_reason else ""),
+                    request_id=rid, **({"split_reason": split_reason} if split_reason else {}))
         print("opened: " + " ".join("#" + i for i in ids))
         return 0
     pool.report("decision", "request", "the opener could not produce valid tickets:\n- %s" % (
-        "\n- ".join(errors)), request=request[:2000], cost=rows, **pages.ask(
+        "\n- ".join(errors)), request=request[:2000], request_id=rid, cost=rows, **pages.ask(
             "the opener could not produce valid tickets: send the request again?",
             [pages.option("ack", "nothing was opened; send the request again with `actl new --request` after reading the errors")],
             "nothing was written to the pool, and the errors above say what was missing"))

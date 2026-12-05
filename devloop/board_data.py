@@ -12,6 +12,7 @@ whether its files are present.
 """
 
 import calendar
+import hashlib
 import os
 import re
 import statistics
@@ -1568,8 +1569,186 @@ def account_usage(rows, now, cools=()):
     return out
 
 
+# ---------------------------------------------------------------- per request, landed ticket, role (#73)
+
+TOKENS_MEASURE = "input + output + cache read"   # what "tokens" sums (usage_sums), said next to every number
+
+
+def request_key(row):
+    """The request a ticket or an opener page belongs to (#73): its request_id (written by the opener
+    since #73), else for older rows "text:" + a hash of the first 2000 characters of its request
+    text (two requests sent with the same words count as one), else None."""
+    rid = row.get("request_id")
+    if isinstance(rid, str) and rid:
+        return rid
+    text = row.get("request")
+    if isinstance(text, str) and text.strip():
+        return "text:" + hashlib.sha1(text[:2000].encode("utf-8")).hexdigest()[:12]
+    return None
+
+
+def owned_rows(snap):
+    """Every cost row of the pool (as cost_rows) as (owner, row): ("#<id>", row) on a ticket, ("g<id>"
+    as the group's id, row) on a group, ("memory", row) for a memory run, ("page", row) on a page."""
+    out = []
+    for ident in sorted(snap.tickets, key=dagmod._order_key):
+        out += [("#%s" % ident, r) for r in snap.tickets[ident].get("cost") or [] if isinstance(r, dict)]
+    for gid in sorted(snap.groups):
+        out += [(str(gid), r) for r in (snap.groups[gid] or {}).get("cost") or [] if isinstance(r, dict)]
+    state = snap.memory_state if isinstance(snap.memory_state, dict) else {}
+    for run in state.get("runs") or []:
+        if isinstance(run, dict):
+            out += [("memory", r) for r in run.get("cost") or [] if isinstance(r, dict)]
+    for name in sorted(snap.inbox or {}):
+        page = snap.inbox[name]
+        if isinstance(page, dict):
+            out += [("page", r) for r in page.get("cost") or [] if isinstance(r, dict)]
+    return out
+
+
+def run_rows(rows):
+    """One row per agent run: of a split opener run's shares (split_over, one run_dir) the first only.
+    The shares carry the run's turns, peak context and tool results unchanged, so that share stands
+    for the run."""
+    out, split = [], set()
+    for r in rows:
+        if r.get("split_over"):
+            if r.get("run_dir") in split:
+                continue
+            split.add(r.get("run_dir"))
+        out.append(r)
+    return out
+
+
+def _count_value(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def run_stats(rows):
+    """Turns and peak context per run of some cost rows (agents.METRICS): runs, measured_runs (runs
+    that recorded turns), turns_total / turns_mean / turns_max, peak_context_mean / peak_context_max
+    (over runs that recorded one). A number no run recorded is None."""
+    runs = run_rows(rows)
+    turns = [t for t in (_count_value(r.get("turns")) for r in runs) if t is not None]
+    peaks = [p for p in (_count_value(r.get("peak_context_tokens")) for r in runs) if p is not None]
+    return {"runs": len(runs), "measured_runs": len(turns),
+            "turns_total": sum(turns) if turns else None,
+            "turns_mean": round(statistics.mean(turns), 1) if turns else None,
+            "turns_max": max(turns) if turns else None,
+            "peak_context_mean": int(round(statistics.mean(peaks))) if peaks else None,
+            "peak_context_max": max(peaks) if peaks else None}
+
+
+def _one_line(text, limit=120):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def usage_breakdown(snap, since=None, top=10):
+    """The usage numbers of #73 from the pool's cost rows (rows whose 'at' is before `since`, an epoch,
+    left out; None = every row). "tokens" is TOKENS_MEASURE; unknown stays None.
+
+    requests: one entry per request (request_key) with its tickets (ids, how many landed), the opener
+    pages' runs for it that opened nothing, and usage_sums of all their rows, most tokens first;
+    landed: the landed tickets' own rows (their opener share, worker, verifier, reviewer, revisions;
+    a group's merger, fixer and regression runs are the group's) as a count, totals and per ticket,
+    and the `top` most expensive; roles: usage_sums and run_stats per role; runs: run_stats of every
+    row; largest_tool_results: the `top` largest tool results any run recorded, with role and owner;
+    outside_requests: usage_sums of the rows on no request (groups, memory runs, other pages)."""
+    def keep(row):
+        return since is None or (pool_seconds(row.get("at")) or 0) >= since
+
+    pairs = [(o, r) for o, r in owned_rows(snap) if keep(r)]
+    rows = [r for _, r in pairs]
+    requests, outside = {}, []
+
+    def entry(key, holder):
+        return requests.setdefault(key, {"request": key, "request_id": holder.get("request_id"),
+                                         "text": _one_line(holder.get("request")), "ticket_ids": [],
+                                         "landed_ids": [], "rows": []})
+
+    for ident in sorted(snap.tickets, key=dagmod._order_key):
+        t = snap.tickets[ident]
+        key = request_key(t)
+        mine = [r for r in t.get("cost") or [] if isinstance(r, dict) and keep(r)]
+        if key is None:
+            outside += mine
+            continue
+        e = entry(key, t)
+        e["ticket_ids"].append(ident)
+        if t.get("state") == "landed":
+            e["landed_ids"].append(ident)
+        e["rows"] += mine
+    for name in sorted(snap.inbox or {}):
+        page = snap.inbox[name]
+        if not isinstance(page, dict):
+            continue
+        mine = [r for r in page.get("cost") or [] if isinstance(r, dict) and keep(r)]
+        key = request_key(page)
+        if key is None:
+            outside += mine
+        elif mine:
+            entry(key, page)["rows"] += mine
+    outside += [r for o, r in pairs if not o.startswith("#") and o != "page"]
+
+    req_out = []
+    for e in requests.values():
+        if since is not None and not e["rows"]:
+            continue
+        sums = usage_sums(e["rows"])
+        req_out.append(dict(sums, request=e["request"], request_id=e["request_id"], text=e["text"],
+                            tickets=len(e["ticket_ids"]), ticket_ids=e["ticket_ids"],
+                            landed=len(e["landed_ids"])))
+    req_out.sort(key=lambda e: (e["tokens"] is None, -(e["tokens"] or 0), e["request"]))
+
+    landed = []
+    for ident in sorted(snap.tickets, key=dagmod._order_key):
+        t = snap.tickets[ident]
+        if t.get("state") != "landed":
+            continue
+        mine = [r for r in t.get("cost") or [] if isinstance(r, dict) and keep(r)]
+        if since is not None and not mine:
+            continue
+        landed.append(dict(usage_sums(mine), id=ident, title=_one_line(t.get("title"), 80)))
+    known = [x["tokens"] for x in landed if x["tokens"] is not None]
+    usd = [x["usd"] for x in landed if x["usd"] is not None]
+    landed_out = {"tickets": len(landed), "unknown_tickets": len(landed) - len(known),
+                  "tokens": sum(known) if known else None,
+                  "tokens_per_ticket": int(round(statistics.mean(known))) if known else None,
+                  "usd": sum(usd) if usd else None,
+                  "usd_per_ticket": statistics.mean(usd) if usd else None,
+                  "top": sorted((x for x in landed if x["tokens"] is not None),
+                                key=lambda x: -x["tokens"])[:top]}
+
+    roles = {}
+    for r in rows:
+        roles.setdefault(str(r.get("role") or UNKNOWN), []).append(r)
+    roles_out = dict((name, dict(usage_sums(rs), **run_stats(rs))) for name, rs in sorted(roles.items()))
+
+    tools = []
+    seen = set()
+    for owner, r in pairs:
+        if r.get("split_over"):
+            if r.get("run_dir") in seen:
+                continue
+            seen.add(r.get("run_dir"))
+        for item in r.get("top_tool_results") or []:
+            size = _count_value(item.get("bytes")) if isinstance(item, dict) else None
+            if size is not None:
+                tools.append({"bytes": size, "tool": item.get("tool"), "role": r.get("role"), "owner": owner,
+                              "at": r.get("at"), "run_dir": r.get("run_dir")})
+    tools.sort(key=lambda x: -x["bytes"])
+
+    return {"tokens_measure": TOKENS_MEASURE, "since": clock(since) if since is not None else None,
+            "requests": req_out, "landed": landed_out, "roles": roles_out,
+            "runs": dict(usage_sums(rows), **run_stats(rows)), "largest_tool_results": tools[:top],
+            "outside_requests": usage_sums(outside)}
+
+
 def usage_summary(snap, now):
-    """GET api/usage: the cost rows summed per window, in total and per account, role and model."""
+    """GET api/usage: the cost rows summed per window, in total and per account, role and model; and
+    under "breakdown" the #73 numbers over every row (usage_breakdown: per request, per landed ticket,
+    per role, turns and peak context per run, the largest tool results)."""
     rows = cost_rows(snap)
     span = max(seconds for _, _, seconds in USAGE_WINDOWS)
     recent = window_rows(rows, now, span)
@@ -1582,7 +1761,7 @@ def usage_summary(snap, now):
     return {"now": clock(now),
             "windows": [{"name": name, "seconds": seconds} for name, _, seconds in USAGE_WINDOWS],
             "total": window_sums(rows, now), "accounts": account_usage(rows, now, cooldowns(now)),
-            "roles": split("role"), "models": split("model")}
+            "roles": split("role"), "models": split("model"), "breakdown": usage_breakdown(snap)}
 
 
 ACCOUNT_FIELDS = ("id", "cli", "name", "kind", "priority", "enabled", "model", "key_env", "problem")

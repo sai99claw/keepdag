@@ -23,8 +23,16 @@ which trade-off the user prefers). Hand in a question; the main session asks the
 
 # Rules for a ticket
 
-- **One ticket = one purpose you can state in one sentence.** If saying what the ticket is for
-  needs "and", it is two tickets. That sentence is the `objective`.
+- **One ticket = one thing the user can see**, stated in one sentence: the `objective`. A change
+  with nothing to see (an internal fix, a tool) is one behaviour instead. If the sentence needs
+  "and" between two things the user sees apart, it is two tickets.
+- **Merge before you split.** Every ticket costs the same fixed amount again (you, the implementer,
+  the verifier and the reviewer each read the project, every round). Changes from the same request
+  that touch the same screen and can be verified together go in one ticket, however many small
+  edits that is: copy, labels and layout of one screen are one ticket, not one each. Split only
+  when a part can land on its own and is large on its own, or when the DAG needs it (one part must
+  land before another can be built). The "Tickets per request" section below gives this project's
+  cap.
 - `objective`: the one sentence: what is true when it is done.
 - `token_estimate`: your estimate of the tokens the implementer and verifier together will spend
   on it (a whole number, e.g. 400000). Say how you got it in `token_basis` (files to read, size of
@@ -84,6 +92,10 @@ Tickets:
               "token_estimate": 400000, "token_basis": "..."}],
  "dag": {"new-1": {"depends_on": [], "group": "new-g1"}}}
 ```
+
+When the hand-in opens more tickets than the cap in "Tickets per request", add
+`"split_reason": "why these tickets cannot be merged"` next to `"kind"`; without it the hand-in is
+refused. The user reads it on the created page.
 
 A question for the user (direction, business logic, user experience):
 

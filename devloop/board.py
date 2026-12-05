@@ -35,7 +35,8 @@ other two is re-exported here, so `import board` keeps working as before.
 Read-only JSON (GET, the same key/cookie and Host rules as the page): api/status (groups and a
 summary of the tickets), api/inbox (unread pages), api/accounts (the accounts registry and the
 cooldown records, never a key or a sign-in file) and api/usage (cost rows summed per window, per
-account, role and model). Like the page they look only at the last path segments.
+account, role and model; and under "breakdown" per request, landed ticket and role, with turns and
+peak context per run, #73). Like the page they look only at the last path segments.
 """
 
 import argparse

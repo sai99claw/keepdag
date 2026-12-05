@@ -19,7 +19,7 @@ from core import dag as dagmod  # noqa: E402
 from core import memory, osx, phase, release_pause  # noqa: E402
 from core import pages as pagemod  # noqa: E402
 from core.config import groups_in_parallel_now  # noqa: E402
-from board_data import (USAGE_WINDOWS, account_usage, cooldown_text, cooldowns, countdown, row_until,
+from board_data import (USAGE_WINDOWS, usage_breakdown, account_usage, cooldown_text, cooldowns, countdown, row_until,
     BLOCKED_TEXT, BLOCKER_TEXT, CATEGORY_TEXT, FILTER_STATES, HOST_CHARTS,
     HOST_WINDOWS, JOB_DIED, MEMBER_TEXT, NOTE_ACTIONS, RELEASE_TEXT, STATE_TEXT, TABLE_MEASURES, TOKEN_MEASURES, UNKNOWN,
     WAIT_PATH_TEXT, _clip, _num_key, _number, act_draft, act_label, cache_written, card_actions, cell, clock, cost_rows,
@@ -1002,6 +1002,40 @@ def render_accounts(usage, now):
     return "".join(out)
 
 
+def _num_text(value):
+    return UNKNOWN if value is None else format(value, ",")
+
+
+def render_breakdown(data):
+    """The Token tab's #73 sections from usage_breakdown: tokens per request (the ten with the most) and
+    turns and peak context per run, by role."""
+    out = ['<section id="requests"><h2>依需求</h2><p class="quiet">一個需求開出的票(含開題、改票與沒開出票的'
+           "開題執行)加總;token 是輸入 + 輸出 + 快取讀。群組的合併、修紅與 regression 不算在需求上。</p>"]
+    if not data["requests"]:
+        out.append("<p class='quiet'>還沒有需求的花費紀錄。</p></section>")
+    else:
+        out.append('<div class="scroll"><table><tr><th>需求</th><th>票</th><th>落地</th><th>次數</th>'
+                   "<th>token</th><th>美元</th></tr>")
+        for r in data["requests"][:10]:
+            out.append('<tr data-request="%s"><td>%s</td><td class="n">%d</td><td class="n">%d</td>'
+                       '<td class="n">%d</td><td class="n">%s</td><td class="n">%s</td></tr>'
+                       % (e(r["request"]), e(r["text"] or r["request"]), r["tickets"], r["landed"], r["runs"],
+                          e(_num_text(r["tokens"])), e(UNKNOWN if r["usd"] is None else money(r["usd"]))))
+        out.append("</table></div></section>")
+    out.append('<section id="runs"><h2>每次執行的輪數與 context</h2><p class="quiet">輪數與 context 峰值只有 claude '
+               "的執行記得到(輪數照它的結果行,峰值照它的對話紀錄);記不到的算未知。</p>"
+               '<div class="scroll"><table><tr><th>角色</th><th>次數</th><th>有輪數的</th><th>平均輪數</th>'
+               "<th>最多輪數</th><th>平均峰值</th><th>最高峰值</th></tr>")
+    for name, r in list(data["roles"].items()) + [("全部", data["runs"])]:
+        out.append('<tr data-role="%s"><td>%s</td><td class="n">%d</td><td class="n">%d</td><td class="n">%s</td>'
+                   '<td class="n">%s</td><td class="n">%s</td><td class="n">%s</td></tr>'
+                   % (e(name), e(name), r["runs"], r["measured_runs"],
+                      e(UNKNOWN if r["turns_mean"] is None else r["turns_mean"]), e(_num_text(r["turns_max"])),
+                      e(_num_text(r["peak_context_mean"])), e(_num_text(r["peak_context_max"]))))
+    out.append("</table></div></section>")
+    return "".join(out)
+
+
 def render_tokens_tab(cfg, snap, query, now):
     days = token_days(now)
     by_day = dict((d, []) for d in days)
@@ -1067,6 +1101,7 @@ def render_tokens_tab(cfg, snap, query, now):
     out.append('<table><tr><th>比的中位</th><th></th></tr>%s</table></section>' % "".join(
         '<tr><td>%s</td><td class="n">%s</td></tr>' % (e(label), e(median_text(ratios[k], ratio_fmt)))
         for k, label in (("all", "全部"), ("simple", "simple"), ("complex", "complex"))))
+    out.append(render_breakdown(usage_breakdown(snap)))
     out.append(render_accounts(account_usage(cost_rows(snap), now, cooldowns(now)), now))
     return "\n".join(out)
 

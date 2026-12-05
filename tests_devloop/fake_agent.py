@@ -402,13 +402,16 @@ elif role == "creator":
         hand({"kind": "tickets", "tickets": [{"key": "new-1", "title": "new-1", "objective": "o", "acceptance": ["a"],
                                               "needs_verifier": True, "complexity": "simple", "token_estimate": 200000}],
               "dag": {"new-1": {"depends_on": []}}})
-    elif action == "three_new":   # issue #6 opener groups: three tickets in new-g1, new-g2, new-g1
-        hand({"kind": "tickets",
-              "tickets": [{"key": k, "title": k, "objective": "o", "acceptance": ["a"], "needs_verifier": True,
-                           "complexity": "simple", "token_estimate": 200000} for k in ("new-1", "new-2", "new-3")],
-              "dag": {"new-1": {"depends_on": [], "group": "new-g1"},
-                      "new-2": {"depends_on": [], "group": "new-g2"},
-                      "new-3": {"depends_on": [], "group": "new-g1"}}})
+    elif action in ("three_new", "three_new_reason"):   # issue #6 opener groups: three tickets in new-g1, new-g2, new-g1
+        three = {"kind": "tickets",
+                 "tickets": [{"key": k, "title": k, "objective": "o", "acceptance": ["a"], "needs_verifier": True,
+                              "complexity": "simple", "token_estimate": 200000} for k in ("new-1", "new-2", "new-3")],
+                 "dag": {"new-1": {"depends_on": [], "group": "new-g1"},
+                         "new-2": {"depends_on": [], "group": "new-g2"},
+                         "new-3": {"depends_on": [], "group": "new-g1"}}}
+        if action == "three_new_reason":   # #73: over a cap of 2, with the reason the cap asks for
+            three["split_reason"] = "each part lands on its own and is large on its own"
+        hand(three)
     elif action in ("hb_plan", "hb_plan_approved"):   # #154: a test_plan that matches a hard_block pattern
         t = {"key": "new-1", "title": "o", "objective": "o", "acceptance": ["a"], "needs_verifier": True,
              "complexity": "simple", "token_estimate": 200000, "test_plan": "call zz_forbidden in the case"}

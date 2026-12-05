@@ -19,6 +19,7 @@
     python3 devloop/tickets.py approve 203 --page P --reason "..." [--by NAME]   # let the change a hard_block page listed merge
     python3 devloop/tickets.py handoff 203 [--reason R] [--by NAME]   # a running ticket: its issuer stops at a check point, work kept, back to ready
     python3 devloop/tickets.py handoff 203 --fresh [--reason R] [--by NAME]   # the same, but t/203 and t/203-cases are dropped (kept under refs/devloop/dropped/) and it starts again from its target's head
+    python3 devloop/tickets.py usage [--days N] [--top N] [--json]   # tokens per request, landed ticket and role; turns and peak context per run (#73)
 
 Opening tickets is ticket_creator.py; moving them is ticket_controller.py.
 """
@@ -542,6 +543,59 @@ def cmd_handoff(pool, args):
     return 0
 
 
+def _n(value):
+    return "unknown" if value is None else format(value, ",")
+
+
+def _usd(value):
+    return "unknown" if value is None else "$%.2f" % value
+
+
+def cmd_usage(pool, args):
+    """The #73 usage numbers (board_data.usage_breakdown, the same as api/usage's "breakdown"): per
+    request, per landed ticket, per role, turns and peak context per run, the largest tool results.
+    --days N keeps the cost rows of the last N days; --json prints the numbers as JSON."""
+    import board_data
+    since = time.time() - args.days * 86400 if args.days is not None else None
+    data = board_data.usage_breakdown(pool.snapshot(), since=since, top=args.top)
+    if args.json:
+        print(json.dumps(data, indent=1, ensure_ascii=False, sort_keys=True))
+        return 0
+    print("tokens = %s%s" % (data["tokens_measure"], "; rows since %s" % data["since"] if data["since"] else ""))
+    print("\nper request (most tokens first):")
+    print("  %-26s %7s %6s %5s %15s %9s  %s" % ("request", "tickets", "landed", "runs", "tokens", "usd", "text"))
+    for e in data["requests"][:args.top]:
+        print("  %-26s %7d %6d %5d %15s %9s  %s" % (e["request"], e["tickets"], e["landed"], e["runs"],
+                                                   _n(e["tokens"]), _usd(e["usd"]), e["text"][:60]))
+    if len(data["requests"]) > args.top:
+        print("  … %d more (--top N, or --json)" % (len(data["requests"]) - args.top))
+    landed = data["landed"]
+    print("\nlanded tickets: %d, tokens %s (%s per ticket), %s (%s per ticket)%s" % (
+        landed["tickets"], _n(landed["tokens"]), _n(landed["tokens_per_ticket"]), _usd(landed["usd"]),
+        _usd(landed["usd_per_ticket"]),
+        ", %d without tokens" % landed["unknown_tickets"] if landed["unknown_tickets"] else ""))
+    for x in landed["top"]:
+        print("  #%-6s %15s %9s  %s" % (x["id"], _n(x["tokens"]), _usd(x["usd"]), x["title"]))
+    print("\nper role:")
+    print("  %-18s %5s %15s %9s %11s %9s %13s %13s" % ("role", "runs", "tokens", "usd", "turns mean", "turns max",
+                                                       "peak ctx mean", "peak ctx max"))
+    for name, r in list(data["roles"].items()) + [("(all runs)", data["runs"])]:
+        print("  %-18s %5d %15s %9s %11s %9s %13s %13s" % (
+            name, r["runs"], _n(r["tokens"]), _usd(r["usd"]),
+            "unknown" if r["turns_mean"] is None else r["turns_mean"], _n(r["turns_max"]),
+            _n(r["peak_context_mean"]), _n(r["peak_context_max"])))
+    print("\nlargest tool results:")
+    if not data["largest_tool_results"]:
+        print("  none recorded")
+    for x in data["largest_tool_results"]:
+        print("  %12s B  %-18s %-16s %s %s" % (_n(x["bytes"]), x["tool"] or "unknown", x["role"] or "unknown",
+                                               x["owner"], x["at"] or ""))
+    print("\noutside any request (groups, memory runs, other pages): %d runs, tokens %s, %s" % (
+        data["outside_requests"]["runs"], _n(data["outside_requests"]["tokens"]),
+        _usd(data["outside_requests"]["usd"])))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -598,6 +652,10 @@ def main(argv=None):
     p.add_argument("--reason", default="")
     p.add_argument("--by", default=None)
     p.add_argument("--fresh", action="store_true")
+    p = sub.add_parser("usage")
+    p.add_argument("--days", type=float, default=None)
+    p.add_argument("--top", type=int, default=10)
+    p.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     try:
         cfg = Config()
@@ -634,6 +692,7 @@ def main(argv=None):
         if args.cmd == "wait":
             return cmd_wait(pool, args, cfg.poll_seconds)
         return {"list": cmd_list, "show": cmd_show, "inbox": cmd_inbox, "ack": cmd_ack, "lessons": cmd_lessons,
+                "usage": cmd_usage,
                 "ready": lambda p, a: _set(p, a.id, "ready", a.why, a.by, a.page),
                 "cancel": lambda p, a: _set(p, a.id, "cancelled", a.why, a.by, a.page)}[args.cmd](pool, args)
     except osx.OSFailure as exc:

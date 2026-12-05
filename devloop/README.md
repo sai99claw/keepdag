@@ -53,6 +53,7 @@ group complete (= one PR, a local mark) -> regression.py (preflight + quick, if 
 | `python3 devloop/tickets.py handoff N --fresh [--reason R] [--by NAME]` | the same checks and refusals as `handoff N` (exit 2, nothing written): writes the request with `fresh` true and one `handoff requested` event carrying `fresh` true; at its next check point N's issuer stops the round's agents, commits what is uncommitted in t<N> and t<N>-cases, keeps each of those branches under `refs/devloop/dropped/t<N>[-cases]-r<R>`, removes their worktrees and the throwaway folders `red-t<N>` and `rebase-t<N>-cases`, deletes both branches and leaves the ticket ready at round 0 with no cases (exit 4): the next dispatch starts it from its target's head and the verifier writes its cases again |
 | `python3 devloop/tickets.py ready gN` `[--note "..."] [--by NAME] [--page P] [--via main|web]` | a stuck group whose branch and merged tickets are still there: verify it again (fix rounds back to 0); the `--note` is stored on the group and every later fixer of it gets it as the user's ruling (`--via web` marks a note sent from the board: the fixer gets it cleaned and wrapped behind the injection check, like web text for the opener); `--by` names who gave the answer on the events and `--page` acks that page in the same write. A group stuck on its manual check (`manual_wait`, see **Manual check**) is not verified again: it becomes verified with `manual_ok` = the sha the page showed (one `manual check approved by the user` event) and lands at the controller's next tick |
 | `python3 devloop/tickets.py cancel N --why ... [--by NAME] [--page P]` | drop a ticket that is not running, merged or landed. A merged (feature complete) ticket's commits are on its group's branch and would land under a cancelled ticket, so it is refused (exit 2, nothing written) with a line naming `actl tickets cancel gN`: cancel the group instead (once it is stuck or open) |
+| `python3 devloop/tickets.py usage [--days N] [--top N] [--json]` | read only (#73): tokens (input + output + cache read) and dollars per request, per landed ticket and per role, turns and peak context per run, the largest tool results; `--days` keeps the cost rows of the last N days, `--json` prints `api/usage`'s `breakdown` (see "Run metrics" under cost rows) |
 | `python3 devloop/tickets.py release gN [--again] [--by NAME] [--page P]` | re-run a landed group's failed release once (`--again` also when it was ok); the outcome is a page; refused (exit 2, one line naming the pid) while the group's release job still runs, and its write removes the group's job; `--by` is stored on the 'release re-run' event and `--page` acks that page in the same write (a refused re-run writes nothing) |
 | `python3 devloop/tickets.py cancel gN --why ... [--by NAME] [--page P]` | close a stuck or open group with no running member: its ready and merged tickets are cancelled, the branch is kept; one `cancelled` page lists them (it names `--by`); `--page` acks that page in the same write |
 | `actl release pause [--reason R] [--by NAME]` | pause the project's releases (`devloop/release_switch.py`): one pool write to `release.json` with a `paused` event; landings go on and each landed group's release is recorded `held` instead of run (also the run once more after a release rc 1); the first held group of a pause gets one `landed` page, later ones none; a release already running is not stopped; `actl tickets release gN` still releases one group now; no config edit and no controller restart (a `--forever` controller applies it from its next landing). Already paused: exit 2, one stderr line, nothing written |
@@ -1693,6 +1694,13 @@ Platform notes:
   the creator chain's, xhigh by default). `null` = the chain's own effort.
 - `required_fields`: extra ticket fields the opener must fill (KeepDAG requires `vision` and
   `removes`).
+- `max_tickets_per_request` (default 10, #73): the opener's rule is one ticket = one thing the user
+  can see, and changes of one request that touch the same screen and can be verified together go in
+  one ticket. A hand-in that opens more tickets than this cap must carry `"split_reason"` (why they
+  cannot be merged); without it the hand-in is refused like any invalid one (one retry with the
+  reason in its prompt), and the created page shows the reason (`split_reason` on the page too).
+  `null` = no cap. Every ticket the opener writes records `request_id` (one per `actl new --request`,
+  also on that request's opener pages), so its cost can be summed per request.
 - Cost rows: role, model, effort, round, seconds, tokens (input, output, cache read and write),
   dollars, session id, outcome; a claude row's token counts are the sums of its result's
   `modelUsage` (every model the run used, its subagents included) when every entry has the four
@@ -1711,6 +1719,18 @@ Platform notes:
   seconds `/ N`), a revising run's row goes on the revised ticket whatever its outcome, and a request
   whose runs opened no ticket keeps its rows unsplit on the decision page it wrote. The Token tab counts
   the shares of one split run as one run.
+- Run metrics on every cost row (#73, #71 item 4): `turns`, `peak_context_tokens` and
+  `top_tool_results` (the three largest tool results, `[{"tool", "bytes"}]`, largest first). A claude
+  run's turns are its result line's `num_turns` (a stopped run without one: the transcript's assistant
+  messages); its peak context is the largest input + cache read + cache write of one call and its tool
+  results are read from the session's own transcript (subagent rows left out). A codex run has only
+  `top_tool_results` (its `command_execution` outputs); turns and peak context are not in its log.
+  Anything not recorded is null. `actl tickets usage [--days N] [--top N] [--json]` sums the cost rows
+  per request (`request_id`, else the request text for tickets opened before #73), per landed ticket
+  (its own rows: opener share, worker, verifier, reviewer, revisions; a group's merger, fixer and
+  regression runs stay outside the requests) and per role, with turns and peak context per run and the
+  largest tool results; `api/usage` carries the same numbers under `breakdown`, and the Token tab shows
+  依需求 and 每次執行的輪數與 context.
 - `unlimited_tokens: true`: memory consolidation becomes a two-model discussion (draft, review by
   `consolidator_peer`, one more draft if asked), kept in the pool under `memory/discussions/` (not in the memory folder).
 
@@ -2067,7 +2087,7 @@ routed by the last two path segments, so it works under a prefix as well):
 | `api/status` | project, `phase`, `groups_in_parallel` (#66, board/config.json now), the four numbers, tickets (`total`, `by_state`, one row each: id, title, state, round, group, deps, stuck category, quota `waiting` with `left_seconds`), groups (id, state, branch, members, fix round, release, paused, last regression, category, `waiting`), how many cards wait |
 | `api/inbox` | the unread pages, newest name first: name, kind, ref, at, text, and question / options / recommendation when valid |
 | `api/accounts` | every registry account (id, cli, name, kind, priority, enabled, model, key_env, problem, `files_present`, `state` one of broken / disabled / needs_login / no_credit / quota / ok, its cooldown records) and every cooldown record that still holds (command, model, state, since, until, `left_seconds`, project, role) |
-| `api/usage` | the windows (`5h`, `24h`, `7d`), cost rows summed per window in `total`, per account (with its cooldown records), per role and per model: runs, tokens, each token kind, subagent, usd (`null` when unknown), unknown_rows |
+| `api/usage` | the windows (`5h`, `24h`, `7d`), cost rows summed per window in `total`, per account (with its cooldown records), per role and per model: runs, tokens, each token kind, subagent, usd (`null` when unknown), unknown_rows; and `breakdown` (#73, every row, what `actl tickets usage --json` prints): `requests` (per request: tickets, landed, the sums), `landed` (count, tokens and usd in total and per ticket, the most expensive), `roles` and `runs` (the sums plus runs, measured_runs, turns_total / turns_mean / turns_max, peak_context_mean / peak_context_max), `largest_tool_results`, `outside_requests` |
 
 No endpoint carries a key, a key file's or sign-in file's content, the board key, or a cooldown record's
 key or text (a no_credit key can be a whole configured command line).
