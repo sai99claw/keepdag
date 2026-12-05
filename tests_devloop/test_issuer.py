@@ -2583,6 +2583,27 @@ class T20Acceptance(LoopCase):
             self.assertTrue(out, t)
             self.assertIn("no acceptance cases", out)
 
+    def test_5_a_revision_its_stopped_creator_did_not_write_is_applied_before_the_round_ends(self):
+        # The worker's ticket_creator.py was stopped with it after the opener handed in: the
+        # revision is applied before the round's feedback is chosen, so the cases still go.
+        import ticket_issuer
+        issuer = ticket_issuer.Issuer.__new__(ticket_issuer.Issuer)
+        issuer.cfg, issuer.id, issuer.pool, issuer.started = object(), "1", object(), 100.0
+        t = {"history": [{"event": "round start", "round": 2}]}
+        issuer.ticket = lambda: t
+        issuer.save = mock.Mock()
+
+        def applied(cfg, pool, ident, since):
+            self.assertEqual((ident, since), ("1", 100.0))
+            t["history"].append({"event": "revised", "cases_wrong": True})
+            return ["revise-1"]
+        with mock.patch.object(ticket_issuer.ticket_creator, "apply_unapplied", side_effect=applied) as ap, \
+                mock.patch.object(ticket_issuer.ticket_creator, "drop_cases") as drop:
+            out = issuer.revised_mid_round([], [])
+        self.assertEqual(out, ticket_issuer.THROWN_OUT)
+        ap.assert_called_once()
+        drop.assert_called_once_with(issuer.cfg, "1")
+
 
 class T22Acceptance(LoopCase):
     """Ticket #22: an interrupted ticket_issuer records one cost row for every agent run of the

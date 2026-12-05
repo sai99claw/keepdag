@@ -152,6 +152,10 @@ hooks); then rename the clone to `../keepdag`. Step by step:
   runners should mark such rows `"finished": false` (`scripts/testiface.py`, "A row's finished").
 - The base rerun of the affected tests no longer takes a skip, or a test that did not finish on
   the base, as red there.
+- A revision the worker asked for no longer loses its "cases thrown out" feedback when the issuer
+  noticed it before the pool commit: the issuer's poll reads the ticket only while no write holds
+  the pool lock, and a revision whose `ticket_creator.py` was stopped with the worker is applied
+  before the round's feedback is chosen (a flake of `T20Acceptance` under load, #47).
 
 ### Known limitations
 

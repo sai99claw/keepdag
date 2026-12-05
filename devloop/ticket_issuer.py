@@ -803,9 +803,10 @@ class Issuer:
     def revision_seen(self):
         """The watch finish() calls between slices: the ticket file in the local pool checkout
         has a work-changing revision this round (a snapshot syncs, too heavy every poll). An
-        unreadable file counts as no revision yet."""
+        unreadable file, or one a write is still committing (the pool lock is held), counts as no
+        revision yet: stopping the agent whose ticket_creator.py is mid-write would lose it."""
         try:
-            t = osx.read_json(os.path.join(self.pool.path, "tickets", "%s.json" % self.id), None)
+            t = self.pool.peek(os.path.join("tickets", "%s.json" % self.id))
         except osx.OSFailure:
             return False
         return isinstance(t, dict) and brief_revised(t)
@@ -847,6 +848,8 @@ class Issuer:
                     costs.append(row)
         self.pending = []
         self._free = "revision"
+        # A revision whose ticket_creator.py was stopped with its agent after the opener handed in.
+        ticket_creator.apply_unapplied(self.cfg, self.pool, self.id, self.started)
         if cases_thrown_out(self.ticket()):
             self.save(lambda x: x.__setitem__("cases", None), "cases thrown out")
             ticket_creator.drop_cases(self.cfg, self.id)   # the verifier stopped: its branch and clone go

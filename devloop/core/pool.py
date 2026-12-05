@@ -33,6 +33,8 @@ import time
 from . import osx, pages
 from .gitx import Git, GitError
 
+BUSY = object()   # Pool.peek(): a write holds the pool lock
+
 TICKET_STATES = ("ready", "running", "merged", "landed", "stuck", "cancelled")
 STATE_SHOWN = {"merged": "功能完成", "landed": "驗證完成"}
 GROUP_STATES = ("open", "pr", "fixing", "verified", "landed", "stuck", "cancelled")
@@ -196,6 +198,23 @@ class Pool:
 
     def _read(self, rel, default):
         return osx.read_json(os.path.join(self.path, rel), default)
+
+    def peek(self, rel, default=None):
+        """One pool file of the local checkout as it stands, without a sync, or BUSY while a write
+        holds the pool lock: a write puts its files in place before it commits, and a writer
+        stopped in between leaves files the next sync throws away (`reset --hard`)."""
+        try:
+            fh = open(os.path.join(self.path, ".git", "devloop-pool.lock"), "a")
+        except OSError as exc:
+            raise osx.OSFailure(osx.explain(exc, "cannot open the pool lock %s" % self.path))
+        try:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return BUSY
+            return self._read(rel, default)
+        finally:
+            fh.close()
 
     # ------------------------------------------------------------ writing
 

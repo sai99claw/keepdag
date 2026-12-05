@@ -247,6 +247,26 @@ class SnapshotCache(TwoClones):
         self.assertIsNone(self.a._cache)
 
 
+class PeekRules(TwoClones):
+    """Pool.peek: a file of the local checkout without a sync, BUSY while a write holds the lock"""
+
+    def test_peek_reads_the_local_file_as_committed(self):
+        self.a.update(lambda tx: tx.write("tickets/3.json", {"id": "3"}), "a")
+        self.assertEqual(self.a.peek("tickets/3.json"), {"id": "3"})
+        self.assertIsNone(self.a.peek("tickets/9.json"))
+        self.assertEqual(self.a.peek("tickets/9.json", {}), {})
+
+    def test_peek_is_busy_while_a_write_holds_the_lock(self):
+        seen = []
+
+        def change(tx):
+            tx.write("tickets/5.json", {"id": "5"})
+            seen.append(Pool(self.a.path, remote="origin").peek("tickets/5.json"))
+        self.a.update(change, "a")
+        self.assertIs(seen[0], pool_mod.BUSY, "a write still committing is not shown")
+        self.assertEqual(self.a.peek("tickets/5.json"), {"id": "5"})
+
+
 class SnapshotCost(GitIsolatedCase):
     """the measured cost of one snapshot() on a pool the size of the largest project's (about 550 tickets)"""
 
