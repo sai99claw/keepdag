@@ -75,6 +75,7 @@ import json
 import math
 import os
 import re
+import shlex
 import string
 import subprocess
 import sys
@@ -234,6 +235,123 @@ def with_delegate(argv, model):
                     return argv, env
             return argv[:i + 1] + ["Agent"] + argv[i + 1:], env
     return argv + ["--allowedTools", "Agent"], env
+
+
+# ---------------------------------------------------------------- context limits (#71)
+
+LARGE_READ_HOOK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks",
+                               "large_read.py")
+LARGE_READ_BYTES = 20000     # default of devloop.large_read_bytes
+BASH_MAX_OUTPUT = 15000      # default of devloop.bash_max_output
+CODEX_CHARS_PER_TOKEN = 4    # codex caps tool output in tokens: bash_max_output // this
+
+
+def context_limits(cfg):
+    """(devloop.large_read_bytes, devloop.bash_max_output) of `cfg`, each None when off (null or 0).
+    A cfg without a values dict (a stand-in in tests) has both off."""
+    values = getattr(cfg, "values", None)
+    if not isinstance(values, dict):
+        return None, None
+    return values.get("large_read_bytes") or None, values.get("bash_max_output") or None
+
+
+def large_read_hook(limit, log=None, delegate=None, python=None):
+    """The settings `hooks` entry (one PreToolUse matcher group) that runs devloop/hooks/large_read.py
+    on every Read and Bash call with `limit` bytes, its denials appended to `log` and `delegate` (the
+    run's DELEGATE_LINE, or None) added to its reason."""
+    words = [python or sys.executable or "python3", LARGE_READ_HOOK, "--limit", str(int(limit))]
+    if log:
+        words += ["--log", log]
+    if delegate:
+        words += ["--delegate", delegate]
+    return {"matcher": "Read|Bash",
+            "hooks": [{"type": "command", "command": " ".join(shlex.quote(w) for w in words), "timeout": 10}]}
+
+
+def _settings_of(value, cwd):
+    """The settings object a claude `--settings` value names (inline JSON, else a file path against
+    `cwd`), or None when it cannot be read as one."""
+    try:
+        if value.lstrip().startswith("{"):
+            data = json.loads(value)
+        else:
+            path = value if os.path.isabs(value) else os.path.join(cwd or os.getcwd(), value)
+            with open(os.path.expanduser(path)) as fh:
+                data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def with_settings_hook(argv, group, cwd=None):
+    """`argv` (a claude command) with the PreToolUse matcher `group` in its `--settings`: the
+    command's own settings (every `--settings X` / `--settings=X`, inline JSON or a file, merged in
+    order) are kept, hooks included, and the group is added after their PreToolUse groups; the
+    result is one inline `--settings` at the place of the first. None when one of the command's
+    settings cannot be read (the command then runs as configured, without the hook)."""
+    argv, merged, at, i = list(argv), {}, None, 1
+    out = argv[:1]
+    while i < len(argv):
+        item = argv[i]
+        if item == "--settings" and i + 1 < len(argv):
+            value, step = argv[i + 1], 2
+        elif item.startswith("--settings="):
+            value, step = item[len("--settings="):], 1
+        else:
+            out.append(item)
+            i += 1
+            continue
+        data = _settings_of(value, cwd)
+        if data is None:
+            return None
+        hooks = merged.get("hooks") if isinstance(merged.get("hooks"), dict) else {}
+        more = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
+        merged.update(data)
+        if hooks or more:
+            both = dict(hooks)
+            for event, groups in more.items():
+                both[event] = list(both.get(event) or []) + list(groups or [])
+            merged["hooks"] = both
+        if at is None:
+            at = len(out)
+        i += step
+    hooks = dict(merged.get("hooks") or {})
+    hooks["PreToolUse"] = list(hooks.get("PreToolUse") or []) + [group]
+    merged["hooks"] = hooks
+    flag = ["--settings", json.dumps(merged)]
+    return out + flag if at is None else out[:at] + flag + out[at:]
+
+
+def with_codex_option(argv, key, value):
+    """A codex command (plain or adapter) with `-c key=value` right after its `exec` (else after the
+    program and its --account pair), unless the command already sets `key` with -c/--config."""
+    argv = list(argv)
+    for i, item in enumerate(argv[:-1]):
+        if item in ("-c", "--config") and argv[i + 1].partition("=")[0].strip() == key:
+            return argv
+    at = argv.index("exec") + 1 if "exec" in argv else (3 if accounts.account_of(argv) else 1)
+    return argv[:at] + ["-c", "%s=%s" % (key, value)] + argv[at:]
+
+
+def with_context_limits(cfg, argv, cwd=None, log=None, delegate=None):
+    """(argv, extra env) that keep big files and outputs out of an agent's context (#71), from
+    devloop.large_read_bytes and devloop.bash_max_output (context_limits). A claude command gets
+    the large_read hook in its --settings (with_settings_hook; `log` and `delegate` as
+    large_read_hook takes them) and BASH_MAX_OUTPUT_LENGTH in its environment; a codex command gets
+    `-c tool_output_token_limit=<bash_max_output // CODEX_CHARS_PER_TOKEN>`; any other command
+    (agy, a wrapper of another name) is started as configured."""
+    limit, cap = context_limits(cfg)
+    argv, env = list(argv), {}
+    name = os.path.basename(str(argv[0])) if argv else ""
+    if name == "claude":
+        if limit:
+            hooked = with_settings_hook(argv, large_read_hook(limit, log, delegate), cwd)
+            argv = argv if hooked is None else hooked
+        if cap:
+            env["BASH_MAX_OUTPUT_LENGTH"] = str(cap)
+    elif name == "codex" and cap:
+        argv = with_codex_option(argv, "tool_output_token_limit", max(1, cap // CODEX_CHARS_PER_TOKEN))
+    return argv, env
 
 
 def model_of(argv):
@@ -438,6 +556,11 @@ class Pending:
         command's model to it, Config.subagent_model; None when it names none), else None."""
         return None if self.delegate is None else self.delegate(model_of(argv))
 
+    def hook_log(self):
+        """The file the large_read hook of the current attempt appends its denials to (#71): one JSON
+        line per denied call, agent-<n>.hook.jsonl beside agent-<n>.log; absent when nothing was denied."""
+        return os.path.join(self.run_dir, "agent-%d.hook.jsonl" % self.logs)
+
     def prompt_for(self, argv):
         """The prompt as sent to `argv`: MEMORY_MARK replaced by the role and model memory of that
         command's model (#37); a prompt without the mark is sent as given. In a run that delegates
@@ -552,7 +675,12 @@ class Pending:
             prompt = self.prompt_for(argv)
             for name in ("prompt-%d.md" % self.logs, "prompt.md"):
                 osx.atomic_write(os.path.join(self.run_dir, name), prompt)
+            delegate = delegate_line(self.subagent(argv)) if self.delegate is not None else None
             argv, more = with_delegate(argv, self.subagent(argv)) if self.delegate is not None else (argv, {})
+            # #71: a claude command's whole-file reads over devloop.large_read_bytes are denied by a
+            # hook whose denials go to agent-<n>.hook.jsonl beside the log; outputs are capped
+            argv, limits = with_context_limits(self.cfg, argv, self.cwd, self.hook_log(), delegate)
+            more = dict(more, **limits)
             run_env = dict(env, **more) if more else env
             try:
                 account = accounts.account_of(argv)

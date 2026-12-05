@@ -27,6 +27,15 @@ All notable changes to KeepDAG are recorded here. The format follows
 - `actl tickets usage [--days N] [--top N] [--json]`, `api/usage`'s `breakdown` and the Token tab's
   依需求 / 每次執行的輪數與 context tables: tokens per request, per landed ticket and per role, turns
   and peak context per run, the largest tool results (#73).
+- Claude agents can no longer pull a whole large file into their context (#71): devloop puts a
+  PreToolUse hook (`devloop/hooks/large_read.py`) in each claude run's `--settings` that denies a
+  `Read` without offset/limit, or a bare `cat`, of a file over `devloop.large_read_bytes` (default
+  20000; null or 0 = off), telling the agent to read a `grep -n` range or ask a helper subagent (the
+  run's delegate line). The command's own settings and hooks are kept. Denials are logged to
+  `agent-<n>.hook.jsonl` in the run dir; calls inside subagents are not checked.
+- Agent output cap `devloop.bash_max_output` (default 15000; null or 0 = off, #71): claude agents
+  start with `BASH_MAX_OUTPUT_LENGTH`, codex agents with `-c tool_output_token_limit=<value // 4>`;
+  agy has no equivalent. `actl doctor` prints what each CLI gets.
 
 ## [0.1.0] - 2026-12-05
 

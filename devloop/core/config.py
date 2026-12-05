@@ -143,6 +143,11 @@ KEYS = [
                                                 # role, [] = off
     ("delegate_model", "string?", None),        # #181: the subagents' model (claude: CLAUDE_CODE_SUBAGENT_MODEL);
                                                 # null = one tier below the run's model on model_tiers
+    ("large_read_bytes", "int?", 20000),       # #71: a claude agent's Read without offset/limit, or bare `cat`, of a
+                                                # file over this many bytes is denied by a hook in the run's --settings
+                                                # (devloop/hooks/large_read.py); null or 0 = off
+    ("bash_max_output", "int?", 15000),        # #71: claude agents' BASH_MAX_OUTPUT_LENGTH (characters); codex agents'
+                                                # -c tool_output_token_limit=<this // 4>; agy: none; null = CLI default
     ("model_tiers", "list", ["fable", "opus", "sonnet", "haiku"]),
                                                 # the model ladder, highest first: a run's subagents get the model one
                                                 # below its own (the lowest stays itself; off the ladder: unnamed)
@@ -339,6 +344,11 @@ class Config:
         if not (model is None or (isinstance(model, str) and model)):
             raise osx.OSFailure("board/config.json devloop.delegate_model must be null or a model name (a "
                                 "non-empty string), not %r" % (model,))
+        for key in ("large_read_bytes", "bash_max_output"):
+            value = self.values.get(key)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+                raise osx.OSFailure("board/config.json devloop.%s must be null or a whole number >= 0 "
+                                    "(0 = off), not %r" % (key, value))
         tiers = self.values.get("model_tiers")
         if not (isinstance(tiers, list) and tiers and all(isinstance(m, str) and m for m in tiers)
                 and len(set(tiers)) == len(tiers)):

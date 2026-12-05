@@ -16,7 +16,7 @@ missing from this page, and checks that the example passes the checks below.
 | Command | What it checks |
 | --- | --- |
 | `actl check` (also run before every other `actl` command except `version`, `accounts`, `doctor`, `migrate`, `init`) | `config_version` equals this checkout's (2) and every key below that has a type has that type (`scripts/project_config.py check`). Exit 2 names the key, the expected type and the value. |
-| `actl doctor` | The same rows plus: `devloop.release` set, `devloop.notify` set (warning), unknown top-level keys (warning, "possibly retired"), every `devloop.*` value range (it loads the settings the way the loop does), every `devloop.agents` command can start on this machine, the sandbox program, the availability probe, the pool's remote, and test files outside the configured test roots. |
+| `actl doctor` | The same rows plus: `devloop.release` set, `devloop.notify` set (warning), unknown top-level keys (warning, "possibly retired"), every `devloop.*` value range (it loads the settings the way the loop does), every `devloop.agents` command can start on this machine, the sandbox program, the context limits each agent CLI gets, the availability probe, the pool's remote, and test files outside the configured test roots. |
 | `actl doctor --rehearse` | Runs `tests.preflight` and one test per layer in a fresh worktree. See [Rehearsal](../devloop/README.md#rehearsal-actl-doctor---rehearse). |
 | `actl migrate` | Rewrites a version-1 file (no `config_version`) to version 2. |
 
@@ -219,6 +219,8 @@ Roles: `creator` (the opener), `worker`, `worker_simple`, `verifier`, `verifier_
 | `devloop.model_tiers` | list | `["fable", "opus", "sonnet", "haiku"]` | Model ladder, highest first: a run's subagents get the model one below its own. |
 | `devloop.delegate_reading` | list | every role | Roles whose runs may hand bulk reading to subagents. `[]` = off. |
 | `devloop.delegate_model` | string? | null | Subagents' model for every run; null = one tier down on `model_tiers`. |
+| `devloop.large_read_bytes` | int? | `20000` | A claude agent's `Read` without offset/limit, or bare `cat`, of a larger file is denied by a hook in the run's `--settings`, with a reason pointing to `grep -n` and a helper subagent; denials go to `agent-<n>.hook.jsonl` in the run dir. null or `0` = off. See [Context limits](../devloop/README.md#context-limits-devlooplarge_read_bytes-devloopbash_max_output-71). |
+| `devloop.bash_max_output` | int? | `15000` | Characters of command output an agent keeps: claude `BASH_MAX_OUTPUT_LENGTH`, codex `-c tool_output_token_limit=<value // 4>`; agy has no such setting. null or `0` = each CLI's own limit. |
 | `devloop.agy_efforts` | object | `{}` | agy model -> the highest effort it offers. |
 | `devloop.agy_chrome_shim` | string? | null | Absolute path of the Chrome program agy accounts wrap. |
 | `devloop.accounts_dir` | string? | null = the machine-wide registry (`actl accounts list` prints where) | The accounts registry folder: an absolute path or `~/...`, outside every repository. `KEEPDAG_ACCOUNTS_DIR` overrides it. |

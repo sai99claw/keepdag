@@ -1315,6 +1315,38 @@ which lies outside every repository so that no key or login file is ever committ
   succeed (exit 0 and `"status": "SUCCESS"`). Refusals are as the claude adapter's, with the add
   hint `actl accounts add agy <name> --kind login|api_key`.
 
+## Context limits (`devloop.large_read_bytes`, `devloop.bash_max_output`, #71)
+
+An agent's token cost is roughly turns times context, and a file or command output that enters the
+context stays there for every later turn. A line in the prompt asking agents to read ranges and to
+delegate did not change what they do, so devloop enforces two limits mechanically.
+
+`devloop.large_read_bytes` (default 20000; null or 0 = off): every claude command devloop starts
+(plain `claude` or the claude account adapter) gets a PreToolUse hook in its `--settings`:
+`devloop/hooks/large_read.py --limit <bytes> --log <run_dir>/agent-<n>.hook.jsonl`. It denies a
+`Read` with neither `offset` nor `limit` (nor `pages`) of a regular file larger than the limit
+(images and PDFs excepted), and a `Bash` call whose whole command is a bare `cat [display flags]
+FILE...` naming such a file (anything with a pipe, redirection, `;`, `&`, substitution or glob, and
+every other program, is left alone). The denial reason tells the agent to find the lines with
+`grep -n` and read that range; in a run that delegates (`devloop.delegate_reading`) it also says to
+ask a helper subagent for the fact, followed by the run's delegate line (which the prompt keeps too).
+Calls made inside a subagent (the hook input has an `agent_id`) are allowed: a helper reading for a
+fact is what the denial asks for. A path that cannot be stat'ed and any input the script cannot read
+are allowed. Each denial appends one JSON line `{"at", "tool", "path", "bytes", "limit"}` to
+`agent-<n>.hook.jsonl` beside that attempt's `agent-<n>.log` (no file = nothing denied). The hook lives
+only in that run's command line: the main session and the user's own Claude Code never load it. The
+command's own `--settings` (inline JSON or a file, every occurrence, merged in order) are kept,
+their hooks included, and passed as one inline `--settings`; when one of them cannot be read the
+command runs as configured, without the hook. A settings value `disableAllHooks: true` turns it off.
+
+`devloop.bash_max_output` (default 15000; null or 0 = each CLI's own limit): a claude command gets
+`BASH_MAX_OUTPUT_LENGTH=<value>` in its environment, the number of characters of a command's output
+Claude Code keeps (its default 30000, its maximum 150000; a `bashOutputMaxChars` setting wins over the
+variable). A codex command gets `-c tool_output_token_limit=<value // 4>` right after `exec` (codex
+counts that budget in tokens, for every tool output), unless the command already sets that key. The
+agy CLI has no setting devloop can pass, so agy agents are not capped; `actl doctor` prints one row for
+each key saying what each CLI gets.
+
 ## Write sandbox (`devloop.sandbox`, #44)
 
 Off by default. Without it nothing limits what a running agent writes outside its worktree:
