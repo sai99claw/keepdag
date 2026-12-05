@@ -629,6 +629,7 @@ class DoctorAgentRowsUnit(unittest.TestCase):
             "effort medium)",
             "devloop.agents: reviewer runs the shared chain (devloop.agents.default) (model opus, effort medium)",
             "devloop.agents: fixer runs the shared chain (devloop.agents.default) (model opus, effort medium)",
+            "devloop.agents: merger runs the shared chain (devloop.agents.default) (model opus, effort medium)",
             "devloop.agents: consolidator runs its own chain (model fable, opus, effort -)",
             "devloop.agents: consolidator_peer runs the shared chain (devloop.agents.default) (model opus, "
             "effort medium)"])
@@ -681,7 +682,7 @@ class DoctorAgentRowsUnit(unittest.TestCase):
         self.assertIn('add "--model", "<name>"', rows[0][1])
         self.assertEqual(self.rows({"worker": [["claude", "-p", "--model", "opus"]]}), [])
         self.assertEqual(len([r for r in self.all_rows({"worker": [["claude", "-p", "--model", "opus"]]})
-                              if r[0] == "info"]), 9)
+                              if r[0] == "info"]), 10)
 
 
 class T184CoexistenceAndRelease(ConfigSandbox):
