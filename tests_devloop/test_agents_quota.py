@@ -2347,10 +2347,14 @@ class QuotaWaitFixerKeeper(LoopCase):
         self.assertEqual(ctl.returncode, 0, err)
         g = self.snap().groups["g1"]
         events = [h["event"] for h in g.get("history") or []]
-        self.assertIn("fixer done (rc 4): verify again", events)
+        # #68: the round stopped during its quota wait is not counted; the same round runs again
+        self.assertNotIn("fixer done (rc 4): verify again", events)
+        self.assertTrue(any(e.startswith("fix round 1 not counted: its fixer ended (rc 4)") for e in events), events)
         r1 = [c for c in g.get("cost") or [] if c.get("role") == "fixer"
               and os.path.basename(c.get("run_dir") or "") == "r1"]
-        self.assertEqual([c["outcome"] for c in r1], ["quota"], g.get("cost"))
+        self.assertEqual([c["outcome"] for c in r1][:1], ["quota"], g.get("cost"))
+        self.assertNotIn("interrupted", [c["outcome"] for c in r1], g.get("cost"))
+        self.assertEqual(g.get("fix_round"), 1, g)
         self.assertNotIn("waiting", g)
 
     def test_keeper_sigterm_during_quota_wait(self):

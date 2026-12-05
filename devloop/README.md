@@ -51,7 +51,7 @@ group complete (= one PR, a local mark) -> regression.py (preflight + quick, if 
 | `python3 devloop/tickets.py approve N --page P --reason "..." [--by NAME]` | only for a ticket stopped on hard_block, and only with N's current hard_block page (the page's fingerprint equals `stuck.hard_block`'s; else exit 2 and nothing is written): records the user's approval on the ticket (`approval`: by, at, reason, page, and the page's paths, lines and fingerprint) with one `hard_block approved` event, acks the pages, and makes the ready transition `ready N` makes (an ungrouped ticket is then placed with `actl dag move N --to gK|new`); the first round after it starts no worker and merges the change as it is, while the hard_block check lets it through only when its hits and fingerprint are equal to the approved ones, else it stops again with a fresh page saying the approval no longer matches (D-103). Main session only: the board has no approve button. A ticket stopped before hit lists existed has none on its page: ready it once so it stops again with one, then approve that page |
 | `python3 devloop/tickets.py handoff N [--reason R] [--by NAME]` | only for a running ticket without a pending request (else exit 2 and nothing is written): writes the request `handoff` (at, reason, by) with one `handoff requested` event; N's issuer hands the ticket off at its next check point (its work kept as a WIP commit, a handoff note in its feedback, back to ready with the round not counted, exit 4) and the next dispatch starts it on the chain board/config.json has then. The printed line names the issuer's run stamp |
 | `python3 devloop/tickets.py handoff N --fresh [--reason R] [--by NAME]` | the same checks and refusals as `handoff N` (exit 2, nothing written): writes the request with `fresh` true and one `handoff requested` event carrying `fresh` true; at its next check point N's issuer stops the round's agents, commits what is uncommitted in t<N> and t<N>-cases, keeps each of those branches under `refs/devloop/dropped/t<N>[-cases]-r<R>`, removes their worktrees and the throwaway folders `red-t<N>` and `rebase-t<N>-cases`, deletes both branches and leaves the ticket ready at round 0 with no cases (exit 4): the next dispatch starts it from its target's head and the verifier writes its cases again |
-| `python3 devloop/tickets.py ready gN` `[--note "..."] [--by NAME] [--page P] [--via main|web]` | a stuck group whose branch and merged tickets are still there: verify it again (fix rounds back to 0); the `--note` is stored on the group and every later fixer of it gets it as the user's ruling (`--via web` marks a note sent from the board: the fixer gets it cleaned and wrapped behind the injection check, like web text for the opener); `--by` names who gave the answer on the events and `--page` acks that page in the same write. A group stuck on its manual check (`manual_wait`, see **Manual check**) is not verified again: it becomes verified with `manual_ok` = the sha the page showed (one `manual check approved by the user` event) and lands at the controller's next tick |
+| `python3 devloop/tickets.py ready gN` `[--note "..."] [--by NAME] [--page P] [--via main|web]` | a stuck group whose branch and merged tickets are still there: verify it again (fix rounds back to 0); the `--note` is stored on the group and every later fixer of it gets it as the user's ruling (`--via web` marks a note sent from the board: the fixer gets it cleaned and wrapped behind the injection check, like web text for the opener); `--by` names who gave the answer on the events and `--page` acks that page in the same write. A group stuck on its manual check (`manual_wait`, see **Manual check**) is not verified again: it becomes verified with `manual_ok` = the sha the page showed (one `manual check approved by the user` event) and lands at the controller's next tick. A `fixing` group, or a `pr` group waiting to start a fix round (`fix_retry`), goes back to the regression too when its integration branch has moved past the sha its fix round's report measured (the main session committed the fix) and no fixer agent of the round runs (not started yet, or waiting for quota or a login): the round ends uncounted (fix rounds are kept, not reset), its `fix_report`, `fix_retry`, `waiting` and `paused` go, one `fix round ended by the user` event names both shas, and a fixer still waiting steps aside at its next check (#69); otherwise it is refused with one line saying why (the branch is still at that sha, does not contain it, the round's report names no sha, or the fixer agent runs) |
 | `python3 devloop/tickets.py cancel N --why ... [--by NAME] [--page P]` | drop a ticket that is not running, merged or landed. A merged (feature complete) ticket's commits are on its group's branch and would land under a cancelled ticket, so it is refused (exit 2, nothing written) with a line naming `actl tickets cancel gN`: cancel the group instead (once it is stuck or open) |
 | `python3 devloop/tickets.py usage [--days N] [--top N] [--json]` | read only (#73): tokens (input + output + cache read) and dollars per request, per landed ticket and per role, turns and peak context per run, the largest tool results; `--days` keeps the cost rows of the last N days, `--json` prints `api/usage`'s `breakdown` (see "Run metrics" under cost rows) |
 | `python3 devloop/tickets.py release gN [--again] [--by NAME] [--page P]` | re-run a landed group's failed release once (`--again` also when it was ok); the outcome is a page; refused (exit 2, one line naming the pid) while the group's release job still runs, and its write removes the group's job; `--by` is stored on the 'release re-run' event and `--page` acks that page in the same write (a refused re-run writes nothing) |
@@ -774,7 +774,18 @@ running, and the next controller adopts them (#124). An issuer holds a BSD flock
 exits; a second `ticket_issuer.py --id N` while it is held exits 2 with one line naming the lock
 and changes nothing. The controller treats a held lock as a live issuer whatever the stamp says:
 it neither releases a running ticket nor dispatches a ready one while another process holds its
-lock (#130). Stopping every process the controller started also stops
+lock (#130). One fixer per group (#70): auto_fixer.py holds `<worktrees>/locks/fixer-<gid>.lock` the
+same way from its start until it exits; a second fixer of the group exits 5 at once and writes
+nothing. The controller treats a held lock as the group's live fixer whatever its job stamp says
+(it neither reads the job as ended nor starts a regression or a fixer for the group while the lock
+is held; a fix round that comes due waits with `fix_retry`). Every fixer the controller starts gets
+a fresh claim, in `$DEVLOOP_FIXER_CLAIM` and as the group job's `claim`; the fixer is current while
+the group is `fixing` at its round and its job carries that claim. It checks this at its start
+(waiting up to 60 s for the controller's job write), inside the pool write that marks its agent
+round, on every poll of a quota or login wait and right before every command start of its chain
+(also after a wait); a fixer that is no longer current (a decision page, `tickets ready gN`, a newer
+round or a restart ended its round) exits 5 without starting an agent and without writing the
+pool. A fixer started by hand (no claim) only takes the lock. Stopping every process the controller started also stops
 its regressions: regression.py (on SIGTERM, SIGINT or SIGHUP) removes its worktree, releases its
 slot or machine and records `stopped by <signal> during <stage>` as an unmeasured result; a
 regression that could not record it is named on the unmeasured page by pid, exit code or signal,
@@ -842,6 +853,18 @@ The same holds for any fix round in which auto_fixer ended before starting the f
 group's `fix_agent_round`, set right before the agent starts, is not its `fix_round`): no round is
 counted, no regression starts, the group is paused with one "env" page saying why, and the rerun
 starts the fixer again.
+A fix round is not counted either, without a pause or a page, when its fixer ended (any exit, or
+gone: a restart, a reboot, SIGTERM) while the round waited for quota or a login (the group still
+carries the fixer's `waiting` mark, which every fix round's start and end drops; a fixer stopped by
+SIGTERM during the wait leaves it) and the branch is still at the round's `fix_start_sha` (#68), and when the fixer stepped aside
+(exit 5): the group goes back to "pr" with `fix_retry`, and the next tick starts the same round
+number again once no fixer holds the group's lock. A fixer that finds the integration branch moved
+past the sha its round's report measured (exit 6, #69: checked before the merge step, and right
+before its chain starts again after a wait that began with no commit of the round) starts no agent;
+the round is not counted and the group is verified again.
+A quota sleep (some command of the chain is not parked) ends early, as a parked wait does, when a
+command that was parked as it began is free again (`tickets login-ok`, a probe, a no-credit
+re-check that came due): the chain starts again from its first command (#69).
 
 Right before each command of an issuer agent's chain starts (the first, each fall-through, each
 restart after a quota wait), a missing worktree `t<id>` (branch `t/<id>`) or `t<id>-cases` (branch

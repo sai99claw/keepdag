@@ -6,7 +6,9 @@
     python3 devloop/tickets.py show 203
     python3 devloop/tickets.py ready 203            # after you decided on a stuck ticket: try again
     python3 devloop/tickets.py ready g7             # a stuck group: verify it again (merged tickets kept);
-                                                    # one waiting for your manual check (verify: manual): land it
+                                                    # one waiting for your manual check (verify: manual): land it;
+                                                    # a fixing group whose branch moved past what its fix round
+                                                    # measured (you committed the fix): end the round, verify again
     python3 devloop/tickets.py cancel 203 --why "no longer needed"   # not a merged or landed ticket: cancel its group
     python3 devloop/tickets.py cancel g7 --why "..."   # a stuck or open group: cancel its ready and merged tickets
     python3 devloop/tickets.py rerun g7 --why "disk freed"   # environment fixed: verify a paused group again
@@ -115,15 +117,79 @@ def _set(pool, ident, state, why, by=None, page=None):
 
 
 
+def _add_note(g, note, by, via, detail):
+    """Store a user note on the group (the later fixers' ruling) and name it in `detail`."""
+    if note is None:
+        return
+    entry = {"text": note, "by": by or "user", "at": osx.now()}
+    if via == "web":
+        entry["via"] = "web"
+    g.setdefault("notes", []).append(entry)
+    detail["note"] = note
+
+
+def fix_round_ends(g, repo):
+    """#69: (measured, head) when `tickets ready` may end the fix round of group `g` (state fixing,
+    or pr waiting to start one: fix_retry): its integration branch head has moved past the sha the
+    round's report measured and no fixer agent of the round runs (it never started, or it waits for
+    quota or a login). Raises OSFailure saying why not otherwise."""
+    gid, branch, state = g["id"], g.get("branch"), g.get("state")
+    head = repo.sha("refs/heads/" + branch) if branch else None
+    if not head:
+        raise osx.OSFailure("group %s: its integration branch %s no longer exists" % (gid, branch))
+    try:
+        measured = (osx.read_json(g.get("fix_report"), {}) or {}).get("sha") if g.get("fix_report") else None
+    except osx.OSFailure:
+        measured = None
+    if not measured:
+        raise osx.OSFailure("group %s is %s, but its fix round's report (%s) names no measured sha; only a stuck "
+                            "group, or a fixing group whose branch moved past the sha its fix round was measured "
+                            "on, goes back to the regression" % (gid, state, g.get("fix_report") or "none"))
+    if head == measured:
+        raise osx.OSFailure("group %s is %s and %s is still at %s, the sha its fix round was measured on: commit "
+                            "the fix on %s first, or leave the round to its fixer" % (
+                                gid, state, branch, measured[:12], branch))
+    if not repo.is_ancestor(measured, head):
+        raise osx.OSFailure("group %s is %s and %s (%s) does not contain %s, the sha its fix round was measured "
+                            "on; only a branch that moved past it goes back to the regression" % (
+                                gid, state, branch, head[:12], measured[:12]))
+    if (state == "fixing" and g.get("job") and g.get("fix_agent_round") == g.get("fix_round")
+            and not g.get("waiting")):
+        raise osx.OSFailure("group %s: the fixer agent of fix round %s runs (it may be editing %s); wait for its "
+                            "result" % (gid, g.get("fix_round"), branch))
+    return measured, head
+
+
 def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None):
     """Send a stuck group (branch kept, at least one merged member) back to the regression.
-    Only the group is written; its tickets stay as they are."""
+    Only the group is written; its tickets stay as they are. A fixing group (or a pr group
+    waiting to start a fix round, fix_retry) goes back too when its branch moved past the sha its
+    fix round was measured on and no fixer agent of the round runs (#69, fix_round_ends): the
+    round ends uncounted, its fixer steps aside at its next check, fix rounds are kept."""
     def change(tx):
         g = tx.data.groups.get(gid)
         if not g:
             raise osx.OSFailure("no group %s" % gid)
+        if g.get("state") == "fixing" or (g.get("state") == "pr" and g.get("fix_retry")):
+            measured, head = fix_round_ends(g, Git(cfg.root))
+            rnd = int(g.get("fix_round") or 0)
+            if g["state"] == "fixing":
+                rnd = max(0, rnd - 1)        # the round being ended is not counted
+            set_group_state(g, "pr")
+            g["fix_round"], g["job"] = rnd, None
+            for key in ("fix_retry", "fix_report", "fix_end_sha", "waiting", "paused", "fixer_decision"):
+                g.pop(key, None)
+            detail = {"why": why, "measured": measured, "head": head}
+            _add_note(g, note, by, via, detail)
+            event(g, "fix round ended by the user: %s moved past %s to %s; verify again" % (
+                g.get("branch"), measured[:12], head[:12]), by=by or "user", **detail)
+            tx.put_group(g)
+            ack_in(tx, page, by)
+            close_pages(tx, gid, "tickets ready")
+            return "fix-ended"
         if g.get("state") != "stuck":
-            raise osx.OSFailure("group %s is %s, not stuck; only a stuck group goes back to the regression"
+            raise osx.OSFailure("group %s is %s, not stuck; only a stuck group, or a fixing group whose branch "
+                                "moved past the sha its fix round was measured on, goes back to the regression"
                                 % (gid, g.get("state")))
         if g.get("manual_wait"):         # #45: the user looked at a manual group: it lands as verified
             set_group_state(g, "verified")
@@ -146,19 +212,19 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
         for key in ("fix_retry", "fix_report", "paused", "fixer_decision"):   # no fixer with the old report: verify first
             g.pop(key, None)
         detail = {"why": why}
-        if note is not None:
-            entry = {"text": note, "by": by or "user", "at": osx.now()}
-            if via == "web":
-                entry["via"] = "web"
-            g.setdefault("notes", []).append(entry)
-            detail["note"] = note
+        _add_note(g, note, by, via, detail)
         event(g, "ready again by the user", by=by or "user", **detail)
         tx.put_group(g)
         ack_in(tx, page, by)
         close_pages(tx, gid, "tickets ready")
-    if pool.update(change, "group %s: ready again (main)" % gid) == "manual":
+    done = pool.update(change, "group %s: ready again (main)" % gid)
+    if done == "manual":
         print("group %s: manual check approved; it lands at the controller's next tick (a controller "
               "without --forever: run it again)" % gid)
+        return 0
+    if done == "fix-ended":
+        print("group %s: its fix round ended (the branch moved past the measured sha); it goes back to the "
+              "regression, fix rounds kept; a fixer still waiting steps aside at its next check" % gid)
         return 0
     print("group %s goes back to the regression (fix rounds reset to 0)" % gid)
     return 0

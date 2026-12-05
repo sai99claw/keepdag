@@ -1,14 +1,19 @@
 """Tick step 2, a group's regression and fix rounds: starting regression.py / auto_fixer.py as
 detached jobs, reading what they left, and the flaky lines of the pages that follow."""
 
+import binascii
 import os
 import signal
 import time
 
-from core import cases, chain, osx, pages
+from core import cases, chain, osx, pages, ticketlock
 from core.pool import event, page_in
 
 from .common import GIB, LOOP, Stop, _first_line
+
+CLAIM_ENV = "DEVLOOP_FIXER_CLAIM"   # auto_fixer.CLAIM_ENV: the fixer's claim, also its job's `claim` (#70)
+STEPPED_ASIDE = 5                   # auto_fixer exit: another fixer held the lock, or the round was not current
+VERIFY_AGAIN = 6                    # auto_fixer exit: the branch moved past the measured sha, no agent ran (#69)
 
 
 def flaky_entries(g):
@@ -65,6 +70,10 @@ class RegressionMixin:
         return out
 
     def start_fixer(self, gid, report_path, rnd):
+        """Start auto_fixer for fix round `rnd` from `report_path`, with a fresh claim (#70) in its
+        environment and on its job. It waits (fix_retry, the round not counted yet) while memory is
+        short, while a restart on new code waits, and while an earlier fixer of the group still
+        holds the group's fixer lock (#70: one fixer per group)."""
         avail = self.memory_short()
         if avail is not None:                   # #145: the fix_retry path of advance_groups starts it later
             self.set_group(gid, "pr", "fix round %d waits: memory short (%.1f GiB available)" % (rnd, avail / GIB),
@@ -75,23 +84,34 @@ class RegressionMixin:
                            % (rnd, self.restart_to[:12]),
                            fix_retry=True, fix_report=report_path, fix_round=rnd - 1)
             return
+        if ticketlock.fixer_held(self.cfg, gid):  # #70: the earlier fixer steps aside at its next check
+            self.set_group(gid, "pr", "fix round %d waits: an earlier fixer of %s still holds %s"
+                           % (rnd, gid, ticketlock.fixer_path(self.cfg, gid)),
+                           fix_retry=True, fix_report=report_path, fix_round=rnd - 1)
+            return
         argv = ["python3", os.path.join(LOOP, "auto_fixer.py"), "--group", gid, "--report", report_path,
                 "--round", str(rnd)]
+        claim = "%s-r%d-%s" % (gid, rnd, binascii.hexlify(os.urandom(6)).decode())
         self._start_job(gid, "fixer", argv, report_path, state="fixing", before="fix round %d" % rnd,
-                        drop=("fix_retry", "paused"), fix_round=rnd, fix_report=report_path)
+                        drop=("fix_retry", "paused", "waiting"), claim=claim, fix_round=rnd,
+                        fix_report=report_path)
 
-    def _start_job(self, gid, kind, argv, out, state=None, before=None, drop=None, **fields):
+    def _start_job(self, gid, kind, argv, out, state=None, before=None, drop=None, claim=None, **fields):
         """Spawn first, then one group write; a failed spawn writes nothing, a failed write stops
-        the spawned job."""
+        the spawned job. `claim` (a fixer's, #70) goes into the job's environment and onto its job."""
         log = os.path.join(self.cfg.runs_dir(kind, gid), "%s.log" % kind)
-        proc = osx.spawn(argv, cwd=self.cfg.root, env=self.cfg.env(), log_path=log)
+        env = self.cfg.env(**({CLAIM_ENV: claim} if claim else {}))
+        proc = osx.spawn(argv, cwd=self.cfg.root, env=env, log_path=log)
         key = "%s:%s" % (kind, gid)
         self.children[key] = proc
         stamp = {"pid": proc.pid, "host": osx.host(), "boot": osx.boot_id(), "started": osx.now()}
         if drop is None:
             drop = ("paused",) if kind == "regression" else ()
+        job = {"kind": kind, "stamp": stamp, "out": out}
+        if claim:
+            job["claim"] = claim
         try:
-            self.set_group(gid, state, "%s started" % kind, job={"kind": kind, "stamp": stamp, "out": out},
+            self.set_group(gid, state, "%s started" % kind, job=job,
                            drop=drop, superseded=True, before=before, **fields)
         except BaseException:                   # no job names it: stop it rather than lose track of it
             self.drop_child(key)
@@ -254,23 +274,56 @@ class RegressionMixin:
         return True
 
     def after_fixer(self, gid, rc):
+        """What a fix round's auto_fixer left. Not counted (fix_round back by one, #68 / #69): a
+        fixer that stepped aside (rc 5: the next tick starts the same round again once the group's
+        fixer lock is free), one that found the branch moved past the measured sha (rc 6: the group
+        is verified again), one that ended (any rc, or gone) while its round waited for quota or a
+        login with the branch still at the round's fix_start_sha (the same round starts again), and
+        one that never marked its agent (fixer_did_not_run). Otherwise the round counts."""
         g = self.pool.snapshot().groups.get(gid) or {}
         rnd = int(g.get("fix_round") or 0)
+        if rc == STEPPED_ASIDE:
+            self.set_group(gid, "pr", "fix round %d not counted: its fixer stepped aside (rc %d); the round "
+                           "starts again" % (rnd, rc), job=None, fix_round=max(0, rnd - 1), fix_retry=True,
+                           drop=("waiting",))
+            return
+        if rc == VERIFY_AGAIN:
+            self.set_group(gid, "pr", "fix round %d not counted: %s moved past the sha its regression measured "
+                           "before the fixer committed anything; verify again" % (rnd, g.get("branch")),
+                           job=None, fix_round=max(0, rnd - 1), drop=("fix_retry", "waiting"))
+            return
         if g.get("fix_agent_round") != g.get("fix_round"):
             self.fixer_did_not_run(gid, rc, rnd)
             return
+        if self.ended_waiting(g):
+            self.set_group(gid, "pr", "fix round %d not counted: its fixer ended (rc %s) while the round waited "
+                           "for quota or a login, before its agent changed the branch; the round starts again"
+                           % (rnd, "unknown" if rc is None else rc), job=None, fix_round=max(0, rnd - 1),
+                           fix_retry=True, drop=("waiting",))
+            return
         end = {"fix_end_sha": self.repo.sha(g["branch"])} if g.get("branch") else {}
         if rc == 3:
-            self.set_group(gid, "stuck", "fixer needs a decision", job=None, fixer_decision=rnd, **end)
+            self.set_group(gid, "stuck", "fixer needs a decision", job=None, fixer_decision=rnd,
+                           drop=("waiting",), **end)
             return
-        self.set_group(gid, "pr", "fixer done (rc %s): verify again" % rc, job=None, **end)
+        self.set_group(gid, "pr", "fixer done (rc %s): verify again" % rc, job=None, drop=("waiting",), **end)
+
+    def ended_waiting(self, g):
+        """#68: the group still carries its fixer's quota/login `waiting` mark (every fix round's
+        start and end drops it, so it is this round's) and its branch is at the round's
+        fix_start_sha: the fixer ended during the wait and its agent changed nothing."""
+        mark = g.get("waiting")
+        if not isinstance(mark, dict) or mark.get("reason") != "quota":
+            return False
+        start = g.get("fix_start_sha")
+        return bool(start and g.get("branch")) and self.repo.sha("refs/heads/" + g["branch"]) == start
 
     def fixer_did_not_run(self, gid, rc, rnd):
         """auto_fixer ended (any rc, None for an adopted job) without starting the fixer agent:
         the round is not counted, no regression starts, the group is paused with one page and
         `fix_retry` makes the next start a fixer again. For rc 86 auto_fixer's env page is the page."""
         self.set_group(gid, "pr", "fix round %d did not run (rc %s)" % (rnd, rc), job=None,
-                       fix_round=max(0, rnd - 1), fix_retry=True)
+                       fix_round=max(0, rnd - 1), fix_retry=True, drop=("waiting",))
         if rc == 86:
             why = "devloop.worktree_setup failed for the fixer of %s" % gid
             self.pause(gid, "env", self._env_page_text(gid) or why)

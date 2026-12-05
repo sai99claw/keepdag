@@ -3,7 +3,8 @@
 
 Each tick, in this order:
 
-  1. finish jobs  - an issuer, regression or fixer that ended; read what it left in the pool
+  1. finish jobs  - an issuer, regression or fixer that ended; read what it left in the pool (a
+                    fixer that holds its group's lock has not ended, whatever its stamp says, #70)
   2. groups       - main is merged into every waiting integration branch first (#72: clean ->
                     no state change; a conflict -> the fixer once the group is due for its
                     regression); an open group whose tickets are all merged or stuck becomes a
@@ -309,6 +310,8 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
                 rc = proc.returncode
             elif not osx.stamp_dead(job.get("stamp"), grace_seconds=6 * 3600):
                 continue
+            elif job["kind"] == "fixer" and ticketlock.fixer_held(self.cfg, g["id"]):
+                continue                       # #70: a fixer holds the group's lock: it lives, whatever the stamp says
             else:
                 rc = None                      # adopted job that ended; read what it left
             self.children.pop(key, None)

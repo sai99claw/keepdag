@@ -10,7 +10,8 @@ command start, the role and model memory of the command being started (memory.fo
 that attempt's prompt is saved as prompt-<n>.md beside agent-<n>.log (prompt.md is the latest). When the last command of the chain says quota and the caller
 passed `on_quota` (the issuer does, the opener does not), the run waits for the reset its message
 names (quota_reset) or devloop.quota_retry_seconds, then starts the chain again from its first
-command (D-091). A ticket may ask for a reasoning effort (D-047); it replaces the
+command (D-091); a command of the chain that was parked when the wait began and is free again
+before the reset (a login-ok, a cleared record) ends the wait early (#69). A ticket may ask for a reasoning effort (D-047); it replaces the
 command's own `--effort`.
 
 A chain entry may be a tier {"rotate": [command, ...]} (#180): each chain start (agents.start with
@@ -1025,15 +1026,25 @@ class Pending:
     def _sleep_and_restart(self, until):
         """Sleep until `until` with no slot held, then start the whole chain again with a fresh
         clock; the sleep is added to self.waited. It sleeps in slices of at most
-        devloop.poll_seconds with wait_check() before each."""
+        devloop.poll_seconds with wait_check() before each. Issue #69: before each slice it also
+        looks at the chain again (the availability probe, then the cooldown file): when a command
+        that was parked as the sleep began is no longer parked (`actl tickets login-ok`, a probe
+        that clears its record, a no-credit re-check that came due), the sleep ends early and the
+        chain starts again from its first command, as at the end of the sleep."""
         self.sleeping = True     # from here on the row is the caller's: stop() returns None
         self.until = until
         began = time.time()
         poll = getattr(self.cfg, "poll_seconds", None) or 10
+        parked = [argv for argv in self.full_chain if cooldown.blocking(argv, began) is not None]
         while True:
             rest = until - time.time()
             if rest <= 0:
                 break
+            if parked:
+                availability.refresh(self.cfg)
+                now = time.time()
+                if any(cooldown.blocking(argv, now) is None for argv in parked):
+                    break
             if self.wait_check is not None:
                 self.wait_check()
             time.sleep(min(poll, rest))

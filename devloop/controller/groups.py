@@ -4,7 +4,7 @@ and the one write every group state change goes through (set_group)."""
 import os
 import sys
 
-from core import cases, chain, merging, osx, pages
+from core import cases, chain, merging, osx, pages, ticketlock
 from core.gitx import Git
 from core.pool import GROUP_STATES, close_pages, event, page_in, set_group_state
 
@@ -42,6 +42,8 @@ class GroupsMixin:
                     continue                   # #145: no regression or fix round while memory is short
                 if self.restart_to is not None:
                     continue                   # #227: nor while a restart on new code waits
+                if ticketlock.fixer_held(self.cfg, g["id"]):
+                    continue                   # #70: a fixer of the group still runs; it steps aside at its next check
                 if behind:
                     self.fix_main_moved(g)     # main conflicts (or needs a review): the merge step merges it
                     continue
