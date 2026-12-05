@@ -1535,7 +1535,9 @@ class ReviseHandIn(LoopCase):
         t = {"id": "1", "needs_verifier": True}
         with mock.patch.object(self.ti.worktrees, "cases_clone"), \
                 mock.patch.object(self.ti.worktrees, "fetch_back"), \
-                mock.patch.object(self.ti.memory, "collect"):
+                mock.patch.object(self.ti.memory, "collect"), \
+                mock.patch.object(self.ti.ticket_creator, "apply_unapplied", return_value=[]):
+            issuer.started = 0.0
             feedback, _ = issuer._round(t, 1)
         return issuer, feedback, order, ps
 
@@ -2140,7 +2142,9 @@ class RevisedMidRound(LoopCase):
                                                           "cases_wrong": False}]}
         issuer.ticket = lambda: revised
         issuer.integrate = mock.Mock(return_value=None)
-        self.assertEqual(issuer.merge_unless_revised(None, {}, []), ticket_issuer.REVISED_MID_ROUND)
+        issuer.cfg, issuer.pool, issuer.id, issuer.started = None, None, "1", 0.0
+        with mock.patch.object(ticket_issuer.ticket_creator, "apply_unapplied", return_value=[]):
+            self.assertEqual(issuer.merge_unless_revised(None, {}, []), ticket_issuer.REVISED_MID_ROUND)
         self.assertEqual(issuer._free, "revision")
         issuer.integrate.assert_not_called()
         issuer.ticket = lambda: {"history": [{"event": "round start"}]}
