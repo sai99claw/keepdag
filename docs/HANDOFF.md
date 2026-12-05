@@ -936,3 +936,14 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
   `auto_fixer.merge_main`、`controller/groups.merge_main` 都走 `merging.start`;main-audience 頁(`pool.MAIN`)。
 - 全套 2814 過,1 紅 T176 item3(負載下等落地逾時，單獨 3/3 過、整個模組過)→ 加進 #47。
 - T:更新 A、只重啟 controller;g153 若再被擋，頁上會列出被算的行。不需新設定(merger 用共用鏈)。
+
+## 2026-12-05 v0.1.0 與 #47 的兩個競態
+- CHANGELOG:未發的條目全併進 `## [0.1.0] - 2026-12-05`(這版沒打過 tag,所以合成一節),上面留空的 `[Unreleased]`。VERSION 仍 0.1.0。
+- 打 tag 前 3.8 CI 紅兩次，不是隨機，是兩個真競態(實測):
+  1. **T20 修訂回饋錯**(d1ebf52):`revision_seen` 不拿鎖讀票庫工作樹，會看到 creator 寫了還沒 commit 的修訂 → 停 worker 連 creator 一起停 →
+     下一次 sync `reset --hard` 把修訂丟掉 → 回饋變成通用的 revised 而不是 cases thrown out。修法:`Pool.peek`(鎖被佔時回 `BUSY`),
+     `revised_mid_round` 先 `apply_unapplied`。負載下 4/48 → 0/48。
+  2. **stale index.lock**(56e1a97):worker 的 `git commit` 被 kill_tree 的 SIGTERM 停掉，留下 `index.lock`(實測 git 2.43:只送了 TERM、沒有 KILL,
+     之後沒有程序持有那個鎖)→ 下一輪 `commit -a` 失敗 → 票 stuck error/env。修法:`abort_in_progress` 先刪 worktree 的 stale `index.lock`
+     (它的呼叫點都在該票的 agent 結束之後)。負載下 2/96 → 0/96。
+- 全套 2819 過。重現方法：同一個測試 `xargs -P 12` 跑 48–96 次。
