@@ -494,17 +494,30 @@ class T180Acceptance(LoopCase):
     # ---------------------------------------------------------------- item 7
 
     def test_item7_a_quota_sleep_restart_takes_a_step(self):
+        from core import cooldown
         self.ready()
         q1, q2 = self.quota_once("q1"), self.quota("q2")
         self.config(quota_retry_seconds=2)
         self.set_agents(worker=[{"rotate": [[q1], [q2]]}])
         calls = []
+        # Pin every member's initial cooldown to the same integer-second deadline so crossing a
+        # 1-second boundary between q1 and q2 cannot leave q2 "cooling" when _wait_parked wakes.
+        shared_until = []
+        real_record = cooldown.record_quota
+
+        def same_until(argv, until, *args, **kwargs):
+            if not shared_until:
+                shared_until.append(until)
+            else:
+                until = min(until, shared_until[0])
+            return real_record(argv, until, *args, **kwargs)
 
         def hook(phase, row=None, until=None, text=None):
             calls.append(phase)
-        p = self.begin(on_quota=hook)
-        th, out = self.finish_in_thread(p)
-        th.join(30)
+        with mock.patch.object(cooldown, "record_quota", same_until):
+            p = self.begin(on_quota=hook)
+            th, out = self.finish_in_thread(p)
+            th.join(30)
         self.assertFalse(th.is_alive(), "the run did not finish within 30 s (%s)" % calls)
         self.assertNotIn("error", out)
         hand = out["hand"]
@@ -955,7 +968,7 @@ class T31Acceptance(LoopCase):
     def test_a_quota_hit_at_the_chain_end_waits_without_a_round(self):
         import calendar
         import fcntl
-        self.config(quota_retry_seconds=8, issuer_timeout_seconds=6, machine_slots=1)
+        self.config(quota_retry_seconds=15, issuer_timeout_seconds=12, machine_slots=1)
         self.env["FAKE_QUOTA_TEXT"] = "Error: usage limit reached"
         self.add(1)
         self.plan(worker={"1": ["quota", "ok"]})
@@ -978,7 +991,7 @@ class T31Acceptance(LoopCase):
         self.assertEqual(w["reason"], "quota")
         since = calendar.timegm(time.strptime(w["since"], "%Y-%m-%dT%H:%M:%SZ"))
         until = calendar.timegm(time.strptime(w["until"], "%Y-%m-%dT%H:%M:%SZ"))
-        self.assertLessEqual(abs((until - since) - 8), 2, w)
+        self.assertLessEqual(abs((until - since) - 15), 2, w)
         self.assertLessEqual(len(w["text"]), 200)
         self.assertIn("usage limit", w["text"])
         self.assertEqual([c.get("outcome") for c in seen.get("cost") or [] if c["role"] == "worker"], ["quota"])

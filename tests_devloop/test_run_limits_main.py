@@ -178,6 +178,18 @@ class Classification(unittest.TestCase):
                           testiface.tree_note(main, tree, "full", 3600))
             self.assertEqual(testiface.tree_note(main, main, "full", 3600), "")
 
+    def test_timeout_stops_process_group_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, stdout, stderr = testiface.launch(
+                "sleep 6", [], dict(os.environ), tmp, tmp, "preflight",
+                timeout=1, stdin_text="", split=True, grace=2.0,
+            )
+            self.assertIsNone(rc)
+            self.assertEqual((stdout, stderr), ("", ""))
+            with open(os.path.join(tmp, "preflight.log"), encoding="utf-8") as fh:
+                log = fh.read()
+            self.assertIn("testiface: unmeasured: timeout after 1s", log)
+
 
 if __name__ == "__main__":
     unittest.main()
