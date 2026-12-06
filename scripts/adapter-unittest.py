@@ -783,7 +783,10 @@ def wait_child(child, seconds, stall=None, log_path=None):
                 time.sleep(1)
                 child.kill()
                 continue
-            time.sleep(0.5)
+            remaining = deadline - clock
+            if stall is not None:
+                remaining = min(remaining, max(0.0, stall - (clock - grown)))
+            time.sleep(min(0.5, max(0.01, remaining)))
     except ChildProcessError:
         # `send_signal()` / `kill()` poll first and may reap the child; its returncode is then set.
         pass

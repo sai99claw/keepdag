@@ -310,6 +310,11 @@ def signal_group(pgid, sig):
         os.killpg(pgid, sig)
     except ProcessLookupError:
         return False
+    except PermissionError:
+        # macOS returns EPERM from killpg when every member of the group is a zombie.
+        if sys.platform == "darwin":
+            return False
+        raise
     return True
 
 

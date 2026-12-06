@@ -4,12 +4,14 @@ names the shard, its last started test and the stacks file.
 Expected values are arithmetic from the ticket (L, M = min(30, max(1, L // 10))) and the fixture
 text below, never read back from an adapter run."""
 
+import importlib.util
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import shutil
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -141,6 +143,39 @@ class T(unittest.TestCase):
                  if i > mark[0] and text.rstrip().endswith("in test_hang")]
         self.assertTrue(frame, "no `in test_hang` frame after the stacks header")
         self.assertLess(frame[0], stop[0], "the stacks come after testiface's timeout line")
+
+
+class WaitChildUnits(unittest.TestCase):
+    """wait_child wakes at the deadline instead of overshooting by a full 0.5 s poll."""
+
+    def test_wait_child_does_not_overshoot_deadline_by_poll_interval(self):
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location(
+            "adapter_unittest_t229", os.path.join(SCRIPTS, "adapter-unittest.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        now = [100.0]
+        sleeps = []
+        child = mock.Mock(pid=424242, returncode=None)
+
+        def fake_wait4(pid, opts):
+            if opts == 0:
+                child.returncode = -9
+                return pid, 9, mock.Mock(ru_maxrss=0)
+            return 0, 0, None
+
+        def fake_sleep(dt):
+            sleeps.append(dt)
+            now[0] += dt
+
+        with mock.patch.object(mod.time, "monotonic", side_effect=lambda: now[0]), \
+             mock.patch.object(mod.time, "sleep", side_effect=fake_sleep), \
+             mock.patch.object(mod.os, "wait4", side_effect=fake_wait4):
+            rc, _, _ = mod.wait_child(child, 0.1)
+        self.assertIsNone(rc)
+        self.assertEqual(len(sleeps), 2)
+        self.assertAlmostEqual(sleeps[0], 0.1)
+        self.assertEqual(sleeps[1], 1)
 
 
 if __name__ == "__main__":
