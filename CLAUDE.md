@@ -23,6 +23,9 @@
 - 主線可以讀票後用 `actl dag` 重排(只動依賴與群組,不動票的內容,D-096):「先跑 X 再跑 Y」就是 `actl dag dep Y --add X --reason "…"`;
   把票移到別的群組是 `actl dag move N --to gK|new --reason "…"`。
   把整組排到另一組後面是 `actl dag after gA --add gB --reason "…"`(票已合入的組也可以)。
+  組之間是單一直鏈，只由依賴決定(D-144):`actl dag chain` 看鏈與缺口,`actl dag chain --set gA,gB,… --reason "…"` 重排整條鏈(先停 controller)。
+- 狀態不能跑(D-146):controller 發 ref `runnable` 的 env 頁、什麼都不起時，主線用 Claude Code 自己的工具照 `devloop/README.md`「Repairing a project」修，
+  修到 `actl doctor` 沒有 error 再 `actl run`;不用 devloop 的猜測繞過，也不計較這段時間。預設依序(`devloop.aggressive_parallel: false`,D-145)。
 - 專案階段(D-114):`actl phase` 看目前階段,`actl phase set explore|iterate|stable --reason "…"` 切換(使用者說了才切),指令最後一行要記進 `docs/DECISIONS.md`。
 - KeepDAG 自己也是一個專案:它的改動一樣開票、走 devloop(票要填 `vision` 與 `removes`)。使用者明說「直接改」才例外。
 - 重啟 controller 只停 controller 這一個程序:launchd 用 `launchctl kill TERM gui/$(id -u)/<label>`,停了再 `launchctl kickstart gui/$(id -u)/<label>`;systemd 用 `systemctl --user restart <unit>`(範本設了 `KillMode=process`);手動起的,對 `<worktrees>/controller.lock` 裡的 pid 送 SIGTERM。不停它的程序群組,也不用名稱比對整批停(issue #11:連它起的 regression 一起停,結果變 unmeasured);issuer、regression、fixer 繼續跑,下一個 controller 接手。範本在 `devloop/README.md`。

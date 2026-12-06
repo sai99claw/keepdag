@@ -981,3 +981,16 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 待使用者裁示:#81 要不要也套到平行模式;整條鏈收不下時一般角色仍算一輪;看板/idle 頁的「等誰」仍是 `waits_for`(真正原因看 doctor)。
 - T:更新 A、只重啟 controller,不用新設定;g156 after g158 那幾條 workaround 邊可留可刪(`actl dag after g156 --drop g158 --reason …`)。
   通知貼在 keepdag #82 的留言(這個雲端 session 的 SendMessage 被擋，HTTP 401)。
+
+## 2026-12-06 組的鏈、預設依序、修復再開工、prompt 異常大(D-144–D-147)
+- 使用者裁示：組 = 可一起做、不強烈衝突的票;組之間單一直鏈，只由依賴決定;預設一組落地才發下一組(`devloop.aggressive_parallel` 預設 false,
+  舊名 `groups_in_parallel` 當別名);狀態壞了由主線用 Claude Code 修好再交 devloop;prompt 異常大擋下交主線。計畫由 Fable 擬(唯讀),實作分 W1–W3 由 subagent 做。
+- W1:`pool.new_group` 寫鏈尾 `group_after` 邊;`chain.waits` 穿過已結束的組;`chain.tail/linear`;`actl dag chain [--set]`;D-143 的 `place_key`/`queued` 移除。
+  副作用(接受):被前面組依賴的票不能 `dag move --to new`(會成環)。開題者一次交多個新組時依它們之間的相依排。
+- W2:`core/runnable.py`(R1 鏈無環無缺口、R2 依序模式已開工的組是鏈的前綴、R3 有成果的組 int/gN 存在)+ `controller/runnable.py`:違規就不起新工作、
+  發一頁 env(ref `runnable`,audience main),修好自動恢復;非 --forever 的 run exit 3。`actl doctor` 違規是 error、exit 1。README「Repairing a project」。
+  測試 harness `LoopCase.auto_chain` 自動補邊。`branch_missing` 路徑現在被 R3 先擋，留著沒刪。
+- W3:`devloop.prompt_max_bytes`(預設 307200,依各角色上限估的最大 prompt 約 152 KB 的兩倍，推論、沒用真實 prompt 量過);`core/promptsize.py` 共用頁文字;
+  各角色 `too_large` 都不算輪、不重試、頁給主線。consolidator 被擋後 24 小時才再試(頁只發一次)。
+- T 要做的(已貼在 keepdag #82 留言):升級後先 `actl doctor`,照 README「Repairing a project」修(停 controller、`actl dag chain --set`、刪沒開工組的舊 int/ 分支…),
+  doctor 沒 error 才 `actl run --forever`;`groups_in_parallel` 改名 `aggressive_parallel`。
