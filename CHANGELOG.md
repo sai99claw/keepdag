@@ -39,6 +39,15 @@ All notable changes to KeepDAG are recorded here. The format follows
 - `actl tickets ready gN` takes a `fixing` group (or a `pr` group waiting to start a fix round) whose
   integration branch moved past the sha its fix round was measured on while no fixer agent runs:
   the round ends uncounted and the group goes back to the regression (#69).
+- After a free `unfinished` round the issuer's case and unit runs resume: the ids that passed in it
+  are carried over (with the round and sha they passed at) unless a file changed since then covers
+  them (the project's `select`, or the affected tests' token match), and only the rest run; the
+  verdict still covers the whole selection, and a `tests carried over` event and the round_log /
+  `merged` record say what came from where. The group regression is never resumed (#77).
+- `devloop.max_unfinished_rounds` (default 2, null = off): the same test limit cutting a case or unit
+  run that many rounds in a row stops the ticket (timeout) with one decision page giving each run's
+  time and progress, their total and a suggested `tests.timeout_seconds.run`, instead of looping to
+  the round cap (#77).
 
 ### Fixed
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
@@ -52,6 +61,11 @@ All notable changes to KeepDAG are recorded here. The format follows
   (#69).
 - A quota sleep ends early when a command of the chain that was parked as it began becomes usable
   (e.g. after `actl tickets login-ok`), instead of waiting for the reset of the one it picked (#69).
+- The test runs of a free `unfinished` round that a test limit cut no longer use up
+  `devloop.issuer_timeout_seconds`, as slot and quota waits do not; an agent the issuer's time left
+  cut, and the issuer's own timeout, now say where the issuer's time went (agent runs per role, the
+  issuer's test runs, other work, the free test runs not counted) instead of reading as a slow
+  worker (#78).
 
 ## [0.1.0] - 2026-12-05
 

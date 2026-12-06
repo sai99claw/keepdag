@@ -130,6 +130,24 @@ def classify(out, advisory=False):
     return Verdict(kind, out, red, unfinished)
 
 
+PASSING = ("pass", "skip", "xfail")   # a row status that is no red in a green run (testiface rc 0)
+
+
+def passed_ids(ids, rows):
+    """The ids of `ids` (in that order) a run's rows show passed (#77): at least one row that
+    covers the id or that it covers (ids_overlap), and every such row `pass`, `skip` or `xfail`
+    and not marked `finished: false`. An id with no row, with a failing row, or under a row the
+    run's limit kept out (a layer row marked so covers every id under it) did not pass: a run its
+    limit cut is resumed with exactly those."""
+    out = []
+    for ident in ids:
+        mine = [r for r in rows if isinstance(r, dict) and r.get("id")
+                and ids_overlap(str(r["id"]), str(ident))]
+        if mine and all(r.get("status") in PASSING and r.get("finished") is not False for r in mine):
+            out.append(ident)
+    return out
+
+
 def _first_line(text):
     """The first line of a message with its numbers (addresses, counts, ports, times) masked."""
     lines = str(text or "").strip().splitlines()

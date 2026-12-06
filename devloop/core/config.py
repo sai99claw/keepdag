@@ -91,6 +91,9 @@ KEYS = [
                                                 # stops as env (one env page naming the red-check log)
     ("max_same_red_checks", "int", 2),          # the red check rejecting the same case for the same reason in this many
                                                 # rounds in a row sends the ticket to the opener (source "red check")
+    ("max_unfinished_rounds", "int?", 2),       # #77: a case or unit run cut by the same test limit in this many rounds in
+                                                # a row stops the ticket (timeout) with one page suggesting a larger
+                                                # tests.timeout_seconds.run; null = the free rounds go on to the round cap
     ("affected_tests", "int", 10),              # #58: before merging, the issuer also runs at most this many existing test
                                                 # files that name a function or an old string the ticket changed; 0 = off
     ("affected_tests_seconds", "int", 300),     # #59: the time limit of that run (and of its rerun on the base); a run
@@ -269,6 +272,11 @@ class Config:
         if isinstance(same, bool) or not isinstance(same, int) or same < 1:
             raise osx.OSFailure("board/config.json devloop.max_same_red_checks must be a whole "
                                 "number >= 1, not %r" % (same,))
+        unfinished = self.values.get("max_unfinished_rounds")
+        if unfinished is not None and (isinstance(unfinished, bool) or not isinstance(unfinished, int)
+                                       or unfinished < 1):
+            raise osx.OSFailure("board/config.json devloop.max_unfinished_rounds must be null or a "
+                                "whole number >= 1, not %r" % (unfinished,))
         affected = self.values.get("affected_tests")
         if isinstance(affected, bool) or not isinstance(affected, int) or affected < 0:
             raise osx.OSFailure("board/config.json devloop.affected_tests must be a whole number "

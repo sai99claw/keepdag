@@ -509,6 +509,17 @@ cases back again, with the outcomes of a revise hand-in: the ticket revised; the
 the opener's note as the verifier's next feedback; or a question to the user. Rounds whose only
 problem was the red check do not count toward `devloop.max_rounds`.
 
+`devloop.max_unfinished_rounds` (default `2`, a whole number >= 1, or `null`; #77): when the same
+test limit (its name and seconds) cuts the case run or the unit run before merging in that many
+rounds in a row (free `unfinished` rounds), the ticket is stuck with reason `timeout` and one
+decision page, instead of running the same selection into the same limit until the round cap. The
+page gives each of those runs (round, ids run, ids carried over, seconds, ids passed), their total
+time, the time the whole selection needs at their pace and a value to set for the limit
+(`tests.timeout_seconds.run`): that estimate plus a quarter, rounded up to whole 5 minutes, at
+least 5 minutes over the limit (twice the limit when no id passed). Its options: retry (after
+raising the limit), revise, cancel. A run the issuer's own time left cut does not count (that ends
+as the issuer's timeout). `null`: the free rounds go on to the round cap, as before.
+
 `devloop.affected_tests` (default `10`, a whole number >= 0; `0` = off; #58, #59): before merging,
 the issuer also runs at most this many existing test files that name a function or an old string
 the ticket changed (see "Before merging" under Agents, models and tests); when more match, the files
@@ -1120,7 +1131,10 @@ Each limit, its key and its default:
 - `devloop.issuer_timeout_seconds` (default 10800): one issuer, from claim to merge or stuck. The
   issuer gives an agent the smaller of `devloop.agent_timeout_seconds` and its own time left, and
   gives each of its test runs (the red check, each case run, a blocked worker's ids) its time left
-  as the caller's `KEEPDAG_TEST_TIMEOUT`.
+  as the caller's `KEEPDAG_TEST_TIMEOUT`. The test runs of a round that ended free `unfinished`
+  because a test limit (not the issuer's own time left) cut its case or unit run do not count
+  against it either (#78): a limit too small for the selection does not starve the next worker;
+  such rounds are bounded by the round cap and `devloop.max_unfinished_rounds`.
 - `tests.timeout_seconds.<command>` (testiface's defaults: preflight 60, quick 600, select 60,
   run 1800, full 3600, regression 2700): one test command; a caller's smaller `KEEPDAG_TEST_TIMEOUT`
   wins.
@@ -1140,12 +1154,16 @@ An agent (the round's feedback, `Hand.problem`):
 
 `<role> ran out of time and was stopped: its limit was <L> s (<source>); <W> s passed since it started, of which <S> s waiting for a slot (devloop.machine_slots) and <Q> s waiting for a quota reset or a parked command, which do not count`
 
-`<source>` is `devloop.agent_timeout_seconds` for a run started with no limit name, `the issuer's time left under devloop.issuer_timeout_seconds` when the issuer's time left was smaller than devloop.agent_timeout_seconds, and `the revising opener's limit` when the revising opener's own cap was the smaller one.
+`<source>` is `devloop.agent_timeout_seconds` for a run started with no limit name, `the revising opener's limit` when the revising opener's own cap was the smaller one, and, when the issuer's time left was smaller than devloop.agent_timeout_seconds, where the issuer's time went (#78), so that the run does not read as a slow agent:
+
+`the issuer's time left under devloop.issuer_timeout_seconds (<I> s): <U> s of it went to agent runs <A> s (<role>: <n> run(s), <s> s; ...), the issuer's own test runs <T> s (<k> run(s)) and other work <O> s (the opener's revisions, git, worktrees)[; <F> s in <m> test run(s) of free unfinished rounds did not count]; this run got only what was left`
+
+An agent run counts from its start to its end, less its own slot and quota waits; other work is the rest of the counted time. A case or unit run the issuer's time left cut names the same text as its limit in its `timeout:` feedback.
 
 The issuer (the stuck text and the decision page that carries it); S counts its agents' and its
 own test runs' slot waits, Q its agents' quota and parked waits:
 
-`issuer ran longer than <L> s (devloop.issuer_timeout_seconds): <W> s passed since it started, of which <S> s waiting for a slot (devloop.machine_slots) and <Q> s waiting for a quota reset or a parked command, which do not count`
+`issuer ran longer than <L> s (devloop.issuer_timeout_seconds): <W> s passed since it started, of which <S> s waiting for a slot (devloop.machine_slots)[,] <Q> s waiting for a quota reset or a parked command[ and <F> s in <m> test run(s) of free unfinished rounds], which do not count; the time that counts went to agent runs <A> s (...), the issuer's own test runs <T> s (<k> run(s)) and other work <O> s (the opener's revisions, git, worktrees)`
 
 An issuer's test run (the red check, a case run, a blocked worker's ids) that testiface stopped on
 a line naming `the caller's KEEPDAG_TEST_TIMEOUT`: every text that carries that line (round feedback,
@@ -1660,7 +1678,24 @@ Platform notes:
   take such a message as not finished. A case or unit run whose failing rows all did not run or finish, or that its limit cut,
   sends the round back free (`unfinished`, counted apart in the `rounds` text): nothing was
   judged red, but the cases are unverified, so the ticket does not merge; a counted red names the
-  unfinished rows apart, not as failing. A case or unit run that gets no time at all (at most 1 s
+  unfinished rows apart, not as failing. The next round resumes (#77): the round_log entry of an
+  unfinished round keeps, per gate (cases, unit), the ids that passed in it with the round and the
+  ticket head they passed at (`core/testrun.py` `passed_ids`: every row covering the id passed,
+  skipped or xfailed and none is marked `finished: false`; on a green run every id), and in the
+  round right after it the gate runs only the other ids and carries those over as `pass` rows, so
+  its verdict still covers the whole selection. A carried id runs again when a file changed between
+  the commit it passed at and the head now covers it: the project's `select` maps a changed file
+  to it, or its test file names a function, class or old string the change touched (the affected
+  tests' token match over that diff, every file, no token dropped as generic); when a changed file
+  is neither mapped nor names such a token (a binary, a style sheet), or select cannot answer, all
+  of that commit's ids run again. One `tests carried over` event (gate, ids kept, `from` round and
+  sha, ids run again and why) and the round's `carried` record (round_log entry, or the `merged`
+  event) say what was carried from where. The token match cannot see every indirect use, so a
+  carried pass is the gate's, not a guarantee: the group regression's full run is never resumed or
+  carried over, and it runs everything before main moves. The test time of an unfinished round
+  that a test limit cut does not count against `devloop.issuer_timeout_seconds` (#78), and the same
+  limit cutting a gate in `devloop.max_unfinished_rounds` rounds in a row stops the ticket with one
+  page (see that key). A case or unit run that gets no time at all (at most 1 s
   left after the merge margin) is Stuck timeout at once, not a free round that would only time
   out too (D-126 re-review item 4). The feedback of a case or unit run that did not finish starts
   `timeout:` and names its limit (seconds and what set it) and the rows that did not run or finish;
