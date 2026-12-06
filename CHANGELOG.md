@@ -107,6 +107,12 @@ All notable changes to KeepDAG are recorded here. The format follows
   project" with the main session's checklist.
 
 ### Fixed
+- Answering opener `request` pages (#84 items 1, 2, 3, 4, 12): `actl new --request --page P`
+  validates and acks `P` on outcome; opener `decision` pages record `cause` so the board shows
+  specific text and renders an inline answer form only for genuine questions; `POST /request`
+  accepts `page` and redirects to `tab=decide` when answering a page or `tab=tickets` otherwise;
+  `_due_reminders()` stops reminding `request` pages once tickets open or a newer page for the
+  same `request_id` exists.
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
   that holds it whatever its job stamp says and starts no regression or fixer beside it; each fixer
   carries the claim of its group job and steps aside (exit 5, no agent) once its round is no longer

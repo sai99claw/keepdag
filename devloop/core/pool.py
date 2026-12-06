@@ -341,16 +341,38 @@ class Pool:
         return [name for name, _, _ in sent]
 
 
+def _page_order(name, row):
+    try:
+        return (osx._epoch(row.get("at")), name)
+    except (TypeError, ValueError):
+        return (0, name)
+
+
 def _due_reminders(data, hours, most, clock):
     """[(name, born epoch, reminded stamps)] of the unread decision and env pages of `data` (a
     Snapshot) whose next reminder is due at `clock` and whose subject is not done (remind())."""
     due = []
     inbox = data.inbox
+    opened_rids = {t.get("request_id") for t in data.tickets.values() if t.get("request_id")}
+    opened_rids.update(p.get("request_id") for p in inbox.values()
+                       if p.get("kind") == "created" and p.get("request_id"))
+    latest_by_rid = {}
+    for p_name, p_row in inbox.items():
+        rid = p_row.get("request_id")
+        if not rid:
+            continue
+        order = _page_order(p_name, p_row)
+        if rid not in latest_by_rid or order > latest_by_rid[rid][0]:
+            latest_by_rid[rid] = (order, p_name)
     for name in sorted(inbox):
         row = inbox[name]
         if row.get("kind") not in ("decision", "env") or row.get("acked") is True or row.get("audience") == MAIN:
             continue
         ref = str(row.get("ref"))
+        if ref == "request":
+            rid = row.get("request_id")
+            if rid and (rid in opened_rids or (latest_by_rid.get(rid) or (None, None))[1] != name):
+                continue
         subject = data.tickets.get(ref) or data.groups.get(ref) or {}
         if subject.get("state") in ("landed", "cancelled"):
             continue

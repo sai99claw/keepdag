@@ -73,6 +73,13 @@ GROUP_ACTIONS = ("group-ready", "group-cancel", "rerun", "release")
 OPTION_VALUES = ("1", "2", "3", "4")
 
 
+def page_problem(page):
+    """Why a POST request's optional `page` cannot be passed to ticket_creator; None when empty or valid."""
+    if page and not re.fullmatch(r"[0-9A-Za-z_,.-]{1,120}", page):
+        return "bad page"
+    return None
+
+
 def act_problem(action, subject, page, text, option=""):
     """Why a POST act cannot be run, one line; None when its shape is fine (the scripts judge the state).
     `option` is the 1-based index of the page option the form belongs to, '' for the free-text form."""
@@ -401,8 +408,19 @@ def serve(cfg, pool, host, port, key):
                     if not text:
                         self._send(400, "empty request")
                         return
-                    submit(cfg, "新需求", ["--request-file", "{input}", "--via", "web"], text, by=self.user)
-                    sent, where = "request", "./?sent="
+                    page = form.get("page", "")
+                    problem = page_problem(page)
+                    if problem:
+                        self._send(400, problem)
+                        return
+                    argv = ["--request-file", "{input}", "--via", "web"]
+                    if page:
+                        argv.extend(["--page", page])
+                        submit(cfg, "回答並交代", argv, text, by=self.user, act=("request", page, "request"))
+                        sent, where = act_draft("request", page), "./?tab=decide&sent="
+                    else:
+                        submit(cfg, "新需求", argv, text, by=self.user)
+                        sent, where = "request", "./?tab=tickets&sent="
                 elif last_segment(url) == "act":
                     subject, page = form.get("subject", ""), form.get("page", "")
                     action, option = form.get("action", ""), form.get("option", "")

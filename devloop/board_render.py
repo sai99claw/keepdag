@@ -288,6 +288,21 @@ def page_head(p):
     return head + " · " + who if who else head
 
 
+def render_request_answer_form(c):
+    """For an opener question card (ref == 'request'): a small form that POSTs to request with its
+    page id so answering acks the page."""
+    if c.get("kind") != "other" or c.get("subject") != "request" or not c.get("page"):
+        return ""
+    if c.get("cause") != "question":
+        return ""
+    return ('<form method="post" action="request" class="ask">'
+            '<input type="hidden" name="page" value="%s">'
+            '<textarea name="text" data-draft="%s" rows="3" maxlength="8000" required '
+            'placeholder="寫下你的回答，交給開題者繼續開票"></textarea>'
+            '<div><button>回答並交代</button></div></form>'
+            % (e(c["page"]), e(act_draft("request", c["page"]))))
+
+
 def render_card(c, actions=(), last=None, may_submit=False):
     who = AUDIENCE_TEXT.get(c.get("audience"))
     parts = ['<section class="wait" data-kind="%s" data-subject="%s" data-page="%s"%s>'
@@ -307,6 +322,8 @@ def render_card(c, actions=(), last=None, may_submit=False):
         parts.append('<a class="timeline" href="%s">時間軸</a>' % e(c["timeline"]))
     if last:
         parts.append('<p class="last-act">%s</p>' % e(last))
+    if may_submit:
+        parts.append(render_request_answer_form(c))
     parts.append(render_act_form(c, actions))
     parts.append("</section>")
     return "".join(parts)
