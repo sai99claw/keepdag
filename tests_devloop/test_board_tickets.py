@@ -406,11 +406,76 @@ class BoardWaitingCount(LoopCase):
 
     def test_waiting_skips_created_pages(self):
         import board
-        self.assertEqual(board.metrics(self.snap())["waiting"], "3 頁 + 1 張卡住")
+        self.assertEqual(board.metrics(self.snap())["waiting"], "2 頁 + 1 張卡住")
+
+    def test_waiting_counts_only_user_decide_pages(self):
+        import board
+        from core.pool import Snapshot
+        inbox = {
+            "p_user_dec": {"kind": "decision", "ref": "1", "acked": False},
+            "p_user_env": {"kind": "env", "ref": "runnable", "acked": False},
+            "p_landed": {"kind": "landed", "ref": "g1", "acked": False},
+            "p_created": {"kind": "created", "ref": "1", "acked": False},
+            "p_main": {"kind": "decision", "ref": "1", "audience": "main", "acked": False},
+            "p_stale_ticket": {"kind": "decision", "ref": "2", "acked": False},
+            "p_stale_group": {"kind": "env", "ref": "g1", "acked": False},
+            "p_acked": {"kind": "decision", "ref": "1", "acked": True},
+        }
+        snap = Snapshot({
+            "dag": {"tickets": {}},
+            "tickets": {"1": {"id": "1", "state": "stuck"}, "2": {"id": "2", "state": "landed"}},
+            "groups": {"g1": {"id": "g1", "state": "cancelled"}},
+            "inbox": inbox, "lessons": {}, "memory_state": {},
+        })
+        self.assertEqual(board.metrics(snap)["waiting"], "2 頁 + 1 張卡住")
 
     def test_card_note_says_created_is_left_out(self):
         import board
         self.assertIn("未讀頁(created 除外)+ 卡住的票", board.render_metrics(self.snap()))
+
+
+class BoardInboxUnread(LoopCase):
+    """#84 item 7: 票 tab 收件匣未讀 prints page names, offers per-page ack, and hides finished subjects."""
+
+    def _snap(self):
+        from core.pool import Snapshot
+        inbox = {
+            "p_done_t": {"kind": "created", "ref": "1", "at": "2026-01-01T00:00:00Z", "text": "t1", "acked": False},
+            "p_done_multi": {"kind": "created", "ref": "1,2", "at": "2026-01-02T00:00:00Z", "text": "t12", "acked": False},
+            "p_open_multi": {"kind": "created", "ref": "1,3", "at": "2026-01-03T00:00:00Z", "text": "t13", "acked": False},
+            "p_done_g": {"kind": "landed", "ref": "g1", "at": "2026-01-04T00:00:00Z", "text": "g1", "acked": False},
+            "p_login": {"kind": "env", "ref": "login-agy/jp", "at": "2026-01-05T00:00:00Z", "text": "login", "acked": False},
+        }
+        return Snapshot({
+            "dag": {"tickets": {}},
+            "tickets": {
+                "1": {"id": "1", "state": "landed"},
+                "2": {"id": "2", "state": "cancelled"},
+                "3": {"id": "3", "state": "running"},
+            },
+            "groups": {"g1": {"id": "g1", "state": "landed"}},
+            "inbox": inbox, "lessons": {}, "memory_state": {},
+        })
+
+    def test_hides_finished_prints_name_and_offers_per_page_ack(self):
+        import board_render
+        from core.config import Config
+        cfg = Config(self.proj)
+        snap = self._snap()
+        html = board_render.render_tickets_tab(cfg, snap, "secret", {}, 0)
+        self.assertNotIn("p_done_t", html)
+        self.assertNotIn("p_done_multi", html)
+        self.assertNotIn("p_done_g", html)
+        self.assertIn("p_open_multi", html)
+        self.assertIn("p_login", html)
+        self.assertIn('<input type="hidden" name="subject" value="login-agy/jp">', html)
+        self.assertIn('<input type="hidden" name="page" value="p_login">', html)
+        self.assertIn('<button name="action" value="ack">知道了</button>', html)
+        self.assertNotIn("全部知道了", html)
+        # Read-only viewer gets no ack form/button
+        ro = board_render.render_tickets_tab(cfg, snap, None, {}, 0)
+        self.assertIn("p_login", ro)
+        self.assertNotIn('value="ack"', ro)
 
 
 class T39Acceptance(LoopCase):

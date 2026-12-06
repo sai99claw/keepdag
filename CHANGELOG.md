@@ -107,6 +107,13 @@ All notable changes to KeepDAG are recorded here. The format follows
   project" with the main session's checklist.
 
 ### Fixed
+- Board waiting counts, inbox unread list, and card forms (#84 items 5–10): `act_problem("ack", ...)`
+  accepts `/` in subject and page while rejecting `..` and leading `/` paths; `metrics()["waiting"]`
+  counts only unread user-addressed `decision`/`env` pages with unfinished subjects; the 票 tab's
+  收件匣未讀 hides finished `created`/`landed` pages, prints each page name, and adds per-page
+  知道了 buttons; ack-only cards omit the words textarea; `waiting_cards()` skips pages whose
+  ticket or group is `landed`/`cancelled`; and `audience == "main"` pages are read-only, excluded
+  from the user's waiting count, and do not make 要你判 the default tab.
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
   that holds it whatever its job stamp says and starts no regression or fixer beside it; each fixer
   carries the claim of its group job and steps aside (exit 5, no agent) once its round is no longer

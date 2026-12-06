@@ -94,7 +94,11 @@ def metrics(snap):
     tok = [sum(x for x in tokens(t) if x is not None) for t in landed if any(x is not None for x in tokens(t))]
     mins = [m for m in (minutes(t) for t in landed) if m is not None]
     asks = [p for p in snap.inbox.values() if p.get("kind") in ("decision", "env")]
-    waiting = [p for p in snap.inbox.values() if not p.get("acked") and p.get("kind") != "created"]
+    waiting = [p for p in snap.inbox.values()
+               if p.get("acked") is not True
+               and p.get("kind") in ("decision", "env")
+               and p.get("audience") != "main"
+               and not page_subject_finished(snap, p)]
     stuck = [t for t in snap.tickets.values() if t.get("state") == "stuck"]
     return {
         "tokens": "%s" % format(int(statistics.median(tok)), ",") if tok else UNKNOWN,
@@ -194,6 +198,25 @@ def pool_seconds(stamp):
         return None
 
 
+def page_subject_finished(snap, p):
+    """True when the ticket(s) or group named by `p['ref']` are all landed or cancelled
+    (except a landed group whose release failed, which still needs a release decision)."""
+    ref = "" if p.get("ref") is None else str(p.get("ref"))
+    if not ref:
+        return False
+    row = snap.tickets.get(ref)
+    if row is not None:
+        return row.get("state") in ("landed", "cancelled")
+    row = snap.groups.get(ref)
+    if row is not None:
+        return (row.get("state") in ("landed", "cancelled")
+                and not (row.get("state") == "landed" and row.get("release") == "failed"))
+    if "," in ref:
+        ids = [s.strip() for s in ref.split(",") if s.strip()]
+        return bool(ids) and all((snap.tickets.get(i) or {}).get("state") in ("landed", "cancelled") for i in ids)
+    return False
+
+
 def page_subject(snap, p):
     """('ticket', id), ('group', id) or ('other', ref): what an inbox page is about."""
     ref = "" if p.get("ref") is None else str(p.get("ref"))
@@ -250,6 +273,8 @@ def waiting_cards(snap, now):
     for name, p in snap.inbox.items():
         if p.get("acked") is True or p.get("kind") not in ("decision", "env"):
             continue
+        if page_subject_finished(snap, p):
+            continue
         kind, subject = page_subject(snap, p)
         about.add((kind, subject))
         cat, feedback = card_details(snap, kind, subject)
@@ -302,13 +327,18 @@ def waiting_cards(snap, now):
     return sorted(cards, key=order)
 
 
+def user_waiting_cards(snap, now):
+    """Cards in `waiting_cards(snap, now)` addressed to the user (excludes audience == 'main')."""
+    return [c for c in waiting_cards(snap, now) if c.get("audience") != "main"]
+
+
 def decide_default(snap, query, now):
     """The tab a page shows when its query names no known tab: 票 when a 票 filter is asked, else 要你判 when
     something waits, else 進行中."""
     query = query or {}
     if any(query.get(k) is not None for k in TICKET_PARAMS):
         return "tickets"
-    if not waiting_cards(snap, now):
+    if not user_waiting_cards(snap, now):
         return "live"
     return "decide"
 
@@ -589,7 +619,7 @@ def live_hold_rows(cfg):
 def live_decision_rows(snap, now):
     """One row per card that waits for the user, with a link to the 要你判 tab."""
     rows = []
-    for c in waiting_cards(snap, now):
+    for c in user_waiting_cards(snap, now):
         what = live_ticket_text(snap, c["subject"]) if c["kind"] == "ticket" else str(c["subject"])
         rows.append({"name": "decision-" + str(c["subject"]), "kind": "decision", "state": "decision",
                      "text": c["want"], "what": what, "model": "", "attrs": {"data-subject": str(c["subject"])},
@@ -604,7 +634,7 @@ def live_idle_reason(cfg, snap, now):
     work = bool(ready) or any(t.get("state") == "running" for t in snap.tickets.values()) or any(
         g.get("state") in ("open", "pr", "fixing", "verified") and not g.get("paused")
         for g in (v or {} for v in snap.groups.values()))
-    cards = waiting_cards(snap, now)
+    cards = user_waiting_cards(snap, now)
     if not work:
         if not cards:
             return "none", "沒有在跑的,也沒有待做的事。"
@@ -1841,7 +1871,7 @@ def status_summary(cfg, snap, now):
     return {"project": cfg.name, "now": clock(now), "phase": phasemod.current(cfg, snap),
             "aggressive_parallel": aggressive_parallel_now(cfg), "metrics": metrics(snap),
             "tickets": {"total": len(tickets), "by_state": by_state, "rows": tickets},
-            "groups": groups, "waiting": len(waiting_cards(snap, now))}
+            "groups": groups, "waiting": len(user_waiting_cards(snap, now))}
 
 
 PAGE_FIELDS = ("kind", "ref", "at", "text")

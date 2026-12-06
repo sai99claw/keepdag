@@ -80,7 +80,13 @@ def act_problem(action, subject, page, text, option=""):
         return "unknown action"
     if option and option not in OPTION_VALUES:
         return "option must be 1 to 4"
-    if not re.fullmatch(r"[0-9A-Za-z_,.-]{1,120}", subject) or not re.fullmatch(r"[0-9A-Za-z_,.-]{0,120}", page):
+    if action == "ack":
+        if (not re.fullmatch(r"[0-9A-Za-z_/,.-]{1,120}", subject)
+                or not re.fullmatch(r"[0-9A-Za-z_/,.-]{0,120}", page)
+                or ".." in subject or ".." in page
+                or subject.startswith("/") or page.startswith("/")):
+            return "bad subject or page"
+    elif not re.fullmatch(r"[0-9A-Za-z_,.-]{1,120}", subject) or not re.fullmatch(r"[0-9A-Za-z_,.-]{0,120}", page):
         return "bad subject or page"
     if action in TICKET_ACTIONS and not re.fullmatch(r"[0-9]+", subject):
         return "%s is for a ticket id" % action
