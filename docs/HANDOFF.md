@@ -999,3 +999,15 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - #83:`dag_edit.ended_jobs` + `dagedit.chain_check/chain_apply(ended=)`:程序確定已結束、controller 還沒收的 job,只要新鏈不改它前面的組就不擋 `--set`;job 不清，照常由 controller 收。main 879495b,全套 3092 過。
 - #84(看板 14 項)在雲端 session 做到一半被停掉，沒有任何成果留下;issue 內容在 GitHub,從頭做。
 - 這個雲端 session 的使用者層級設定(`~/.claude/settings.json` 的 language、`~/.claude/CLAUDE.md` 的台灣正體中文與 git 規則)只在容器裡，Mac 要自己設。
+
+## 2026-12-06 issue #84 看板 14 項(直接模式 D-107,Mac 本機 session)
+- 分三條線由本機 worker 在 worktree 做(codex sol 額度用完到 12/10 15:37,改由 agy-jp 做 A、B,agy-franksai 做 C),主線逐項驗收後合入 `fix84`。
+  A(1–4、12):`open_tickets(page=)`、`_report_and_ack`、頁的 `cause`、卡片上的「回答並交代」表單、`POST /request` 帶 `--page`、`_due_reminders` 依 `request_id` 停提醒。
+  B(5–10):ack 接受 `/`、`metrics` 只算給使用者且主體未結束的頁、收件匣未讀印頁名並可網頁知道了(只在檢視層隱藏已結束的頁，不動收件匣)、只有 ack 的卡不放輸入框、
+  `waiting_cards` 跳過主體已落地/取消的頁、`audience: main` 的頁唯讀不計數。C(11、13、14):依序模式用 `chain.start_wait` 顯示「等 gK 落地」、
+  被 fixer/merger 擋下的 web note 標 `rejected`(只標 `via: web`)且之後不再送、fixer.md/merger.md 列出 `rejected`、整合分支欄用 `group`、`last_acts` 以 (subject, page) 為鍵、送出後卡片顯示「已送出,正在套用」。
+- 驗收：用 main 的程式跑新測試，每項至少一個紅(33 fail + 1 error);合併後全套 3088 過，紅的與 main 基準相同(macOS 環境類:`/proc`、`/private` 路徑、計時)。
+  基準紅的 `test_issuer.GateBudgetsAndUnfinished.test_a_slow_case_run…` 在 main 單獨跑也紅，不是這次造成的。
+- 合併時補的:#84 第 14(a) 項讓票表也出現 `<td>g1</td>`,兩個以它找組列的舊測試(test_board_release T192、test_release T142)改成找 `<tr><td>g1</td>`。
+- T 要做的(貼在 #84 留言):不用改設定;更新 A、只重啟 controller,另外要重啟 `actl board serve`;事件那頁 `20261206T033432Z-decision-request` 的 request_id 不同，要手動 `actl tickets ack` 一次。
+- 新增全域 skill `~/.claude/skills/local-subagents`(本機帳號優先度派 worker),使用者要求其他 session 也套用。
