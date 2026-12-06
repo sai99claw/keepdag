@@ -434,8 +434,9 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
     merge's group event. A merge that fails is kept under refs/devloop/refused/<gid>-<label>-merge<n>
     and the branch goes back to its head from before the merge. Pages (audience "main"): a merge
     git refuses for another reason, a `semantic` (or any other non-done) hand-in, a hard_block hit,
-    a test run that gave no verdict, every attempt failed (naming the failing tickets and tests and
-    the kept refs). `label` names the runs and refs ("r<rnd>" by default); with `counted` a merger
+    a test run that gave no verdict, a merger prompt no command of the chain can take for its size
+    (#82: nothing ran; no second attempt), every attempt failed (naming the failing tickets and tests
+    and the kept refs). `label` names the runs and refs ("r<rnd>" by default); with `counted` a merger
     run marks the round (mark_agent_round), so the controller counts it. `guard` (#70): a fix
     round's checks, before and while the merger runs."""
     pre = g.sha("HEAD")
@@ -499,6 +500,14 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
         live.clear()
         _record_cost(pool, gid, hand.cost)
         memory.collect(pool, hand, "group %s merge %s" % (gid, label))
+        if hand.too_large is not None:
+            # #82: no command of the merger chain can take this prompt: nothing ran, and another
+            # attempt (a longer prompt) would not either
+            _merge_reset(g, branch, pre)
+            _merge_event(pool, gid, "merge of main %s not attempted (attempt %d): %s" % (
+                main_sha[:12], attempt, hand.problem()), rnd)
+            return _merge_page(pool, gid, branch, main_sha, "%s; no merger ran, so no merge was made" % hand.problem(),
+                               kept), None
         if g.current_branch() != branch:
             problems = ["the merger left %s" % branch]
         elif hand.kind == "done":
@@ -589,7 +598,8 @@ def _merge_keep(g, gid, label, attempt, pre):
 
 def merger_values(cfg, group, gid, g, branch, main_sha, snap, members, feedback, run_dir, plan=()):
     """The merger prompt's values (prompts/merger.md). `plan` (core.mergegate.plan): the tickets'
-    tests that run on the merge before it is accepted (#74)."""
+    tests that run on the merge before it is accepted (#74), named in short (core.mergegate.listing,
+    #82: at most LISTING_LIMIT characters) with each ticket's full id list in <run_dir>/ticket-tests.json."""
     notes = group.get("notes") or []
     ruling = ""
     if notes:
@@ -619,8 +629,7 @@ def merger_values(cfg, group, gid, g, branch, main_sha, snap, members, feedback,
                   "took the change once:\n\n%s\n\n" % "\n".join(
                       "- %s: `%s` (merge base `%s`; the sum: `%s`)" % (path, row["line"], row["base"], row["sum"])
                       for path, rows in snap.reviewed().items() for row in rows))
-    tests = "\n".join("- #%s: %s" % (p["ticket"], " ".join(p["ids"])) for p in plan or ()) or (
-        "- (no merged ticket of the group has a test id: only the checks above apply)")
+    tests = mergegate.listing(list(plan or ()), run_dir)   # #82: short names; the full ids in a file
     return {"group": gid, "branch": branch, "worktree": g.cwd, "main": cfg.main_branch, "main_sha": main_sha,
             "conflicts": conflicts, "review": review,
             "tickets_json": json.dumps([{k: m.get(k) for k in ("id", "title", "objective")} for m in members],
@@ -946,6 +955,9 @@ def ruling_section(group):
 
 
 def _record_cost(pool, gid, cost):
+    if cost is None:         # nothing ran (no slot, or no command could take the prompt, #82): no row
+        return
+
     def change(tx):
         group = tx.data.groups.get(gid)
         if group is not None:

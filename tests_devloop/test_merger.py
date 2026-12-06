@@ -457,7 +457,7 @@ class MergerLoop(LoopCase):
         row = next(h for h in g["history"] if "by the merger (attempt 1)" in h.get("event", ""))
         self.assertEqual((row["tests"], row["conflicts"], row["findings"]), ("green", ["app.txt"], []), row)
         self.assertIn("## The tests that decide your merge", self.prompt(1))
-        self.assertIn("- #1: case_1", self.prompt(1))
+        self.assertIn("- #1 (1 id): case_1", self.prompt(1))
         self.assertIn("- app.txt", self.prompt(1))
         self.assertNotIn("Your last attempt did not pass", self.prompt(1))
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "wt", "runs", "fix", "g1", "r1", "merge-1",

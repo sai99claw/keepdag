@@ -159,7 +159,11 @@ KEYS = [
                                                 # (devloop/hooks/large_read.py); null or 0 = off
     ("bash_max_output", "int?", 15000),        # #71: claude agents' BASH_MAX_OUTPUT_LENGTH (characters); codex agents'
                                                 # -c tool_output_token_limit=<this // 4>; agy: none; null = CLI default
-    ("model_tiers", "list", ["fable", "opus", "sonnet", "haiku"]),
+    ("prompt_limits", "object", {}),           # #82: command name -> the largest prompt (bytes) it takes; a command
+                                                # whose prompt is larger is not started (the chain falls through).
+                                                # Names: an account id, argv[0], a program or a CLI; null = no limit.
+                                                # Built in (core/agents.py PROMPT_LIMITS): agy 122880
+    ("model_tiers", "list",["fable", "opus", "sonnet", "haiku"]),
                                                 # the model ladder, highest first: a run's subagents get the model one
                                                 # below its own (the lowest stays itself; off the ladder: unnamed)
     ("revise_effort", "string?", "medium"),     # the revising opener's (actl new --revise) effort on the creator
@@ -370,6 +374,13 @@ class Config:
             if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
                 raise osx.OSFailure("board/config.json devloop.%s must be null or a whole number >= 0 "
                                     "(0 = off), not %r" % (key, value))
+        limits = self.values.get("prompt_limits")
+        if not (isinstance(limits, dict) and all(
+                isinstance(k, str) and k and (v is None or (isinstance(v, int) and not isinstance(v, bool) and v >= 1))
+                for k, v in limits.items())):
+            raise osx.OSFailure("board/config.json devloop.prompt_limits must be an object of command name (an "
+                                "account id, a program or a CLI) -> the largest prompt it takes in bytes (a whole "
+                                "number >= 1) or null (no limit), not %r" % (limits,))
         tiers = self.values.get("model_tiers")
         if not (isinstance(tiers, list) and tiers and all(isinstance(m, str) and m for m in tiers)
                 and len(set(tiers)) == len(tiers)):

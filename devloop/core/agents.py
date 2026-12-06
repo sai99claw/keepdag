@@ -43,6 +43,15 @@ also says its login failed (or a probe row names the account and does not say ok
 (needs_login, no_credit or cooling) waits like a cooling one, re-reading the file every
 devloop.poll_seconds.
 
+Prompt size (#82), for every role: a command whose known limit (prompt_limit: devloop.prompt_limits,
+else PROMPT_LIMITS, e.g. agy's 120 KiB) is below the prompt it would get (prompt_for, in UTF-8
+bytes) is not started: its tried row has outcome TOO_LARGE_OUTCOME with the bytes and the limit, and
+the chain falls through as for a missing command. A run that exits non-zero with no hand-in whose
+log says its adapter refused the prompt for its size (prompt_refused; checked before login) is the
+same: not the agent's failure, nothing parked, the command skipped for the rest of the run. When no
+command of a chain start can take the prompt and none is parked, nothing more runs: the Hand has
+`too_large` set and a why naming the size and each command's limit.
+
 A run that fails the same way with a CREDIT_SIGNS phrase instead (checked after login, before quota)
 has no credit (#33). Each credit line a wrapper member reported ("<member>: ...", member_of) gives
 that member a no_credit record that parks nothing, and the member's first such failure sends one env
@@ -119,8 +128,11 @@ class Hand:
     """What came back from one agent run."""
 
     def __init__(self, role, result, rc, timed_out, log, cost, why=None, cooling=None, stopped=False,
-                 argv=None, timing=None):
+                 argv=None, timing=None, too_large=None):
         self.role, self.result, self.rc, self.timed_out = role, result, rc, timed_out
+        # #82: no command of the chain could take the prompt for its size: {"bytes": the prompt's
+        # size, "commands": [{"command", "limit"}]} (`why` says so); None otherwise
+        self.too_large = too_large
         # a timed-out run's (limit, limit name, seconds since start, slot wait, quota/parked wait)
         self.timing = timing
         self.argv = argv         # the command that ran, as configured (None when nothing ran)
@@ -247,6 +259,66 @@ def with_delegate(argv, model):
                     return argv, env
             return argv[:i + 1] + ["Agent"] + argv[i + 1:], env
     return argv + ["--allowedTools", "Agent"], env
+
+
+# ---------------------------------------------------------------- prompt size (#82)
+
+# The largest prompt (bytes, UTF-8) a CLI can take at all, by CLI name: agy reads its prompt only as
+# its -p argument, and Linux caps one argument at 128 KiB (MAX_ARG_STRLEN); the agy adapter refuses
+# a larger one with this same limit. devloop.prompt_limits adds or overrides entries.
+PROMPT_LIMITS = {"agy": 120 * 1024}
+# the tried / cost outcome of a command that cannot take the run's prompt (it never ran, or its
+# adapter refused the prompt before the agent started): not the agent's failure, the chain falls through
+TOO_LARGE_OUTCOME = "prompt too large"
+# how an adapter or wrapper says it refused the prompt for its size before starting the agent (the
+# agy adapter: "agy adapter: the prompt is N bytes, over the M agy can take ..."); a CLI that takes
+# the prompt as an argument and could not be started for it says E2BIG on its own "cannot start" line
+REFUSAL_RE = re.compile(r"\bthe prompt is (\d+) bytes, over the (\d+)\b")
+E2BIG_RE = re.compile(r"cannot start\b.*argument list too long", re.I)
+
+
+def prompt_bytes(prompt):
+    """The size of `prompt` as a command gets it on stdin (UTF-8 bytes)."""
+    return len(prompt.encode("utf-8", "replace"))
+
+
+def prompt_limit(cfg, argv):
+    """The largest prompt (bytes) the command `argv` can take, or None when no limit is known.
+    devloop.prompt_limits (a cfg without a values dict: none) is looked up by the command's account
+    id ("agy/a1"), its argv[0] as configured, its program's basename and its account's CLI ("agy"),
+    in that order; the first name it has wins (null = no limit). Else PROMPT_LIMITS by the account's
+    CLI or the program's basename."""
+    account = accounts.account_of(argv)
+    cli = account.split("/", 1)[0] if account else None
+    base = os.path.basename(str(argv[0])) if argv else ""
+    names = [n for n in (account, str(argv[0]) if argv else None, base, cli) if n]
+    values = getattr(cfg, "values", None)
+    given = (values.get("prompt_limits") or {}) if isinstance(values, dict) else {}
+    for name in names:
+        if name in given:
+            return given[name]
+    for name in (cli, base):
+        if name in PROMPT_LIMITS:
+            return PROMPT_LIMITS[name]
+    return None
+
+
+def prompt_refused(log, rc):
+    """(prompt bytes or None, the limit it named or None) when a run that exited non-zero says, in
+    a plain line of its log's tail (never the model's output, _plain_lines), that its adapter
+    refused the prompt for its size before the agent started (REFUSAL_RE), or that the CLI could
+    not be started for the size of its arguments (E2BIG_RE, on a line of the adapter's own: not a
+    wrapped CLI's `<cli>-err| ` line); else None."""
+    if not rc:
+        return None
+    tail, _ = _log_tail(log)
+    for line in reversed(_plain_lines(tail, False).splitlines()):
+        found = REFUSAL_RE.search(line)
+        if found:
+            return int(found.group(1)), int(found.group(2))
+        if E2BIG_RE.search(line) and not re.match(r"\S+-err\| ", line):
+            return None, None
+    return None
 
 
 # ---------------------------------------------------------------- context limits (#71)
@@ -553,6 +625,13 @@ class Pending:
         self.slot_waited = 0.0   # the machine-slot part of self.waited
         self.probed = None       # an availability.lookup() result the next launch() applies instead of probing
         self.slot_why = None     # set when no slot came free within devloop.slot_wait_seconds (#35)
+        # #82: set when no command of the chain could take the prompt for its size (and none is
+        # parked to wait for): the Hand's why, and its too_large
+        self.refused_why = self.too_large = None
+        self.refused_rc = self.refused_cost = None   # the rc and cost row of a run whose adapter refused it
+        # #82: command key -> the prompt size its adapter said it takes at most, learned in this run
+        # (a refusal recognised after the start): the command is skipped at its next start in this run
+        self.learned = {}
         self.waited_before = 0.0  # self.waited when this run's own clock (self.started) last started
         self.logs = 0            # agent-<n>.log files used so far (they keep counting across quota waits)
         self.tried = []
@@ -663,8 +742,9 @@ class Pending:
             env = dict(self.env, **{slots.ENV: self.slot.path})
         if self.before_spawn is not None:
             self.before_spawn()
-        parked = []
+        parked, refused = [], False
         self.proc = self.cooling = self.cooling_argv = None
+        self.refused_why = self.too_large = None
         while self.chain:
             argv = self.chain.pop(0)
             self.popped += 1
@@ -679,6 +759,15 @@ class Pending:
                                        "until": rec["until"]})
                 parked.append((argv, rec))
                 continue
+            # #82: a command that cannot take this prompt for its size is not started (it would
+            # refuse it, or fail, before its agent did anything): the chain falls through
+            prompt = self.prompt_for(argv)
+            size, limit = prompt_bytes(prompt), self._limit(argv)
+            if limit is not None and size > limit:
+                self.tried.append({"command": command_name(argv, True), "model": model_of(argv),
+                                   "outcome": TOO_LARGE_OUTCOME, "bytes": size, "limit": limit})
+                refused = True
+                continue
             try:
                 os.unlink(self.result_path)
             except FileNotFoundError:
@@ -689,7 +778,6 @@ class Pending:
             self.log = os.path.join(self.run_dir, "agent-%d.log" % self.logs)
             self.attempt_started = time.time()
             self.chain_argv = argv   # as the chain gives it (no_credit records are keyed by it)
-            prompt = self.prompt_for(argv)
             for name in ("prompt-%d.md" % self.logs, "prompt.md"):
                 osx.atomic_write(os.path.join(self.run_dir, name), prompt)
             delegate = delegate_line(self.subagent(argv)) if self.delegate is not None else None
@@ -715,24 +803,51 @@ class Pending:
                 continue
             self.argv = argv
             self.index = self.first + self.popped - 1 if self.indexes is None else self.indexes[self.popped - 1]
+            self.refused_rc = self.refused_cost = None
             return
         if parked:
             self.parked = [argv for argv, _ in parked]
             self.cooling, self.cooling_argv = self._park_of(parked, time.time())
             return
+        if refused:
+            self._refused()
+            return
         raise osx.OSFailure("no command for %s could start (%s)" % (self.role, last))
+
+    def _limit(self, argv):
+        """The prompt limit of `argv` in this run (prompt_limit, or what its adapter said it takes
+        when it refused a prompt earlier in this run, whichever is lower)."""
+        limit = prompt_limit(self.cfg, argv)
+        learned = self.learned.get(cooldown.key(argv))
+        return learned if limit is None or (learned is not None and learned < limit) else limit
+
+    def _refused(self):
+        """No command of this chain start could take the prompt and none is parked (#82): set
+        refused_why (the Hand's problem) and too_large from this start's `tried` rows."""
+        rows = [t for t in self.tried if t.get("outcome") == TOO_LARGE_OUTCOME]
+        size = max([t["bytes"] for t in rows if t.get("bytes") is not None] or [0]) or None
+        others = ["%s: %s" % (t["command"], t["outcome"]) for t in self.tried if t.get("outcome") != TOO_LARGE_OUTCOME]
+        self.too_large = {"bytes": size, "commands": [{"command": t["command"], "limit": t.get("limit")} for t in rows]}
+        self.refused_why = (
+            "%s did not run: its prompt is %s, larger than every command of its chain can take (%s)%s; "
+            "a shorter prompt or a command that takes it is needed" % (
+                self.chain_role or self.role, "%d bytes" % size if size else "too large",
+                ", ".join("%s takes at most %s" % (t["command"], "%d bytes" % t["limit"] if t.get("limit")
+                                                  else "less") for t in rows),
+                "; the others: " + ", ".join(others) if others else ""))
 
     def stop(self):
         """Stop the run. Returns its cost row with outcome "interrupted", or None when finish()
         already collected it (that row is in its Hand), it is waiting for a quota reset (that
-        row went to on_quota), nothing runs because every command is parked, or no command ever
-        started (launch got no machine slot)."""
+        row went to on_quota), nothing runs because every command is parked or none can take the
+        prompt (#82), or no command ever started (launch got no machine slot)."""
         if self.proc is not None:
             osx.kill_tree(self.proc.pid)
         self.ended = self.ended or time.time()
         self._release()
         self._unlive()
-        if self.hand is not None or self.sleeping or (self.proc is None and self.cooling is not None):
+        if self.hand is not None or self.sleeping or (self.proc is None and (
+                self.cooling is not None or self.refused_why)):
             return None
         if self.argv is None:
             return None
@@ -753,6 +868,10 @@ class Pending:
         while True:
             if self.proc is None and self.slot_why:   # no machine slot came free in time (#35)
                 return self._slot_hand()
+            if self.proc is None and self.refused_why:   # #82: no command can take the prompt
+                self._release()
+                return Hand(self.role, None, self.refused_rc, False, self.log, self.refused_cost,
+                            why=self.refused_why, argv=self.argv, too_large=self.too_large)
             if self.proc is None:        # nothing started: every command left is parked
                 self._release()
                 if self.on_quota is None:
@@ -784,6 +903,10 @@ class Pending:
                 result = None
             if result is not None and not isinstance(result, dict):
                 result = None
+            refusal = prompt_refused(self.log, rc) if result is None and not timed_out else None
+            if refusal is not None:      # #82: its adapter refused the prompt for its size: not the agent's failure
+                self._fall_through_refused(refusal, rc)
+                continue
             login = result is None and not timed_out and _says_login(self.log, rc)
             credit = result is None and not timed_out and not login and _says_credit(self.log, rc)
             if credit:
@@ -831,6 +954,38 @@ class Pending:
             timing = (self.timeout, self.limit_name, time.time() - self.began, self.slot_waited,
                       self.waited - self.slot_waited) if timed_out else None
             return Hand(self.role, result, rc, timed_out, self.log, cost, argv=self.argv, timing=timing)
+
+    def _fall_through_refused(self, refusal, rc):
+        """#82: the command that ran said its adapter refused the prompt for its size before the
+        agent started (prompt_refused: (bytes or None, limit or None)). That is not the agent's
+        failure and parks nothing: the command's tried row says TOO_LARGE_OUTCOME, the size it takes
+        (the limit it named, else less than this prompt) is learned for the rest of this run, and the
+        chain goes on as at a start (launch). When nothing else starts, the top of _finish ends the
+        run with refused_why (its cost row: this run, outcome TOO_LARGE_OUTCOME), waits for the
+        parked commands, or reports the slot wait."""
+        size, limit = refusal
+        if size is None:
+            size = prompt_bytes(self.prompt_for(self.chain_argv))
+        self.learned[cooldown.key(self.chain_argv)] = limit if limit is not None else max(0, size - 1)
+        self.tried.append({"command": command_name(self.argv, True), "model": model_of(self.argv),
+                           "outcome": TOO_LARGE_OUTCOME, "bytes": size, "limit": limit})
+        self.refused_rc = rc
+        self.refused_cost = self._cost(None, rc, False, False, outcome=TOO_LARGE_OUTCOME)
+        self.proc = None
+        if self.chain:
+            try:
+                self.launch()
+            except (osx.CwdMissing, sandbox.Unavailable):
+                raise
+            except osx.OSFailure:    # every command left is missing
+                self.proc = None
+                self._release()
+            if self.proc is not None or self.slot_why:
+                return
+        else:
+            self._release()
+        if self.cooling is None and not self.refused_why:
+            self._refused()
 
     def _slot_hand(self, cost=None):
         self._release()

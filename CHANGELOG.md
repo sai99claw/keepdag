@@ -73,6 +73,11 @@ All notable changes to KeepDAG are recorded here. The format follows
 - With `devloop.groups_in_parallel` false, main is merged into a group's integration branch before
   its first ticket starts (#75), as a group job of kind `merge` (`auto_fixer --merge-main SHA`); a
   merge that paged holds the group's tickets until `actl tickets ready gN [--note ...]`.
+- `devloop.prompt_limits` (default `{}`; built in: agy 122880 bytes): the largest prompt a command
+  takes, by account id, program or CLI (#82). For every role, a command whose prompt is larger is
+  not started and the chain falls through (`fell_back_from` outcome `prompt too large`, with the
+  bytes and the limit); when no command can take it, the run ends with a problem naming the size and
+  each limit.
 
 ### Fixed
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
@@ -106,6 +111,13 @@ All notable changes to KeepDAG are recorded here. The format follows
   --note` could not succeed (#74). D-132's line audit is now recorded on the merge's event as
   findings only; the merge stands on a real two-parent merge commit with no conflict markers and on
   the tickets' own tests.
+- The merger prompt listed every test id of every ticket's gate (2,666 ids, 945 KB in one project),
+  so agy refused it and both merge attempts were used up in seconds (#82). The prompt now names each
+  ticket's tests in short (ids collapsed to their module, file or class, with counts; the section is
+  capped at 6000 characters) and points to `ticket-tests.json` in the merge's run dir, which holds
+  the full lists the gate runs. An adapter that refuses a prompt for its size before its agent starts
+  is no longer the agent's failure: the chain falls through, nothing is parked; a merger chain none of
+  whose commands can take the prompt pages the main session at once, without a second attempt.
 
 ## [0.1.0] - 2026-12-05
 

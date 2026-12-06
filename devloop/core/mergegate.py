@@ -14,11 +14,14 @@ the merge - reported, not held against it. When that base run gives no answer, e
   plan(cfg, snap, gid)        [{"ticket", "ids", "from"}] of the group's merged tickets with ids
   run(cfg, repo, tree, pre, plan, keep_dir, what)   the Gate of one run on `tree`
   hard_hits(cfg, edits)       the hard_block hits of what the merger wrote itself (merging.own_edits)
+  listing(plan, run_dir)      the merger prompt's short naming of those ids (compact, #82); the full
+                              lists go to <run_dir>/ticket-tests.json
 
 Gate.kind: GREEN (every id passed, or failed only as before the merge), NONE (no ticket has an id:
 nothing to run), RED (a counted failure: `failing` {ticket: [rows]}), or ENV / UNMEASURED /
 NOT_FINISHED (the run gave no verdict; `detail` says why) - those are no pass either."""
 
+import json
 import os
 import re
 import time
@@ -73,6 +76,90 @@ def plan(cfg, snap, gid):
             out.append({"ticket": str(ident), "ids": ids,
                         "from": {"cases": len(cases), "unit": len(units), "unit_from": where}})
     return out
+
+
+LISTED = 12            # names one ticket's line of the merger prompt gives at most (#82)
+LINE_LIMIT = 1200      # characters of one ticket's line of that listing (#82)
+LISTING_LIMIT = 6000   # characters of the whole listing in the merger prompt (#82)
+IDS_FILE = "ticket-tests.json"   # the full id list of every ticket, in the merge's run dir (#82)
+
+
+def _depth(ident):
+    n = 0
+    while True:
+        ident = testrun.id_parent(ident)
+        if ident is None:
+            return n
+        n += 1
+
+
+def compact(ids, most=LISTED):
+    """[(name, how many of `ids` it covers)] naming `ids` in at most `most` names where the ids allow
+    it (#82): the deepest names collapse, one level per pass, to the id they are nested under
+    (testrun.id_parent: `mod.Class.test` -> `mod.Class` -> `mod`, `path::Class::test[p]` ->
+    `path::Class::test` -> `path::Class` -> `path`), until the names fit `most` or none collapses
+    further. Ids are project-defined strings: an id with no parent stays as it is. First-seen order;
+    an id given twice counts once."""
+    names = []
+    count = {}
+    for i in ids:
+        i = str(i)
+        if i not in count:
+            names.append(i)
+            count[i] = 1
+    while len(names) > most:
+        depth = {n: _depth(n) for n in names}
+        deepest = max(depth.values())
+        if deepest == 0:
+            break
+        out, got = [], {}
+        for n in names:
+            key = testrun.id_parent(n) if depth[n] == deepest else n
+            if key not in got:
+                out.append(key)
+                got[key] = 0
+            got[key] += count[n]
+        names, count = out, got
+    return [(n, count[n]) for n in names]
+
+
+def listing(plan_rows, run_dir):
+    """The merger prompt's text naming the tickets' tests (#82): per ticket of `plan_rows` (plan())
+    one line "- #<id> (<n> ids): name, name (k ids), ..." of at most LISTED names (compact) and
+    LINE_LIMIT characters, the whole at most LISTING_LIMIT characters (the tickets that do not fit
+    are counted). The full id list of each ticket, which the gate runs, is written to
+    <run_dir>/IDS_FILE ([{"ticket", "ids"}]) and the text points to it. With no row: a line saying
+    only the merge checks apply, and no file."""
+    if not plan_rows:
+        return "- (no merged ticket of the group has a test id: only the checks above apply)"
+    path = os.path.join(run_dir, IDS_FILE)
+    osx.makedirs(run_dir)
+    osx.atomic_write(path, json.dumps([{"ticket": p["ticket"], "ids": list(p["ids"])} for p in plan_rows],
+                                      indent=1, ensure_ascii=False) + "\n")
+    pointer = ("\n\nThe full list of each ticket's test ids, which is what runs on your merge, is in %s. A "
+               "name above that covers several ids (\"name (n ids)\") is the module, file or class they are in: "
+               "running it runs them all (and any other test under it)." % path)
+    room = LISTING_LIMIT - len(pointer) - 80      # 80: the line counting the tickets left out
+    lines, size, left = [], 0, 0
+    for p in plan_rows:
+        names = compact(p["ids"])
+        head = "- #%s (%d id%s): " % (p["ticket"], len(p["ids"]), "" if len(p["ids"]) == 1 else "s")
+        shown = []
+        for k, (name, n) in enumerate(names):
+            word = name if n == 1 else "%s (%d ids)" % (name, n)
+            if shown and len(head) + len(", ".join(shown + [word])) > LINE_LIMIT - 30:
+                shown.append("... %d more name(s)" % (len(names) - k))
+                break
+            shown.append(word[:LINE_LIMIT - 30 - len(head)])
+        line = head + ", ".join(shown)
+        if left or size + len(line) + 1 > room:
+            left += 1
+            continue
+        lines.append(line)
+        size += len(line) + 1
+    if left:
+        lines.append("- ... and %d more ticket(s): their tests are listed only in the file below" % left)
+    return "\n".join(lines) + pointer
 
 
 class Gate:
