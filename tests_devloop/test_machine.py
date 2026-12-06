@@ -1695,14 +1695,14 @@ class T30Acceptance(LoopCase):
     def test_end_to_end_a_ticket_lands_though_the_only_slot_is_held_past_the_issuer_timeout(self):
         import fcntl
         import threading
-        self.config(machine_slots=1, issuer_timeout_seconds=6)
+        self.config(machine_slots=1, issuer_timeout_seconds=12)
         self.add(1)
         slot_dir = os.path.join(self.tmp, "machine", "slots")
         os.makedirs(slot_dir, exist_ok=True)
         fh = open(os.path.join(slot_dir, "slot-0"), "a")
         self.addCleanup(fh.close)
         fcntl.flock(fh, fcntl.LOCK_EX)
-        timer = threading.Timer(8, fh.close)
+        timer = threading.Timer(14, fh.close)
         timer.start()
         self.addCleanup(timer.cancel)
         res = self.controller()

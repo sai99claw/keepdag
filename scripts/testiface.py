@@ -308,7 +308,8 @@ def signal_group(pgid, sig):
     """Send `sig` to process group `pgid`; False when no process of it is left."""
     try:
         os.killpg(pgid, sig)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # macOS XNU raises EPERM (PermissionError) instead of ESRCH when the group is dying/empty
         return False
     return True
 
