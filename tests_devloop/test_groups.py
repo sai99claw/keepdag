@@ -1429,11 +1429,12 @@ class ChainGateUnits(LoopCase):
         for key in [k for k in os.environ if k.startswith("DEVLOOP_")]:
             os.environ.pop(key)
 
-    def group(self, gid, state, members, merged=(), **fields):
-        """A group with its own branch off main; members in `merged` are merged tickets of it."""
+    def group(self, gid, state, members, merged=(), ready=(), **fields):
+        """A group with its own branch off main; members in `merged` or `ready` take that state."""
         git(self.proj, "branch", "int/" + gid, "main")
         for ident in members:
-            self.add(ident, state="merged" if ident in merged else "stuck", group=gid)
+            tstate = "merged" if ident in merged else "ready" if ident in ready else "stuck"
+            self.add(ident, state=tstate, group=gid)
         g = {"id": gid, "branch": "int/" + gid, "state": state, "alone": False,
              "members": list(members), "fix_round": 0, "job": None}
         g.update(fields)
@@ -1568,8 +1569,13 @@ class ChainGateUnits(LoopCase):
     def test_tick_counts_an_open_group_behind_a_holder(self):
         """#118 acceptance 9: an open group counts only while a member runs or can start now."""
         self.group("g1", "stuck", ["1"], merged=["1"])
-        self.group("g2", "open", ["2"], merged=["2"])
+        self.group("g2", "open", ["2"], ready=["2"])
         self.assertFalse(self.busy())
+
+    def test_tick_counts_an_open_group_ready_to_close(self):
+        """An open group whose members are all merged is busy because the next tick closes it."""
+        self.group("g1", "open", ["1"], merged=["1"])
+        self.assertTrue(self.busy())
 
     def test_tick_counts_a_verified_group_behind_a_holder(self):
         self.group("g1", "stuck", ["1"], merged=["1"])
