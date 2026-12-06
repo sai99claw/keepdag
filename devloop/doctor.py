@@ -9,7 +9,8 @@ that cannot start on this machine (checked against this shell's PATH), the devlo
 setting with whether its program is on PATH (an error when it is on and missing, #44), the project
 phase in force (D-114), devloop.groups_in_parallel (#66), devloop.large_read_bytes and
 devloop.bash_max_output with what each agent CLI gets (#71), the devloop.availability probe run once (#53: its row count, or a warning
-with why it failed), a warning when the pool
+with why it failed), an info row per open group whose integration branch's board/config.json differs
+from the project's in a setting that says how things run (#76: the project's is in force), a warning when the pool
 lies inside KeepDAG's checkout with no remote (#226), and a warning when the project's test
 files are not test files under its tests config (#50), the test tooling agents are given
 (tests.helpers and tests.guide, #72: an entry outside the repository is an error, a helper entry
@@ -29,6 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "scripts")]
 
 import project_config  # noqa: E402
+import testiface  # noqa: E402  the operational tests keys (#76)
 from core import accounts, agents, availability, cases, codemap, config, home_version, osx, phase, rehearse, sandbox  # noqa: E402
 from core.gitx import Git  # noqa: E402
 from core.pool import Pool  # noqa: E402
@@ -207,6 +209,68 @@ def groups_rows(root):
              None)]
 
 
+def in_force(raw):
+    """#76: the settings of a whole board/config.json `raw` that say how things run, {dotted key: value}
+    as written: testiface's operational tests keys (testiface.operational) and every devloop.* key."""
+    out = testiface.operational(raw)
+    loop = raw.get("devloop") if isinstance(raw, dict) else None
+    out.update(("devloop.%s" % k, v) for k, v in (loop.items() if isinstance(loop, dict) else ()))
+    return out
+
+
+MISSING = object()
+SHOWN_KEYS = 4   # keys named per group before "and N more"
+
+
+def shown(value, width=40):
+    text = "unset" if value is MISSING else json.dumps(value, sort_keys=True)
+    return text if len(text) <= width else text[:width - 3] + "..."
+
+
+def branch_config_rows(root):
+    """#76: one info row per open group (not landed or cancelled) whose integration branch carries a
+    board/config.json that differs from the project's in a setting that says how things run
+    (in_force): the project's values (the main checkout's file) are the ones in force for the
+    group's test runs and its issuers, so the branch's older value misleads only a reader of the
+    branch. None when the config, the pool or a branch cannot be read."""
+    try:
+        cfg = config.Config(root)
+    except osx.OSFailure:
+        return []
+    if not os.path.isdir(os.path.join(cfg.pool_path, ".git")):
+        return []
+    try:
+        snap = Pool(cfg.pool_path, branch=cfg.pool_branch, remote=cfg.pool_remote).snapshot()
+    except osx.OSFailure:
+        return []
+    now, repo, rows = in_force(cfg.raw), Git(root), []
+    for gid, g in sorted(snap.groups.items(), key=lambda kv: (len(kv[0]), kv[0])):
+        branch = (g or {}).get("branch")
+        if not branch or (g or {}).get("state") in ("landed", "cancelled"):
+            continue
+        res = repo.run("show", "refs/heads/%s:board/config.json" % branch, check=False)
+        try:
+            there = json.loads(res.out) if res.ok else None
+        except ValueError:
+            there = None
+        if not isinstance(there, dict):
+            continue
+        old = in_force(there)
+        keys = [k for k in sorted(set(now) | set(old)) if now.get(k, MISSING) != old.get(k, MISSING)]
+        if not keys:
+            continue
+        named = ["%s %s (%s: %s)" % (k, shown(now.get(k, MISSING)), branch, shown(old.get(k, MISSING)))
+                 for k in keys[:SHOWN_KEYS]]
+        more = " and %d more" % (len(keys) - SHOWN_KEYS) if len(keys) > SHOWN_KEYS else ""
+        rows.append(("info", "%s: %s's board/config.json differs from the project's in %s%s; the project's "
+                     "values are the ones in force for %s (testiface reads %s/board/config.json for every "
+                     "test run and passes the limit as KEEPDAG_TEST_TIMEOUT; the controller and issuers read "
+                     "devloop.* there), and the branch's copy is not read for them; a project "
+                     "test command that reads board/config.json from the tree under test gets the branch's "
+                     "values (#76)" % (gid, branch, "; ".join(named), more, gid, root), None))
+    return rows
+
+
 def pool_rows(root, home=None):
     """A warning when the pool is a git repository inside KeepDAG's checkout `home` and has
     no remote: a git clean -x there deletes it (#226). Builds the Pool directly, not with
@@ -377,7 +441,7 @@ def main(argv):
     code = project_config.print_rows(rows + agent_rows(root, rows, os.environ.get("PATH", ""))
                                      + sandbox_rows(root, os.environ.get("PATH", "")) + phase_rows(root)
                                      + groups_rows(root) + context_rows(root)
-                                     + availability_rows(root)
+                                     + availability_rows(root) + branch_config_rows(root)
                                      + pool_rows(root) + test_file_rows(root) + test_tooling_rows(root))
     if not argv:
         return code

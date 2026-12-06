@@ -107,6 +107,37 @@ A starting point for such a script: [templates/project-tests.example.sh](../temp
 | `tests.timeout_seconds` | object | `{}` | Per command: `{"preflight": 60, "quick": 600, "select": 60, "run": 1800, "full": 3600, "regression": 2700}` are the defaults used for a missing entry. A caller's smaller `KEEPDAG_TEST_TIMEOUT` wins. See [Timeouts and stopping](../devloop/README.md#timeouts-and-stopping). |
 | `tests.timeout_grace_seconds` | int | `10` (0-60; larger counts as 60) | Seconds between SIGTERM and SIGKILL when a command runs out of time. |
 
+### Where test settings are read from (#76)
+
+Every `tests.*` key is read from the project's config: `board/config.json` in the main checkout
+(`KEEPDAG_ROOT`), the file the controller and the issuers load. A ticket worktree or an integration
+branch `int/gN` carries its own copy of the file, as old as the branch; that copy is never read for a
+test run. So a limit raised on main reaches the tickets of a group that is already running, at its
+next test run, without merging main into `int/gN`.
+
+The keys come in two kinds. The rule: a key is **operational** when the same tree gives the same
+rows under any value of it, only sooner, later or cut short; it is **descriptive** when it names the
+tree's files, folders, test ids or commands.
+
+| Key | Kind | What the run gets |
+| --- | --- | --- |
+| `tests.timeout_seconds.<command>`, `tests.timeout_grace_seconds` | operational | The main checkout's value. The limit testiface enforces reaches the command as `KEEPDAG_TEST_TIMEOUT`. |
+| `tests.parallel`, `tests.shard_stall_seconds`, `environment_fail_fast_threshold` | operational | The main checkout's value (the built-in unittest adapter reads it from `$KEEPDAG_ROOT/board/config.json`). |
+| `devloop.*` | operational | The main checkout's value, read by the controller and the issuers. |
+| `tests.<command>`, `tests.adapter`, `tests.roots`, `tests.unittest.*`, `tests.junit.*`, `tests.helpers`, `tests.guide` | descriptive | The main checkout's value. The files they name (test modules, the scripts a command calls, the guide's text) come from the tree under test, so a test module a branch adds under an existing root is selected and run on that branch. |
+
+A project's own test command (`tests.run`, `tests.full`, ...) runs with cwd = the tree under test.
+It takes its time limit from `KEEPDAG_TEST_TIMEOUT` and any other setting from
+`$KEEPDAG_ROOT/board/config.json`. A command that reads `board/config.json` next to itself or in
+`$KEEPDAG_CODE_ROOT` reads the branch's copy, which may be older than main. When that copy
+disagrees with the main checkout on an operational key, the command's log gets one line
+`testiface: the project's board/config.json (KEEPDAG_ROOT ...) is in force, not the one in the tree
+under test (...): <key> <value> (the tree's: <value>); ...`.
+
+`actl doctor` prints one info row per open group whose integration branch's `board/config.json`
+differs from the main checkout's in an operational key (the first four keys, then how many more),
+saying that the main checkout's value is the one in force.
+
 ### Test tooling for agents (#72)
 
 What the case writer (verifier) and the worker are told about the project's own test tooling, so

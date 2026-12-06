@@ -39,6 +39,12 @@ All notable changes to KeepDAG are recorded here. The format follows
 - `actl tickets ready gN` takes a `fixing` group (or a `pr` group waiting to start a fix round) whose
   integration branch moved past the sha its fix round was measured on while no fixer agent runs:
   the round ends uncounted and the group goes back to the regression (#69).
+- Where test settings are read from (#76): `docs/CONFIG.md` classifies the `tests.*` keys as operational
+  (time limits, stop grace, parallelism, stall and fail-fast limits, `devloop.*`) or descriptive, and
+  states that all of them come from the main checkout's `board/config.json`, not the branch under
+  test. A test command's log gets one `testiface: the project's board/config.json ... is in force` line
+  when the tree under test carries other operational values; `actl doctor` prints one info row per
+  open group whose integration branch's `board/config.json` differs from main's in such a key.
 
 ### Fixed
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
@@ -52,6 +58,9 @@ All notable changes to KeepDAG are recorded here. The format follows
   (#69).
 - A quota sleep ends early when a command of the chain that was parked as it began becomes usable
   (e.g. after `actl tickets login-ok`), instead of waiting for the reset of the one it picked (#69).
+- The issuer names the time limit testiface enforced on a test run as the main checkout's
+  `tests.timeout_seconds.<command>` reads now, not the value it read at its own start: a limit raised
+  on main while an issuer runs is the one its unfinished-run check and feedback use (#76).
 
 ## [0.1.0] - 2026-12-05
 

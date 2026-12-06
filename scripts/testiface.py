@@ -36,6 +36,15 @@ It runs as `sh -c "$cmd \\"\\$@\\"" keepdag-test <args…>` with cwd `KEEPDAG_CO
 KEEPDAG_TEST_OUT KEEPDAG_TEST_MODE KEEPDAG_TICKET KEEPDAG_RUN_ID KEEPDAG_TEST_TIMEOUT`. `KEEPDAG_HOME` is the A this file lives
 in: the built-in adapter is always the one next to it (the gate's companion rule, D-071 C3).
 
+Every `tests.*` setting comes from `KEEPDAG_ROOT/board/config.json` (the project's config, the main
+checkout), never from the tree under test's own `board/config.json`, which on a ticket or
+integration branch may be older than main (#76). A command takes its time limit from
+`KEEPDAG_TEST_TIMEOUT` (the limit this file enforces) and any other setting from
+`$KEEPDAG_ROOT/board/config.json`; reading them from `$KEEPDAG_CODE_ROOT/board/config.json` gets the
+branch's stale values. When the tree's own file disagrees on an operational key (`OPERATIONAL`), the
+command's log gets one line `testiface: the project's board/config.json ... is in force` ahead of
+what the command printed.
+
 Stdout + stderr go to `$KEEPDAG_TEST_OUT/<command>.log`; a command that writes that file itself (the
 unittest adapter writes `run.log` / `full.log`) keeps it, and what it printed is appended after.
 `select`'s stdout is also printed here (the ids); `select` / `preflight` stderr is echoed to this
@@ -121,8 +130,7 @@ def say(text):
 
 
 def tests_conf(root):
-    tests = event.config(root).get("tests")
-    return tests if isinstance(tests, dict) else {}
+    return tests_conf_of(event.config(root))
 
 
 def command_string(conf, command):
@@ -161,6 +169,68 @@ def timeout_grace(conf):
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return min(value, MAX_TIMEOUT_GRACE)
     return DEFAULT_TIMEOUT_GRACE
+
+
+# #76: the settings that say how to run a command, not what the tree under test holds. The rule: a
+# key is operational when the same tree gives the same rows under any value of it, only sooner,
+# later or cut short (time limits, the stop grace, how many processes, when a stalled shard or a
+# wave of one failure stops); it is descriptive when it names the tree's files, folders, test ids or
+# commands (tests.<command>, adapter, roots, unittest.*, junit.*, helpers, guide). Both kinds are read
+# from the project's config (KEEPDAG_ROOT/board/config.json, the main checkout), never from the
+# tree under test, which only supplies its files (a test module a branch adds is found there);
+# the limit reaches the command as KEEPDAG_TEST_TIMEOUT. docs/CONFIG.md "Where test settings are read from".
+OPERATIONAL = ("timeout_seconds", "timeout_grace_seconds", "parallel", "shard_stall_seconds")
+TOP_OPERATIONAL = ("environment_fail_fast_threshold",)
+
+
+def operational(raw):
+    """The operational settings of a whole board/config.json `raw`, {dotted key: value} as written:
+    every `tests.timeout_seconds` entry, the other OPERATIONAL `tests` keys and TOP_OPERATIONAL. A
+    key the file leaves out is absent."""
+    raw = raw if isinstance(raw, dict) else {}
+    tests = raw.get("tests") if isinstance(raw.get("tests"), dict) else {}
+    out = {}
+    for key in OPERATIONAL:
+        if key not in tests:
+            continue
+        if key == "timeout_seconds" and isinstance(tests[key], dict):
+            out.update(("tests.timeout_seconds.%s" % k, v) for k, v in tests[key].items())
+        else:
+            out["tests." + key] = tests[key]
+    out.update((key, raw[key]) for key in TOP_OPERATIONAL if key in raw)
+    return out
+
+
+def tree_note(root, code, command, timeout):
+    """One log line (#76) when the tree under test `code` is not the project root `root` and its own
+    board/config.json disagrees with the project's on what limits `command`: its timeout (defaults
+    applied on both sides), the stop grace, and the other operational keys as written. The
+    project's values are the ones in force (`timeout`, the limit enforced, is named); a command that
+    reads the tree's file sees the other. "" when they agree, the tree has no config or is the project root itself."""
+    if os.path.realpath(code) == os.path.realpath(root):
+        return ""
+    tree = event.config(code)
+    if not tree:
+        return ""
+    ours = event.config(root)
+    mine, theirs = tests_conf_of(ours), tests_conf_of(tree)
+    pairs = [("tests.timeout_seconds.%s" % command, timeout_of(mine, command), timeout_of(theirs, command)),
+             ("tests.timeout_grace_seconds", timeout_grace(mine), timeout_grace(theirs))]
+    now, there = operational(ours), operational(tree)
+    for key in ["tests.%s" % k for k in OPERATIONAL[2:]] + list(TOP_OPERATIONAL):
+        pairs.append((key, now.get(key, "unset"), there.get(key, "unset")))
+    diffs = ["%s %s (the tree's: %s)" % (key, json.dumps(a), json.dumps(b)) for key, a, b in pairs if a != b]
+    if not diffs:
+        return ""
+    return ("testiface: the project's board/config.json (KEEPDAG_ROOT %s) is in force, not the one in the "
+            "tree under test (%s): %s; the limit is passed as KEEPDAG_TEST_TIMEOUT=%d. A command that "
+            "reads these from the tree's board/config.json gets the tree's values (#76)\n"
+            % (root, code, "; ".join(diffs), timeout))
+
+
+def tests_conf_of(raw):
+    tests = raw.get("tests") if isinstance(raw, dict) else None
+    return tests if isinstance(tests, dict) else {}
 
 
 def caller_timeout():
@@ -266,7 +336,7 @@ def timeout_line(grace, killed):
             % grace)
 
 
-def launch(cmd, args, env, cwd, out, command, timeout, stdin_text, split, grace):
+def launch(cmd, args, env, cwd, out, command, timeout, stdin_text, split, grace, note=""):
     """Run `cmd` once; return `(rc or None on timeout, stdout text, stderr text)`.
 
     Output goes to files, not pipes: a grandchild that outlives the timeout cannot hold a pipe
@@ -275,7 +345,7 @@ def launch(cmd, args, env, cwd, out, command, timeout, stdin_text, split, grace)
     SIGTERM, SIGINT or SIGHUP while it runs, or during that grace, stops that group too (TERM,
     then KILL after STOP_GRACE), logs `testiface: stopped by <SIGNAME>; …` and exits 2 (unmeasured).
     `split` keeps stdout and stderr apart (select / preflight read stdout); otherwise they share
-    one file in the order they were written."""
+    one file in the order they were written. `note` (tree_note) is appended to the log first."""
     scratch = tempfile.mkdtemp(prefix="testiface-")   # outside KEEPDAG_TEST_OUT: it stays empty
     capture_out = os.path.join(scratch, "stdout")
     capture_err = os.path.join(scratch, "stderr") if split else capture_out
@@ -313,6 +383,7 @@ def launch(cmd, args, env, cwd, out, command, timeout, stdin_text, split, grace)
             texts.append(handle.read())
     log = os.path.join(out, "%s.log" % command)
     with open(log, "a", encoding="utf-8") as handle:
+        handle.write(note)
         handle.write("".join(texts))
         if stopped is not None:
             handle.write("\ntestiface: %s\n" % stopped_line(stopped))
@@ -476,7 +547,8 @@ def main(argv):
     stdin_text = sys.stdin.read() if command in ("select", "loadable") else ""
     started = time.monotonic()
     rc, stdout, stderr = launch(cmd, args, env, code, out, command, timeout, stdin_text,
-                                split=command in ("select", "preflight", "loadable"), grace=timeout_grace(conf))
+                                split=command in ("select", "preflight", "loadable"), grace=timeout_grace(conf),
+                                note=tree_note(root, code, command, timeout))
     if stderr:
         sys.stderr.write(stderr)
         sys.stderr.flush()
