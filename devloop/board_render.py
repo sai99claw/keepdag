@@ -29,8 +29,8 @@ from board_data import (USAGE_WINDOWS, usage_breakdown, account_usage, cooldown_
     group_category, group_shown, group_state_text, host_buckets, host_files, host_runs, host_samples, host_text,
     host_value, job_names, job_state, jobs_dir, last_acts, live_clock, live_decision_rows, live_elapsed,
     live_hold_rows, live_idle_reason, live_pid, live_rows, live_tail, live_ticket_rows, measure_sum, median_text,
-    metrics, minutes, money, row_day, run_count, seconds_text, subagent_tokens, ticket_category, ticket_complexity,
-    ticket_dollars, ticket_filters, ticket_shown, ticket_tokens, timeline, token_days, tokens, waiting_cards)  # noqa: E402
+    metrics, minutes, money, page_subject_finished, row_day, run_count, seconds_text, subagent_tokens, ticket_category, ticket_complexity,
+    ticket_dollars, ticket_filters, ticket_shown, ticket_tokens, timeline, token_days, tokens, user_waiting_cards, waiting_cards)  # noqa: E402
 
 
 # ---------------------------------------------------------------- page
@@ -117,7 +117,7 @@ def render(cfg, snap, key=None, query=None, now=None):
     else:
         shown = shown_tab(query, decide_default(snap, query, now))
         body = dict((name, fn) for name, _, fn in TABS)[shown](cfg, snap, key, query, now)
-    waiting = len(waiting_cards(snap, now))
+    waiting = len(user_waiting_cards(snap, now))
     title = "devloop · " + cfg.name
     doc_title = ("(%d) " % waiting if waiting else "") + title
     badge = ('<a class="waitbadge i-decide" href="?tab=decide" aria-label="%s">%d</a>'
@@ -238,11 +238,15 @@ def render_act_form(c, actions):
     if not actions:
         return ""
     buttons = " ".join('<button name="action" value="%s">%s</button>' % (e(a), e(act_label(c, a))) for a in actions)
+    box = ""
+    if list(actions) != ["ack"]:
+        box = ('<textarea name="text" maxlength="8000" rows="2" data-draft="%s" '
+               'placeholder="你的話(照我的話改時必填;重驗時當作備註)"></textarea>'
+               % e(act_draft(c["subject"], c["page"])))
     return ('<form method="post" action="act" class="act">'
             '<input type="hidden" name="subject" value="%s"><input type="hidden" name="page" value="%s">'
-            '<textarea name="text" maxlength="8000" rows="2" data-draft="%s" '
-            'placeholder="你的話(照我的話改時必填;重驗時當作備註)"></textarea><div>%s</div></form>'
-            % (e(c["subject"]), e(c["page"]), e(act_draft(c["subject"], c["page"])), buttons))
+            '%s<div>%s</div></form>'
+            % (e(c["subject"]), e(c["page"]), box, buttons))
 
 
 def render_options(c, may_submit):
@@ -281,9 +285,11 @@ def render_options(c, may_submit):
 AUDIENCE_TEXT = {"main": "給主線"}      # issue #67: a page meant for the main session, not the user
 
 
-def page_head(p):
-    """The inbox list's head line of page row `p`: kind · ref · at, and who it is for when not the user."""
+def page_head(p, name=None):
+    """The inbox list's head line of page row `p`: [name · ]kind · ref · at, and who it is for when not the user."""
     head = "%s · %s · %s" % (p.get("kind"), p.get("ref"), p.get("at"))
+    if name:
+        head = "%s · %s" % (name, head)
     who = AUDIENCE_TEXT.get(p.get("audience"))
     return head + " · " + who if who else head
 
@@ -305,6 +311,9 @@ def render_request_answer_form(c):
 
 def render_card(c, actions=(), last=None, may_submit=False):
     who = AUDIENCE_TEXT.get(c.get("audience"))
+    if c.get("audience") == "main":
+        actions = ()
+        may_submit = False
     parts = ['<section class="wait" data-kind="%s" data-subject="%s" data-page="%s"%s>'
              % (e(c["kind"]), e(c["subject"]), e(c["page"]),
                 ' data-audience="%s"' % e(c["audience"]) if who else ""),
@@ -442,13 +451,21 @@ def render_tickets_tab(cfg, snap, key, query, now):
             e((g.get("last_regression") or "")[:160]), e(RELEASE_TEXT.get(g.get("release"), ""))))
     out.append("</table></div></section>")
 
-    pages = [(k, v) for k, v in sorted(snap.inbox.items(), reverse=True) if not v.get("acked")]
+    pages = [(k, v) for k, v in sorted(snap.inbox.items(), reverse=True)
+             if not v.get("acked") and not page_subject_finished(snap, v)]
     out.append('<section><h2>等你處理(收件匣未讀)</h2>')
     if not pages:
         out.append(empty_state("沒有。", "未讀的頁會在這裡;要你決定的事在「要你判」分頁。"))
     for name, p in pages:
         out.append("<div class='page k-%s'><div class='ph'>%s</div><pre>%s</pre>" % (
-            e(p.get("kind")), e(page_head(p)), e(p.get("text"))))
+            e(p.get("kind")), e(page_head(p, name)), e(p.get("text"))))
+        if key:
+            subject = "" if p.get("ref") is None else str(p.get("ref"))
+            out.append('<form method="post" action="act" class="act">'
+                       '<input type="hidden" name="subject" value="%s">'
+                       '<input type="hidden" name="page" value="%s">'
+                       '<button name="action" value="ack">知道了</button></form>'
+                       % (e(subject), e(name)))
         out.append("</div>")
     out.append("<p class='quiet'>要你決定的事在「要你判」分頁。收下:<code>python3 devloop/tickets.py ack &lt;頁名&gt;</code></p>"
                "</section>")

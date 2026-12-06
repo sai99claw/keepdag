@@ -1160,11 +1160,14 @@ class T57Acceptance(LoopCase):
             self.assertIn("act", (form["attrs"].get("class") or "").split(), subject)
             self.assertEqual(sorted(form["hidden"]), sorted([("subject", subject), ("page", page_name)]),
                              "hidden inputs of %s" % subject)
-            self.assertEqual(len(form["textareas"]), 1, "one textarea on %s" % subject)
-            box = form["textareas"][0]
-            self.assertEqual(box.get("name"), "text", subject)
-            self.assertEqual(box.get("maxlength"), "8000", subject)
-            self.assertEqual(box.get("data-draft"), "act-" + subject + ("-" + page_name if page_name else ""), subject)
+            if buttons == [self.ACK]:
+                self.assertEqual(form["textareas"], [], "ack-only card %s has no textarea" % subject)
+            else:
+                self.assertEqual(len(form["textareas"]), 1, "one textarea on %s" % subject)
+                box = form["textareas"][0]
+                self.assertEqual(box.get("name"), "text", subject)
+                self.assertEqual(box.get("maxlength"), "8000", subject)
+                self.assertEqual(box.get("data-draft"), "act-" + subject + ("-" + page_name if page_name else ""), subject)
             self.assertEqual([(v, l) for v, _, l in form["buttons"]], buttons, "buttons of %s" % subject)
             self.assertEqual({n for _, n, _ in form["buttons"]}, {"action"}, "button names of %s" % subject)
         quota = [c for c in cards.values() if c["kind"] == "quota"]
@@ -1211,7 +1214,8 @@ class T57Acceptance(LoopCase):
             dict(subject="a b", page="preq", action="ack", text=""),
             dict(subject="", page="preq", action="ack", text=""),
             dict(subject=long_, page="preq", action="ack", text=""),
-            dict(subject="request", page="p/q", action="ack", text=""),
+            dict(subject="request", page="../q", action="ack", text=""),
+            dict(subject="request", page="/q", action="ack", text=""),
             dict(subject="1", page="p 1", action="retry", text=""),
             dict(subject="1", page=long_, action="retry", text=""),
             dict(subject="1", page="p1", action="revise", text=""),
@@ -1469,6 +1473,65 @@ class T57Acceptance(LoopCase):
             tickets={}, groups={}, dag={})
         old_card = board.waiting_cards(old_snap, 0)[0]
         self.assertNotIn("到「票」分頁", old_card["want"])
+
+
+class BoardLineBItems(LoopCase):
+    """#84 items 8, 9, 10: ack-only form, stale subject pages, and main-audience read-only cards."""
+
+    def test_item8_ack_only_form_omits_textarea(self):
+        import board_render
+        card = {"kind": "other", "subject": "login-agy/jp", "page": "p1"}
+        ack_only = board_render.render_act_form(card, ["ack"])
+        self.assertIn('value="ack"', ack_only)
+        self.assertNotIn("<textarea", ack_only)
+        with_revise = board_render.render_act_form(
+            {"kind": "ticket", "subject": "1", "page": "p1"}, ["revise", "ack"])
+        self.assertIn("<textarea", with_revise)
+
+    def test_item9_waiting_cards_skips_landed_and_cancelled_subjects(self):
+        import board_data
+        from core.pool import Snapshot
+        snap = Snapshot({
+            "dag": {"tickets": {}},
+            "tickets": {"1": {"id": "1", "state": "landed"}, "2": {"id": "2", "state": "cancelled"},
+                        "3": {"id": "3", "state": "stuck"}},
+            "groups": {"g1": {"id": "g1", "state": "landed"}, "g2": {"id": "g2", "state": "cancelled"}},
+            "inbox": {
+                "p1": {"kind": "decision", "ref": "1", "at": "2026-01-01T00:00:00Z", "text": "t1", "acked": False,
+                       "question": "q", "options": [{"action": "retry", "consequence": "c"}], "recommendation": "r"},
+                "p2": {"kind": "env", "ref": "2", "at": "2026-01-01T00:00:00Z", "text": "t2", "acked": False},
+                "p3": {"kind": "decision", "ref": "g1", "at": "2026-01-01T00:00:00Z", "text": "g1", "acked": False},
+                "p4": {"kind": "env", "ref": "g2", "at": "2026-01-01T00:00:00Z", "text": "g2", "acked": False},
+                "p5": {"kind": "decision", "ref": "3", "at": "2026-01-01T00:00:00Z", "text": "t3", "acked": False},
+            },
+            "lessons": {}, "memory_state": {},
+        })
+        cards = board_data.waiting_cards(snap, 0)
+        self.assertEqual([c["page"] for c in cards], ["p5"])
+
+    def test_item10_main_audience_read_only_not_counted_and_not_default_tab(self):
+        import board_data
+        import board_render
+        from core.config import Config
+        from core.pool import Snapshot
+        snap = Snapshot({
+            "dag": {"tickets": {}},
+            "tickets": {"1": {"id": "1", "state": "stuck"}},
+            "groups": {},
+            "inbox": {
+                "pm": {"kind": "decision", "ref": "1", "at": "2026-01-01T00:00:00Z", "text": "for main",
+                       "audience": "main", "acked": False,
+                       "question": "q", "options": [{"action": "revise", "consequence": "c"}], "recommendation": "r"},
+            },
+            "lessons": {}, "memory_state": {},
+        })
+        self.assertEqual(board_data.decide_default(snap, {}, 0), "live")
+        self.assertEqual(board_data.status_summary(Config(self.proj), snap, 0)["waiting"], 0)
+        html = board_render.render(Config(self.proj), snap, key="secret", query={"tab": "decide"}, now=0)
+        self.assertIn("給主線", html)
+        self.assertNotIn('class="waitbadge', html)
+        self.assertNotIn('<form method="post" action="act"', html)
+        self.assertNotIn("<button", html)
 
 
 if __name__ == "__main__":
