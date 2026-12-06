@@ -80,7 +80,11 @@ running fixer is stopped and its cost recorded with outcome "interrupted") · 5 
 fixer of the group holds the lock, or this round is no longer current; nothing was done · 6 the
 branch moved past the sha the round's report measured before any agent of the round committed:
 verify again · 7 (#74) a main-moved round whose merge was git's own, clean and with its tickets' tests
-green: no agent ran, the round is not counted, verify again.
+green: no agent ran, the round is not counted, verify again · 8 (D-147) the fixer's or the merger's
+prompt is abnormally large (over devloop.prompt_max_bytes, or no command of its chain can take it):
+no agent ran, the branch is back at its head from before the round, one decision page for the main
+session (core/promptsize.py) was written; the controller neither counts the round nor verifies
+again, it pauses the group until `actl tickets rerun gK`.
 
 auto_fixer --group gK --merge-main SHA (#75): not a fix round. Before the tickets of an open group
 start (devloop.groups_in_parallel false, the group's turn has come), merge main SHA into its
@@ -100,7 +104,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import agents, cases as casediff, chain, inflight, memory, mergegate, merging, osx, pages, sandbox, ticketlock, worktrees  # noqa: E402
+from core import agents, cases as casediff, chain, inflight, memory, mergegate, merging, osx, pages, promptsize, sandbox, ticketlock, worktrees  # noqa: E402
 from core.pool import event  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
 from core.gitx import Git  # noqa: E402
@@ -109,6 +113,7 @@ LOOP = os.path.dirname(os.path.abspath(__file__))
 CLAIM_ENV = "DEVLOOP_FIXER_CLAIM"   # #70: the controller's token for this fixer (the group job's `claim`)
 STEPPED_ASIDE = 5                   # #70: another fixer holds the group's lock, or the round is not current
 VERIFY_AGAIN = 6                    # #69: the branch moved past the measured sha: no agent, verify again
+PROMPT_TOO_LARGE = 8                # D-147: the fixer's or merger's prompt is abnormally large: no agent, paged
 LOCK_TRIES = 30                     # tenths of a second a starting fixer waits for the group's lock
 CLAIM_WAIT = 60                     # seconds a starting fixer waits for the controller's job write
 
@@ -304,6 +309,8 @@ def merge_before_start(cfg, pool, gid, main_sha, live=None):
         return 0
     stop, _how = merge_main(cfg, pool, gid, group, g, branch, main_sha, None, group_members(snap, group), live,
                             label="start", counted=False)
+    if stop == PROMPT_TOO_LARGE:
+        return 3                       # D-147: its page is written; the group's tickets wait for the main session
     return 0 if stop is None else stop
 
 
@@ -372,6 +379,10 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=Non
     hand = pending.finish()
     live.clear()
     _record_cost(pool, gid, hand.cost)
+    if hand.too_large is not None:
+        # D-147: no fixer ran (its prompt is abnormally large, or no command can take it): no
+        # commit to audit, the round is not counted (exit PROMPT_TOO_LARGE), the main session decides
+        return prompt_page(pool, gid, hand, "fixer", "fix", rnd)
     memory.collect(pool, hand, "group %s fix r%d" % (gid, rnd))
     if g.current_branch() != branch and bring_back(pool, repo, g, gid, branch, rnd, start, known):
         return 3
@@ -501,13 +512,16 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
         _record_cost(pool, gid, hand.cost)
         memory.collect(pool, hand, "group %s merge %s" % (gid, label))
         if hand.too_large is not None:
-            # #82: no command of the merger chain can take this prompt: nothing ran, and another
-            # attempt (a longer prompt) would not either
+            # #82 / D-147: the merger prompt is abnormally large or no command of its chain can take
+            # it: nothing ran, and another attempt (a longer prompt) would not either; the round is
+            # not counted (a fix round exits PROMPT_TOO_LARGE)
             _merge_reset(g, branch, pre)
             _merge_event(pool, gid, "merge of main %s not attempted (attempt %d): %s" % (
                 main_sha[:12], attempt, hand.problem()), rnd)
-            return _merge_page(pool, gid, branch, main_sha, "%s; no merger ran, so no merge was made" % hand.problem(),
-                               kept), None
+            return prompt_page(pool, gid, hand, "merger", "fix" if counted else "merge", rnd,
+                               "No merger ran, so no merge of main %s was made; %s is back on its head from "
+                               "before the merge%s." % (main_sha[:12], branch,
+                                                        "; merges kept under " + ", ".join(kept) if kept else "")), None
         if g.current_branch() != branch:
             problems = ["the merger left %s" % branch]
         elif hand.kind == "done":
@@ -684,6 +698,30 @@ def _merge_page(pool, gid, branch, main_sha, why, kept, gate=None):
              pages.option("group-cancel", "the group's tickets are cancelled")],
             "a merge conflict is an engineering problem: the main session settles it, not the user"))
     return 3
+
+
+def prompt_page(pool, gid, hand, role, kind, rnd, then=None):
+    """D-147: `role`'s prompt is abnormally large (hand.too_large): one decision page for the main
+    session (audience "main", core/promptsize.py's text; `kind` "fix" for a fix round, "merge" for a
+    merge before the group's tickets) and a group event; returns PROMPT_TOO_LARGE."""
+    where = "group %s" % gid + (" fix round %d" % rnd if kind == "fix" and rnd is not None else "")
+    then = (then + " " if then else "") + (
+        "The fix round was not counted and no regression was started; the group waits for "
+        "`actl tickets rerun %s`." % gid if kind == "fix" else
+        "The group's tickets do not start until the merge is made; `actl tickets ready %s` runs it again." % gid)
+    text = promptsize.page_text(hand.too_large, role, where, then)
+
+    def change(tx):
+        group = tx.data.groups.get(gid)
+        if group is not None:
+            event(group, "%s prompt too large: %s" % (role, promptsize.headline(hand.too_large, role, where)),
+                  **({"round": rnd} if rnd is not None else {}))
+            tx.put_group(group)
+    pool.update(change, "group %s: %s prompt too large" % (gid, role))
+    pool.report("decision", gid, chain.with_behind(text, pool.snapshot(), gid), audience="main",
+                **promptsize.ask(gid, hand.too_large, role, kind, where))
+    print("auto_fixer: %s" % promptsize.headline(hand.too_large, role, where), file=sys.stderr)
+    return PROMPT_TOO_LARGE
 
 
 def _page_keys(result):

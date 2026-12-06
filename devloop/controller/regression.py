@@ -15,6 +15,7 @@ CLAIM_ENV = "DEVLOOP_FIXER_CLAIM"   # auto_fixer.CLAIM_ENV: the fixer's claim, a
 STEPPED_ASIDE = 5                   # auto_fixer exit: another fixer held the lock, or the round was not current
 VERIFY_AGAIN = 6                    # auto_fixer exit: the branch moved past the measured sha, no agent ran (#69)
 CLEAN_MERGED = 7                    # auto_fixer exit: a main-moved round's merge was git's own and green (#74)
+PROMPT_TOO_LARGE = 8                # auto_fixer exit: the fixer's or merger's prompt is abnormally large (D-147)
 
 
 def flaky_entries(g):
@@ -280,7 +281,8 @@ class RegressionMixin:
         fixer lock is free), one that found the branch moved past the measured sha (rc 6: the group
         is verified again), one that ended (any rc, or gone) while its round waited for quota or a
         login with the branch still at the round's fix_start_sha (the same round starts again), and
-        one that never marked its agent (fixer_did_not_run). Otherwise the round counts."""
+        one that never marked its agent (fixer_did_not_run), and one whose fixer's or merger's prompt
+        was abnormally large (rc 8, prompt_too_large, D-147). Otherwise the round counts."""
         g = self.pool.snapshot().groups.get(gid) or {}
         rnd = int(g.get("fix_round") or 0)
         if rc == STEPPED_ASIDE:
@@ -297,6 +299,9 @@ class RegressionMixin:
             self.set_group(gid, "pr", "fix round %d not counted: %s moved past the sha its regression measured "
                            "before the fixer committed anything; verify again" % (rnd, g.get("branch")),
                            job=None, fix_round=max(0, rnd - 1), drop=("fix_retry", "waiting"))
+            return
+        if rc == PROMPT_TOO_LARGE:
+            self.prompt_too_large(gid, rnd)
             return
         if g.get("fix_agent_round") != g.get("fix_round"):
             self.fixer_did_not_run(gid, rc, rnd)
@@ -323,6 +328,17 @@ class RegressionMixin:
             return False
         start = g.get("fix_start_sha")
         return bool(start and g.get("branch")) and self.repo.sha("refs/heads/" + g["branch"]) == start
+
+    def prompt_too_large(self, gid, rnd):
+        """D-147: the fixer's or the merger's prompt was abnormally large (auto_fixer exit
+        PROMPT_TOO_LARGE; its decision page for the main session is written): no agent ran, the
+        round is not counted, no regression starts, and the group is paused with `fix_retry` (no
+        second page) until `actl tickets rerun gN`."""
+        why = "fix round %d not counted: its agent's prompt is too large (see the main session's page)" % rnd
+        self.set_group(gid, "pr", why, job=None, fix_round=max(0, rnd - 1), fix_retry=True, drop=("waiting",),
+                       paused={"reason": "prompt", "at": osx.now(), "text": why})
+        if not self.forever:
+            raise Stop(3, "fix round %d of %s: the prompt is too large" % (rnd, gid))
 
     def fixer_did_not_run(self, gid, rc, rnd):
         """auto_fixer ended (any rc, None for an adopted job) without starting the fixer agent:

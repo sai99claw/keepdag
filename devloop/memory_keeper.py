@@ -21,7 +21,7 @@ needs_login records is not waited for (agents.start quota_waits_only): the attem
 failed with the records it met ('parked'), the lessons stay and the controller starts a keeper
 again after the usual 24 hours.
 
-Exit: 0 consolidated · 1 the consolidator's hand-in was unusable or the file could not be written (lessons kept) · 2 refused (also: another keeper holds the lock) · 3 the chain is parked by no_credit / needs_login records (lessons kept) · 5 no longer the recorded keeper · 4 interrupted by SIGTERM/SIGINT (the running agent is stopped; the attempt is
+Exit: 0 consolidated · 1 the consolidator's hand-in was unusable or the file could not be written (lessons kept) · 2 refused (also: another keeper holds the lock) · 3 the chain is parked by no_credit / needs_login records (lessons kept) · 5 no longer the recorded keeper · 6 (D-147) the consolidator's prompt is abnormally large (over devloop.prompt_max_bytes, or no command of its chain takes it): no agent ran, the attempt is recorded with "too_large" (not as a failure), the lessons stay, one decision page for the main session · 4 interrupted by SIGTERM/SIGINT (the running agent is stopped; the attempt is
 recorded in memory/state.json 'runs' with interrupted true, the lessons stay queued and the 24-hour wait does not start).
 """
 
@@ -34,7 +34,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import agents, osx, ticketlock  # noqa: E402
+from core import agents, osx, promptsize, ticketlock  # noqa: E402
 from core import cooldown, memory  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
 
@@ -195,8 +195,11 @@ def _keep(cfg, pool, layer, name, cur, costs, check=None):
     hook = quota_hook(pool, path, costs)
     hand = _run(cfg, cur, "consolidator", agents.render("consolidator.md", values), pool.path, run_dir, hook,
                 check)
-    costs.append(hand.cost)
+    if hand.cost is not None:
+        costs.append(hand.cost)
     cur.clear()
+    if hand.too_large is not None:
+        return too_large(pool, path, rows, costs, hand.too_large)
     text = (hand.result or {}).get("text") if hand.kind == "memory" else None
     moved_from = hand
     discussion = None
@@ -238,6 +241,37 @@ def _keep(cfg, pool, layer, name, cur, costs, check=None):
         print("memory_keeper: %s" % (problem or hand.problem() or "hand-in has no \"text\""), file=sys.stderr)
         return 1
     return 0
+
+
+PROMPT_TOO_LARGE = 6
+
+
+def too_large(pool, path, rows, costs, record):
+    """D-147: the consolidator's prompt is abnormally large or no command of its chain can take it:
+    no agent ran. The attempt is recorded, not as a failure (a run entry with "too_large", "ok"
+    null), the lessons stay queued, 'last' is set so the controller does not start a keeper for this
+    file again at once (the usual MIN_GAP), and one decision page for the main session (audience
+    "main", core/promptsize.py; not written again while an unread one is in the inbox). Returns
+    PROMPT_TOO_LARGE."""
+    where = "memory file %s" % path
+    text = promptsize.page_text(record, "consolidator", where,
+                                "No consolidator ran; the %d lesson(s) stay queued and the attempt is not "
+                                "counted as a failure. The controller tries this file again after the usual "
+                                "gap; this page is not written again while it is unread." % len(rows))
+
+    def change(tx):
+        state = dict(tx.data.memory_state or {})
+        state.pop("waiting", None)
+        state.setdefault("last", {})[path] = osx.now()
+        state.setdefault("runs", []).append({"path": path, "at": osx.now(), "ok": None, "too_large": record,
+                                             "lessons": len(rows), "cost": costs})
+        del state["runs"][:-50]
+        tx.write("memory/state.json", state)
+    pool.update(change, "memory: consolidating %s - the prompt is too large" % path)
+    pool.report("decision", path, text, once=True, audience="main",
+                **promptsize.ask(path, record, "consolidator", "other", where))
+    print("memory_keeper: %s" % promptsize.headline(record, "consolidator", where), file=sys.stderr)
+    return PROMPT_TOO_LARGE
 
 
 def discuss(cfg, pool, values, draft, run_dir, costs=None, cur=None, first=None, check=None):

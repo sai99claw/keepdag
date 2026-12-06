@@ -82,6 +82,12 @@ All notable changes to KeepDAG are recorded here. The format follows
   `devloop.groups_in_parallel` false, why a finished group (pr or fixing) waits for an open one:
   a warning naming the `group_after` edge when one is on the way (with the `actl dag after ...
   --drop` that lets it go first), an info row naming the ticket dependencies otherwise (#81).
+- `devloop.prompt_max_bytes` (default 307200, null = off; D-147): a prompt of any role over this
+  many bytes is abnormal. It is measured once, before the run's first command starts; no agent
+  starts, the round is not counted, nothing is retried, and the main session gets one decision page
+  (audience `main`) naming the role, the ticket or group, the size, the threshold, the five largest
+  `## ` sections of the prompt with their sizes, the prompt file and what to do. `actl doctor`
+  prints the value.
 
 ### Fixed
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
@@ -130,6 +136,15 @@ All notable changes to KeepDAG are recorded here. The format follows
   its regression and lands before the next open group starts. Ticket dependencies and
   `actl dag after` edges still order whatever they link. With groups in parallel the order is
   unchanged (creation order).
+- A prompt no command of a role's chain can take (`too_large`, #82) is no longer a counted round or
+  a failure for any role but the merger (D-147, replacing D-142 item 4). It is handled like a prompt
+  over `devloop.prompt_max_bytes`: worker, verifier, reviewer: the ticket is stuck (reason `prompt`)
+  with its round not counted and a page for the main session; a reviewer's keeps the worker's work,
+  so a retry of the unchanged ticket runs only the reviewer. Fixer and merger in a fix round:
+  auto_fixer exits 8, the round is not counted, no regression starts, the group is paused until
+  `actl tickets rerun gN`. Opener and revising opener: exit 1, one stderr line, no second attempt;
+  an issuer whose revision hit it leaves the ticket stuck without a second page. Consolidator:
+  memory_keeper exits 6, the lessons stay, the attempt is not recorded as a failure.
 
 ## [0.1.0] - 2026-12-05
 
