@@ -160,6 +160,15 @@ one, `actl doctor: no findings` when there is none, and exits 1 when any row is 
 - The project phase (`info: devloop.phase: ...`, see Project phase), then
   `info: devloop.groups_in_parallel: true (...)` or `... false (...)` (#66, see "Groups in parallel"
   below), as board/config.json has it now.
+- When the pool has groups not landed or cancelled (#81): `info: chain (groups in sequence: finished
+  groups first, #81): g158 (pr), g156 (open), ...` (or `(groups in parallel: creation order)`), the
+  order `core/chain.order` gives under that setting (the first 12, then `and N more`). With groups
+  not in parallel, one row per pr or fixing group that an open group comes before:
+  `<gid> (<state>) waits for <gA> (open): <gid> waits for <gB> (<why>), ...; no regression runs for
+  it until <gA> lands`, `<why>` being `#N depends on #M` or `group_after: actl dag after <b> --add <a>`.
+  It is a warning ending `(the group_after edge <b> after <a> is why)` with the fix `actl dag after
+  <b> --drop <a> ...` when a group_after edge is on the path, else info; a group that waits for no
+  open group but comes after one (chain.order should never do that) is a warning.
 - When `devloop.availability` is set (#53), doctor runs the probe once, uncached:
   `info: devloop.availability (<command>): <n> row(s), <k> usable`, or
   `warning: devloop.availability (<command>) failed: <why>; dispatch goes on with the stored cooldown records`.
@@ -695,7 +704,19 @@ under B (D-099: `{"B": ["A"]}`), while neither group is landed or cancelled; suc
 landed or cancelled group stays in dag.json but orders nothing. Taking the groups by creation key (`created`, then the id in natural
 order: g2 < g10, g62 < g62a < g63), each group comes after every group it waits for that is not
 placed yet (pulled ahead, recursively), so a dependency moves its group ahead (g75 before g63); a
-cycle (only hand edits make one) is broken without an error. A group in pr or fixing
+cycle (only hand edits make one) is broken without an error. With `devloop.groups_in_parallel`
+false (#81) the groups with merged work to verify or land (pr, fixing, verified, stuck with a
+merged ticket, or open again for a fix ticket, #51) that wait for no open group, directly or
+through other groups, are taken first, in the order they left
+open (the group's `queued`, written when it first goes to pr, fixing or verified; a group without
+it left open before #81 and comes first, by creation key), then the rest by creation key as above: a
+finished group takes its regression before the open groups it does not wait for, and one that
+finishes later never passes one already in its regression. A ticket dependency or a `group_after`
+edge on an open group keeps a finished group behind it; `actl doctor` names that edge (a warning
+for a `group_after` edge, with the `actl dag after gB --drop gA` that lets it go first; an info
+row for ticket dependencies), and prints the chain as the controller, the board and the idle page
+use it. With groups in parallel every open group is being built, so the creation key alone orders
+them, and a group done first waits for an earlier one (#117). A group in pr or fixing
 starts its regression, a main-moved fix round or a retried fix round only when
 every earlier group is landed or cancelled, so a group that waited merges main once and runs its regression once;
 following main goes on while it waits, and landing a verified group is not gated. A stuck group
@@ -714,7 +735,9 @@ regressions and landings; ticket starts are a separate choice:
 - `false`: a group's tickets start only once every group before it in the chain
   (`core/chain.sequence`, so the DAG and dag.json's `group_after` order it) is landed or cancelled;
   only the first group of `core/chain.order` starts tickets (`core/chain.start_wait`), and every
-  `max_parallel` place goes to it. Its `int/gN` is then made from a main that already holds the
+  `max_parallel` place goes to it. Finished groups come first in that chain (#81, above), so a
+  group whose tickets were built earlier (in parallel, before the switch) lands before an open
+  group starts. Its `int/gN` is then made from a main that already holds the
   earlier groups, so groups never conflict with each other. It is slower: nothing starts while the
   first group runs its regression, its fix rounds or its landing. Here a stuck group counts even
   without a merged ticket (its tickets may still merge after the decision): decide or cancel it

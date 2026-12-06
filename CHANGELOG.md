@@ -78,6 +78,10 @@ All notable changes to KeepDAG are recorded here. The format follows
   not started and the chain falls through (`fell_back_from` outcome `prompt too large`, with the
   bytes and the limit); when no command can take it, the run ends with a problem naming the size and
   each limit.
+- `actl doctor` prints the chain of groups in the order the controller uses, and, with
+  `devloop.groups_in_parallel` false, why a finished group (pr or fixing) waits for an open one:
+  a warning naming the `group_after` edge when one is on the way (with the `actl dag after ...
+  --drop` that lets it go first), an info row naming the ticket dependencies otherwise (#81).
 
 ### Fixed
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
@@ -118,6 +122,14 @@ All notable changes to KeepDAG are recorded here. The format follows
   the full lists the gate runs. An adapter that refuses a prompt for its size before its agent starts
   is no longer the agent's failure: the chain falls through, nothing is parked; a merger chain none of
   whose commands can take the prompt pages the main session at once, without a second attempt.
+- With `devloop.groups_in_parallel` false, a group whose tickets are all merged no longer waits
+  behind open groups created before it that have not been built (#81): the chain places a group
+  with merged work to verify or land (pr, fixing, verified, stuck with a merged ticket), when every
+  group it waits for has too, before the open groups, in the order the groups left open (a new group
+  field `queued`, set when a group first goes to pr, fixing or verified), so it takes
+  its regression and lands before the next open group starts. Ticket dependencies and
+  `actl dag after` edges still order whatever they link. With groups in parallel the order is
+  unchanged (creation order).
 
 ## [0.1.0] - 2026-12-05
 

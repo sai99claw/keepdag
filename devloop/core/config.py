@@ -782,4 +782,4 @@ def pool_for(cfg):
     notify = cfg.values.get("notify")
     return Pool(cfg.pool_path, branch=cfg.pool_branch, remote=cfg.pool_remote, root=os.path.realpath(cfg.root),
                 notify=(notify, cfg.root, os.path.join(cfg.worktree_root, "runs", "notify.log"))
-                if notify else None)
+                if notify else None, sequential=lambda: not groups_in_parallel_now(cfg))
