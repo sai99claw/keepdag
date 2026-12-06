@@ -679,3 +679,56 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 2. 做法:`tests.helpers`(路徑或 glob):這些檔在 code map 尾端列出公開函式、class、方法的簽名與 docstring 第一行(即使在 test root 裡);
    每檔 40 項、整段 12000 字元。`tests.guide`(repo 內的檔):放進 verifier 與 worker 的 prompt,8000 字元截斷。
    內容屬於專案,KeepDAG 只讀檔;doctor 檢查兩個 key。驗證者獨立出題的規則不變。
+
+## D-137(2026-12-06)issue #74:merge main 的關卡改成「位置對 + 各票自己的測試過」,取代 D-132 的逐行稽核
+使用者原話(T 主線轉述在 #74 的留言):「合併的 agent 他要把分枝遺照正確的位置+ 跑過該票各自的測試 才能提交去跑regression」
+1. 實測(T 回報):兩邊都加了 migration `_V51`,主線用 `ready --note` 給了完整裁示(改成 `_V52`、改版本常數與三個測試、改兩個路由計數);
+   merger 都照做了，但 D-132 的稽核因為改動在衝突區塊外而拒絕;頁面建議的路走不通，主線只好手動驗那個被拒的合併、把分支指過去。
+2. 新關卡(`core/mergegate.py`、`core/merging.check`),全過才送 regression:
+   (1) 只有一個 merge commit,parents 正好是 [group head, main](「位置對」);(2) merger 碰過的檔沒有衝突標記;
+   (3) merger 自己寫的行沒碰 `hard_block`(新的保護，碰到發頁給主線);(4) 組內每張已合併的票，它的 `cases.run` 與 `unit_ids`
+   在合併結果上都過，合併前就紅的不算(#64 的 `red_before(same=True)`);(5) 測試要有結論(env、unmeasured、全沒跑完都不算過)。
+3. merger 可以、也應該在區塊外做必要的改動(重新編號、版本常數、計數);D-132 的逐行稽核(區塊外等於 git、區塊內每行來自一邊、
+   數字只能加總或平移)改成只記在合併事件的 `findings`,不再拒絕。兩邊各改同一行為、無法合成時仍交 `semantic`。
+4. gate 紅 → 被拒的合併存 `refs/devloop/refused/<gid>-<label>-merge<n>`,分支退回，帶著哪張票、哪個測試、訊息最後一行再給 merger 一次;
+   再紅、沒結論、或碰 hard_block → 發頁給主線(`audience: "main"`),寫出 kept ref 與 `git update-ref` + `actl tickets ready gN` 的做法。
+5. `devloop.merge_tests_clean`(預設 true):git 乾淨合併也要過同一道測試;main_moved 那輪乾淨合併且綠，fixer exit 7,不算 fix 輪數。
+   例外(推論的取捨，未實測):平行模式的 open 組跟 main、只改 `no_reverify_paths` 的合併不經過測試(吞吐量)。
+6. 已知缺口(推論):merger 改測試檔現在只記 findings,理論上能把測試改鬆來過這道關卡;後面的 group regression 仍跑全套。
+   舊票沒有 `unit_ids` 時改讀 `runs/<id>/unit/result.json`,那份也不在就只跑 cases。
+
+## D-138(2026-12-06)issue #75:依序模式下，組輪到時先合 main 再開票
+使用者原話：無(由使用者的 T 主線代為提出;直接模式 D-107)
+1. 實測(T 回報):`groups_in_parallel: false` 時 int/g155 在平行時期就建好，輪到時缺 g153、g154;票都在舊基底上做完，到 regression 才合 main 撞衝突。
+2. 做法(`controller/dispatch.merge_first`):輪到的組分支缺 main、沒有成員在跑、有 ready 成員時，先起 `merge` 這種 group job(同 D-137 的關卡),
+   合好才開票;發了頁就設 `merge_wait` 擋住這組，`actl tickets ready gN --note` 清掉後下一個 tick 重合。平行模式不變(分支在第一張票開始時從當下的 main 建)。
+
+## D-139(2026-12-06)issue #76:測試的執行限制以主線 checkout 的 board/config.json 為準
+使用者原話：無(由使用者的 T 主線代為提出;直接模式 D-107)
+1. 查證(實測 code):KeepDAG 的 `tests.*` 本來就全從 `KEEPDAG_ROOT/board/config.json`(主線 checkout)讀,testiface 把時限用 `KEEPDAG_TEST_TIMEOUT` 傳給 adapter;
+   issuer 卻用自己起動時讀到的值判斷。T 那次 1800 s 的確切來源從這邊看不到(推論:T 的舊 adapter 自己讀 worktree 的設定，或 controller 未重讀)。
+2. 做法:`enforced()` 每次重讀主線設定;`docs/CONFIG.md` 把 `tests.*` 分成執行類(時限、平行度、fail-fast…)與描述類，都以主線為準;
+   被測的樹帶不同的執行類值時，測試 log 多一行「the project's board/config.json … is in force」;`actl doctor` 每個 open 組的分支設定和主線不同時印一列 info。
+3. T 的 adapter 若自己讀設定，要改讀 `KEEPDAG_TEST_TIMEOUT` 或主線 checkout 的檔。
+
+## D-140(2026-12-06)issue #77、#78:沒跑完的那輪接著跑;同一個時限連兩輪截斷就發頁;不計時
+使用者原話：無(由使用者的 T 主線代為提出;直接模式 D-107)
+1. 實測(T 回報):#638 連 5 輪在同一個時限、同一處停下，每輪從頭跑，約 2.5 小時;最後用光 issuer 的 10800 s,stuck 文字像是 worker 太慢。
+2. 接著跑(`ticket_issuer.carried_over`):上一輪是免費 `unfinished` 時，cases 與 unit 關卡沿用上一輪通過的 id(記下輪次與 sha),只跑其餘的;
+   從那個 sha 到現在改過的檔用 `select` 與 affected 的 token 比對，涵蓋到的 id 重跑;對不出來(二進位、CSS、select 失敗)就整批重跑。判定仍涵蓋整個選取。
+   group regression 從不接續(main 前進前的最後保底)。adapter 要把沒跑完的列標 `finished: false`(D-130 已要求)。
+3. `devloop.max_unfinished_rounds`(預設 2,null 關):同一關卡、同一個時限(名稱與秒數)連續這麼多輪截斷 → stuck timeout 一頁，
+   列出每輪跑了幾個、花幾秒、過幾個，估整批要多久，建議 `tests.timeout_seconds.run`(估計 ×1.25,取到 5 分鐘倍數);頁上選項是調高後 retry / revise / cancel。
+4. #78 選「不計時」:被測試時限截斷的免費輪，issuer 自己跑的測試時間不算進 `issuer_timeout_seconds`(像等 slot、等額度);worker 的時間照算;
+   被 issuer 剩餘時間截斷的照算(不然會一輪輪浪費到逾時)。上限仍有 2×max_rounds 與第 3 點。stuck 與 agent 的時限文字寫出時間花在哪(各角色、測試、其他)。
+5. 範圍外發現的既有問題(未修):`_outcome` 處理一輪中途的 `Stuck` 時沒把 `round_costs` 傳給 `stuck()`,那輪 worker 的 cost 紀錄會遺失。
+
+## D-141(2026-12-06)issue #79:登入失敗先重探一次;帳號能用了，login/credit 頁自己關
+使用者原話：無(由使用者的 T 主線代為提出;直接模式 D-107)
+1. 實測(T 回報):`login-agy/jp` 一分鐘後就好了;幾張 login/credit 頁在帳號恢復後還掛著，`login-ok` 回「not waiting」關不掉。
+2. `devloop.login_reprobe_seconds`(預設 60,null = 照舊立刻標記):登入失敗先等(不佔 slot、不算時限),每次 run 重探一次:
+   有 `devloop.availability` 且有這個帳號的 row → 照 probe;沒有 probe、probe 失敗或沒有這個帳號 → 同一個指令再跑一次當重探。
+   再失敗(或 probe 說不 ok)才標記並發頁，頁上寫重探過。主線審查時退回一次(實測：第一版只有設了 probe 才重探，T 沒設)。
+3. 一次寫出 hand-in 的 run 關掉它那個帳號開著的 login/credit 頁(`core/envpages.py`,含舊的 basename 頁),頁上註明自己關的;
+   `actl tickets login-ok X` 在沒在等時改成關掉 X 的過期 login-/credit-/human- 頁。
+4. 推論的代價：等待期間那個 issuer 收其他 agent 的結果會晚最多 60 s(不會中斷它們)。

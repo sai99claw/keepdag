@@ -958,3 +958,18 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - T 要做的(已整理成訊息):先問使用者後停掉舊版孤兒 fixer(依 pid)→ 拉 A、`actl check`、只重啟 controller → g153 可 `actl tickets ready g153`;
   `tests` 加 `helpers`、`guide` 兩個 key 並 commit `docs/TESTING-CASES.md`。
 - 這個雲端 session 傳不了訊息到使用者電腦上的 session(平台信任限制;核准因請求紀錄過長沒被計入),也推不了 tag(proxy 擋)。
+
+## 2026-12-06 issue #74–#79(D-137–D-141)
+- T 主線代使用者轉交六張 issue,分四條線(#74+#75、#76、#77+#78、#79)由 subagent 在 worktree 做，主線逐項驗收後合入。
+  合併只有 CHANGELOG、`devloop/doctor.py`(#76 的 branch_config_rows + #79 的 login_probe_rows)、`ticket_issuer.py`(`_merged` 同時帶 `units` 與 `carried`)衝突。
+- #74:`core/mergegate.py`(合併後跑各票 cases.run + unit_ids,紅的在合併前的 head 重跑)、`merging.check/own_edits`、`auto_fixer.merge_main` 重寫、
+  `prompts/merger.md` 重寫;D-132 的稽核只記 findings。fixer 新 exit 7(乾淨合併 + 測試綠，不算輪數)。票合併時寫 `unit_ids`。
+- #75:`dispatch.merge_first`、group job kind `merge`、`merge_wait`(`ready gN --note` 清)。只在依序模式。
+- #76:`enforced()` 重讀;testiface 的 tree_note log 行;doctor `branch_config_rows`。
+- #77/#78:`carried_over`/`covered_since`/`stop_unfinished`/`free_tested`/`time_use`;`testrun.passed_ids`;`Pending.ended`。
+- #79:`_login_cleared`(probe 或同指令重跑)、`core/envpages.py`、`login-ok` 關過期頁。測試 harness 預設 `login_reprobe_seconds: None`。
+- 待使用者裁示(目前是預設):merger 改測試檔只記不擋(D-137 第 6 點);平行 open 組與文件合併不經測試關卡;`max_unfinished_rounds` 預設 2、
+  #78 選不計時;merge gate 每次 main 前進都多跑一次那組票的測試。
+- 範圍外的既有 bug(D-140 第 5 點):`_outcome` 的中途 Stuck 沒帶 `round_costs`,可另開票。
+- T 要做的：拉 A、`actl check`、只重啟 controller;不用新設定。T 的 adapter 若自己讀 `board/config.json` 的時限，改讀 `KEEPDAG_TEST_TIMEOUT`;
+  沒跑完的列要標 `finished: false` 接續跑才有效。通知貼在 GitHub keepdag #74 的留言(雲端 session 傳不到使用者電腦上的 session)。
