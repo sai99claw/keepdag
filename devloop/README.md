@@ -926,6 +926,12 @@ optional `quick`, `run <id>...`, `full`) is the shell string in `tests.<command>
 `tests.full`, ...) or, when that key is null or absent, the built-in adapter's. Exit codes and the
 fields of `result.json` (schema 1) are those in the docstring of `scripts/testiface.py`.
 
+The `tests.*` settings always come from the main checkout's `board/config.json` (`KEEPDAG_ROOT`),
+never from the copy in the ticket or integration branch under test, which can be older than main
+(#76): a limit raised on main reaches the running groups at their next test run. A project's own
+command takes its limit from `KEEPDAG_TEST_TIMEOUT` and other settings from
+`$KEEPDAG_ROOT/board/config.json`; see [Where test settings are read from](../docs/CONFIG.md#where-test-settings-are-read-from-76).
+
 A runner that stops itself at its own deadline, before `KEEPDAG_TEST_TIMEOUT` (for example one
 that does not start a browser layer it cannot finish in time), writes for every id or layer it did
 not start or did not finish an `error` row with `"finished": false` (message such as `not started`

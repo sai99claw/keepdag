@@ -172,16 +172,33 @@ def _testiface():
     return _IFACE[0]
 
 
+def project_tests(cfg):
+    """`tests` of the project's board/config.json as it is now (#76): the file testiface reads at the
+    start of every run (`<cfg.root>/board/config.json`), so a limit raised on main while this process
+    runs is the one named here too. `cfg.raw` (read when the process started) when cfg has no root
+    or the file cannot be read."""
+    root = getattr(cfg, "root", None)
+    raw = None
+    if isinstance(root, str) and root:
+        try:
+            raw = osx.read_json(os.path.join(root, "board", "config.json"), None)
+        except osx.OSFailure:
+            raw = None
+    if not isinstance(raw, dict):
+        raw = getattr(cfg, "raw", None) or {}
+    tests = raw.get("tests") if isinstance(raw, dict) else None
+    return tests if isinstance(tests, dict) else {}
+
+
 def enforced(cfg, command, timeout=None, limit=None):
     """(seconds, what set them): the limit the test interface puts on `command` - the project's
     tests.timeout_seconds.<command> (or the interface's default), or the caller's `timeout` (named
-    `limit`) when that is smaller, as testiface does with KEEPDAG_TEST_TIMEOUT."""
+    `limit`) when that is smaller, as testiface does with KEEPDAG_TEST_TIMEOUT. The project's value
+    is read as testiface reads it, now (project_tests)."""
     iface = _testiface()
     if command not in iface.DEFAULT_TIMEOUTS:
         return (int(timeout) if timeout else None), limit
-    conf = (getattr(cfg, "raw", None) or {})
-    conf = conf.get("tests") if isinstance(conf, dict) else None
-    own = iface.timeout_of(conf if isinstance(conf, dict) else {}, command)
+    own = iface.timeout_of(project_tests(cfg), command)
     if timeout and int(timeout) <= own:
         return int(timeout), limit
     return own, "tests.timeout_seconds.%s" % command
@@ -199,10 +216,10 @@ def run(cfg, code_root, command, ids=(), timeout=None, keep_dir=None, limit=None
     iface = os.path.join(cfg.home, "scripts", "testiface.py")
     env = cfg.env(KEEPDAG_CODE_ROOT=code_root, KEEPDAG_TEST_OUT=out,
                   KEEPDAG_TEST_TIMEOUT=int(timeout) if timeout else None)
+    seconds, why = enforced(cfg, command, timeout, limit)   # read as testiface reads it, at the start
     began = time.time()
     res = osx.run(["python3", iface, command] + list(ids), cwd=code_root, env=env,
                   timeout=(timeout + 120) if timeout else None, what="tests " + command)
-    seconds, why = enforced(cfg, command, timeout, limit)
     took = dict(elapsed=time.time() - began, timeout=seconds, limit=why)
     if res.timed_out:
         return Outcome(UNMEASURED, detail="%s timed out" % command, log_dir=out, timed_out=True, **took)

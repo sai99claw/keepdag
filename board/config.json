@@ -95,6 +95,7 @@
             "test_release_resume",
             "test_request_usage",
             "test_rotation_shared",
+            "test_run_limits_main",
             "test_sandbox",
             "test_slot_wait",
             "test_spawn_stdin",
@@ -165,6 +166,7 @@
             "test_release_resume",
             "test_request_usage",
             "test_rotation_shared",
+            "test_run_limits_main",
             "test_sandbox",
             "test_slot_wait",
             "test_spawn_stdin",
@@ -258,7 +260,8 @@
             "test_pages",
             "test_pool_git",
             "test_regression_fixer",
-            "test_release"
+            "test_release",
+            "test_run_limits_main"
           ]
         },
         {
