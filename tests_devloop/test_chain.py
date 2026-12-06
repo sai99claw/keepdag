@@ -255,10 +255,14 @@ class T117Acceptance(LoopCase):
         self.assertGreaterEqual(started(snap, "g2")[0], g1_landed, events(snap, "g2"))
         sha = snap.groups["g1"].get("landed_sha") or ""
         self.assertTrue(sha, snap.groups["g1"])
-        moved = "main moved to %s: merged it into int/g2" % sha[:12]
+        # #74: g2 has a merged ticket with a test id, so the clean merge of g1's landing is made by
+        # the merge step after #2's own tests passed on it (devloop.merge_tests_clean), not by the tick
+        moved = "main %s merged into int/g2 by git (clean); the tickets' tests passed" % sha[:12]
         evs = [ev for _, ev in events(snap, "g2")]
-        self.assertIn(moved, evs, evs)
-        self.assertLess(evs.index(moved), evs.index("regression started"), evs)
+        at = [i for i, ev in enumerate(evs) if ev.startswith(moved)]
+        self.assertTrue(at, evs)
+        self.assertLess(at[0], evs.index("regression started"), evs)
+        self.assertIn("fix round 1 not counted", " ".join(evs))
 
     def test_a_later_group_done_first_waits_for_the_earlier_one(self):
         """Acceptance 4."""

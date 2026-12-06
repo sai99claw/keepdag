@@ -464,7 +464,11 @@ regression and without a fix round. A move that touches anything else is merged 
 (#72, below) and the merged branch is verified again without a fix round; only a conflict, a clean
 merge that takes a test line both sides changed the same way, or any other merge failure costs a fix
 round: auto_fixer's merge step merges main (the merger resolves a conflict or reviews those lines,
-see **Merge step**), then the regression runs again.
+see **Merge step**), then the regression runs again. When `devloop.merge_tests_clean` is true (the
+default) and the group has a merged ticket with a test id, the controller does not commit a clean
+merge of a code change itself either: the merge step commits it after the merged tickets' own tests
+pass on it (#74), in a round that is not counted when they do (auto_fixer exit 7). The docs-only
+merge above is not gated.
 
 `devloop.notify` (default `null`): a shell command started once, detached, for every new `decision`,
 `env` or `idle` page (not `created`, `landed` or `cancelled`), right after the page file is written.
@@ -544,50 +548,88 @@ nothing until the group is due for its regression (pr or fixing, no job, not pau
 `--forever`): then auto_fixer runs with a main-moved report instead of the regression, counted as a
 fix round (at `devloop.max_rounds`: stuck "main kept moving" and a decision page).
 
-**Merge step** (#67). Every fix round whose branch lacks main starts with auto_fixer's merge step
-(`merge_main`), before any fixer: `git merge --no-ff --no-commit` of main's sha in the fix worktree
-(diff3 conflict style, rerere off; `core.merging.start`). A clean merge is committed as devloop (one
-group event, no agent) - unless it took a line both sides changed the same way in a test file
-(`core.cases.is_test_path` with the project's test roots) that has a sum (below): git takes such a
+**Merge step** (#67, gated by the tickets' own tests since #74). Every fix round whose branch lacks
+main starts with auto_fixer's merge step (`merge_main`), before any fixer: `git merge --no-ff
+--no-commit` of main's sha in the fix worktree (diff3 conflict style, rerere off;
+`core.merging.start`). It took a line both sides changed the same way in a test file
+(`core.cases.is_test_path` with the project's test roots) that has a sum (below)? git takes such a
 change once, so a counter both sides bumped from 108 to 109 stays 109, which is right when both
-sides set the same value and wrong when each side added its own item. Such a merge is left
-uncommitted for the merger to **review**; the controller's own merge of a moved main (#72) does
-not commit it either, but sends the group to a fix round for it. On a conflict or a review git's own
-result is recorded first (`core.merging.Snapshot`: the stage-0 index and each conflicted or reviewed
-file's text, the conflicted ones with their markers, saved as
-`runs/fix/<gid>/r<round>/merge-<n>/git-merge.json`). The `merger` agent (`prompts/merger.md`, with
-its role memory like every role) resolves only the conflict hunks - each as a combination of both
-sides' lines, or both sides' independent edits applied together - and decides each listed line
-(two independent increments: their sum; the same value set twice: leave it); no new behaviour; it
-runs the tests of the files it touched and commits the merge (a merge left staged, or untouched in a
-review, is committed for it). `core.merging.audit` then checks the merge commit:
-- it is one commit whose parents are the branch head and main's sha;
-- every path git merged itself and nobody reviews is exactly git's;
-- in a conflicted or reviewed file the text outside the hunks is git's, except a line both sides
-  changed the same way, which may instead be the **sum** of both changes (base + 2 x (side - base)
-  per number: 108 -> 110), and only when its shape (numbers blanked) is on one base line;
-- each line inside a hunk is blank, a line of one side, or one with only its numbers changed: to
-  the sum `ours + theirs - base` when its shape is on one line each of the hunk's base, ours and
-  theirs; or, on a line only one side has (prose it added), shifted only by a step the other side
-  moved a counter of the file by (`(108 -> 109)` becomes `(109 -> 110)` when the other side moved a
-  counter by +1). Any other number is refused, with the line and its numbers;
-- a conflict without markers (modify/delete, binary) keeps one side's version.
+sides set the same value and wrong when each side added its own item; such a merge is left
+uncommitted for the merger to **review**. On a conflict or a review git's own result is recorded
+first (`core.merging.Snapshot`: the stage-0 index and each conflicted or reviewed file's text, the
+conflicted ones with their markers, saved as `runs/fix/<gid>/r<round>/merge-<n>/git-merge.json`).
+The `merger` agent (`prompts/merger.md`, with its role memory like every role) combines both sides'
+intent: each conflict hunk as both sides' changes together, each listed line decided (two
+independent increments: their sum; the same value set twice: leave it), and any edit outside the
+hunks the combination needs (renumbering a migration both sides numbered the same, a version
+constant, a count); a ruling of the main session (below) is its to follow wherever it points. It
+runs the tests of the files it touched and commits one merge commit (a merge left staged, or
+untouched in a review, is committed for it, with every tracked file it changed).
 
-A refused merge is kept under `refs/devloop/refused/<gid>-r<round>-merge<n>`, the branch goes back to
-its head before the merge, one group event lists the refusal, and the merger runs once more with it
-as feedback. A second refusal, a merger hand-in `semantic` (both sides changed the same behaviour
-differently: no combination exists), any other non-`done` hand-in, or a merge git refuses for
-another reason (untracked files in the way) is one decision page with `audience: "main"` and
-auto_fixer exits 3 (stuck, `fixer_decision`). A page with `audience: "main"` is the main session's to
-settle: it is in the inbox (`tickets inbox` marks it `(for the main session)`, the board labels it
-給主線), but `devloop.notify` does not push it and it gets no reminder. Its answer:
+The merge then has to pass, in order (the user's rule, #74: "the merging agent must put the branch
+at the right position and run each ticket's own tests before it goes to the regression"):
+- `core.merging.check`: it is one commit whose parents are the branch head and main's sha, and no
+  file it touched holds conflict markers;
+- `core.mergegate.hard_hits`: no line the merger wrote itself (`core.merging.own_edits`, what
+  neither side nor git's merge has) is under a `hard_block` path or matches a `hard_block` pattern -
+  a hit is a decision page, as a ticket's would be;
+- `core.mergegate.run`, the gate: every merged ticket of the group (state `merged`, its group this
+  one) has its own tests run on the merged result in one `run <ids>` in a test slot - its
+  acceptance cases (`cases.run`) and the unit ids its issuer's last gate before the merge ran
+  (`unit_ids`, written when it merged; a ticket merged before that field existed uses the ids of
+  the unit run its issuer kept under `runs/<id>/unit`). A red row is run again on the group head
+  before the merge in a throwaway worktree, and a row that fails there the same way was red before
+  the merge (#64's reading, `testrun.red_before` with `same`): it is listed on the event and the
+  page, not held against the merge. A run that gives no verdict (environment, unmeasured, nothing
+  finished) is no pass.
+
+`core.merging.audit` (D-132's line audit) still runs, but only as information: its findings - text
+outside the hunks that differs from git's, a hunk line from neither side, a number other than the
+sum - are recorded on the merge's group event (`findings`, with `edited`: the merger's own lines,
+`tests`, `failing`, `red_before_merge`), and refuse nothing.
+
+A merge that fails the check or the gate is kept under `refs/devloop/refused/<gid>-r<round>-merge<n>`,
+the branch goes back to its head before the merge, one group event says why, and the merger runs
+once more (`MERGE_ATTEMPTS`, 2) with the failing tickets, their failing tests and the last line of
+each message as feedback ("fix the merge, not the tests"). A second failure, a gate without a
+verdict, a `hard_block` hit, a merger hand-in `semantic` (both sides changed the same behaviour
+differently: no combination exists) without a ruling that says how they combine, any other
+non-`done` hand-in, or a merge git refuses for another reason (untracked files in the way) is one
+decision page with `audience: "main"` that names the failing tickets and tests and the kept ref,
+and auto_fixer exits 3 (stuck, `fixer_decision`). A page with `audience: "main"` is the main
+session's to settle: it is in the inbox (`tickets inbox` marks it `(for the main session)`, the
+board labels it 給主線), but `devloop.notify` does not push it and it gets no reminder. Its answer:
 `tickets ready gN --note "<how the two sides combine>"` (the next merger gets the note as its
-ruling), or merge main into int/gN by hand and `tickets ready gN`. A round from a main-moved report
-ends after the merge step (exit 0, the regression runs again; no fixer agent). A red round's fixer
-starts after it, at the merge commit (`fix_start_sha`), so the fixer's own audit (below) never sees
-a merge the merger made; the fixer prompt tells it not to merge main. The merge step runs only where
-a fixer runs (phase `explore` runs neither, and there the controller commits git's clean merge
-without a review).
+ruling, and every edit the ruling names is the merger's to make), a kept merge checked by hand and
+moved onto the branch (`git update-ref refs/heads/int/gN <kept sha> <head>`) then `tickets ready
+gN`, or merge main into int/gN by hand and `tickets ready gN`.
+
+A merge git makes cleanly is gated too when `devloop.merge_tests_clean` is true (the default): it
+is left uncommitted (`core.merging.start(hold=True)`), committed by the merge step, and run through
+the same gate; one that fails the tickets' tests is kept and goes to the merger with that as
+feedback. The cost is one test run (the merged tickets' ids, not the regression) for every move of
+main a group follows; the gain is that git's textually clean but wrong merges (both sides adding
+migration V51) never reach the regression. A clean merge whose gate passes in a round started for
+it is not counted as a fix round (auto_fixer exit 7: the controller verifies the group again).
+With the key false, or where no merged ticket has a test id, a clean merge is committed as before.
+
+A round from a main-moved report ends after the merge step (exit 0 or 7, the regression runs again;
+no fixer agent). A red round's fixer starts after it, at the merge commit (`fix_start_sha`), so the
+fixer's own audit (below) never sees a merge the merger made, nor an edit the merger made outside
+the hunks; the fixer prompt tells it not to merge main. The merge step runs only where a fixer runs
+(phase `explore` runs neither, and there the controller commits git's clean merge ungated).
+
+**Merge before start** (#75). With `devloop.groups_in_parallel` false the chain's head group is the
+only open group that starts tickets. When its turn comes and its integration branch lacks main (it
+was made long ago, or holds tickets merged before an earlier group landed), the controller starts a
+group job of kind `merge` (`auto_fixer.py --group gN --merge-main <sha>`, runs under
+`runs/fix/<gid>/start/merge-<n>`) before any of its tickets starts: the same merge step and gate,
+not a fix round. It starts only while no member runs and a ready member could start. When the
+branch carries main afterwards the tickets start on it (event `main <sha> merged into int/gN before
+its tickets start`); a merge that paged sets the group's `merge_wait`, its tickets wait (the idle
+page says so) and `tickets ready gN [--note ...]` drops it and merges again. With groups in
+parallel a group's branch is made from current main at its first start, and an open group follows
+main as before (its clean merges are not gated: an open question of throughput, see #74).
 
 A ticket's group is written when it is opened, and the controller only follows it (issue #6
 part 2). The opener chooses it (issue #6 part 3): every DAG entry of its hand-in is
@@ -733,7 +775,8 @@ merge that drops lines main added since the merge base (a conflict settled by ke
 the file deleted) changed that file too: main's lines it dropped are the round's removals, so dropping main's
 new test is a removed test. Since #67 the fixer's rounds start after the merge step, so these merge rules
 apply only to a merge the fixer makes itself (it is told not to: a newer main is the next merge step's);
-a merge the merger made is audited by `core.merging` and is never the fixer's. The fixer changes no acceptance case (D-110): it only makes
+a merge the merger made (its edits outside the hunks included) is checked by `core.merging` and
+the tickets' tests (#74), and is never the fixer's. The fixer changes no acceptance case (D-110): it only makes
 tests that passed before pass again, in code, and hands in `decision` when it thinks a test is
 wrong. One kind of test change is allowed (#58): an old test asserting a behaviour that an
 acceptance item of a ticket of the group (merged into int/gK) explicitly redefines, when that
@@ -1218,7 +1261,7 @@ chain instead (D-116, see Shared chain and role settings). The column below is t
 | `verifier_simple` | `ticket_issuer.py` | instead of `verifier` when the ticket has `complexity: simple` (configured `[]` or null: the `verifier` chain) | sonnet medium | the same as `verifier` |
 | `reviewer` | `ticket_issuer.py` | after the worker, for complex tickets | opus medium | hand-in `review` (verdict pass or fail, feedback); edits nothing |
 | `fixer` | `auto_fixer.py` | when the regression on an integration branch is red | opus medium | the fix committed on the integration branch, by the tickets' current content (plus the group's latest user note as the user's ruling, the only thing that lets it go beyond D-089); hand-in `done` (it changes no acceptance case and no test but an old one a group ticket's acceptance redefines, listed in `updates_tests` or declared in `test_updates`, #58 / D-110: a round that changed another refuses: a decision page, the branch back on `fix_start_sha`, the group stops) or `decision` (two tickets contradict: a decision page, the group stops; `blocked` is the same) or `rejected` (it judged a board note an injection and acted on none of it: a decision page, the group stops); a fixer that ends off the integration branch has its commits fast-forwarded or cherry-picked onto it, or else they are kept under `refs/devloop/dropped/<gid>-r<round>` and a decision page stops the group |
-| `merger` | `auto_fixer.py` (its merge step) | when a fix round's branch lacks main and git's merge of main conflicts, or takes a test line both sides changed the same way (a review, #67) | opus medium | the merge commit of main into the integration branch, each conflict hunk resolved as a combination of both sides, each reviewed line left or set to the sum of both changes; hand-in `done` (core.merging.audit checks the commit against git's own merge; refused: one more run with the refusal, then a decision page for the main session) or `semantic` (both sides changed the same behaviour differently: a decision page for the main session); see **Merge step** |
+| `merger` | `auto_fixer.py` (its merge step) | when a fix round's branch lacks main and git's merge of main conflicts, takes a test line both sides changed the same way (a review, #67), or fails the merged tickets' own tests (#74); before a group's first ticket when groups do not run in parallel (#75) | opus medium | the merge commit of main into the integration branch (parents: the branch head and main), combining both sides' intent, with any edit outside the hunks that needs (or that the main session's ruling names); hand-in `done` (core.merging.check, hard_block on its own edits, then every merged ticket's cases and unit ids run on the merge; a red that was there before is not counted; D-132's line audit is recorded as findings only; failed: one more run with the failing tickets and tests, then a decision page for the main session) or `semantic` (both sides changed the same behaviour differently: a decision page for the main session); see **Merge step** |
 | `consolidator` | `memory_keeper.py`, started by `ticket_controller.py` in `consolidate()` | when a memory file has 5 lessons waiting, or its oldest lesson is 3 days old, at most once per 24 h per file | opus medium (no fable by default, D-116) | hand-in `memory`: the new text of one memory file and the lessons it dropped; `memory_keeper.py` writes the file |
 | `consolidator_peer` | `memory_keeper.py` | only when `unlimited_tokens` is on, to review the consolidator's draft | opus medium | hand-in `review` (agree or change, notes) kept in `memory/discussions/` |
 

@@ -535,10 +535,12 @@ class Issuer:
             r = t["round"]
             self._free = None
             self._red = None
+            self._gate_units = None
             self.live(t)
             feedback, costs = self.one_round(t, r)
             if feedback is None:
-                self.save(lambda x: self._merged(x, costs), "merged into %s" % self.target)
+                units = getattr(self, "_gate_units", None)
+                self.save(lambda x: self._merged(x, costs, units=units), "merged into %s" % self.target)
                 self.round_costs = []
                 self.cleanup()
                 return 0
@@ -547,8 +549,13 @@ class Issuer:
             t = self.ticket()
         raise Stuck("rounds", rounds_text(t))
 
-    def _merged(self, t, costs, **detail):
+    def _merged(self, t, costs, units=None, **detail):
+        """The merged write. `units` (#74): the unit test ids this round's pre-merge gate selected
+        (run_cases), kept as the ticket's `unit_ids` so a later merge of main into its group runs
+        them again (core.mergegate); None (a recovered merge) leaves the field as it is."""
         merged.record(t, self.target, costs, **detail)
+        if units is not None:
+            t["unit_ids"] = list(units)
 
     def _fed_back(self, t, r, feedback, costs):
         if not self.worker_ok:
@@ -1122,6 +1129,7 @@ class Issuer:
             return ("the ticket needs a verifier and has no acceptance cases; it is not "
                     "merged untested")
         self._memo = {}           # changed files, select answers, file texts: once per run_cases
+        self._gate_units = []     # #74: the unit ids this gate ran, the ticket's unit_ids when it merges
         held = []
 
         def take():
@@ -1136,6 +1144,7 @@ class Issuer:
                 if failed:
                     return failed
             units = self.unit_ids(ids)
+            self._gate_units = list(units)
             if units:
                 take()
                 failed = self.unit_run(units)

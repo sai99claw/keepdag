@@ -7,6 +7,7 @@ pass; tickets already running in a later group when it is turned off keep runnin
 import contextlib
 import io
 import os
+import subprocess
 import sys
 import types
 import unittest
@@ -262,6 +263,160 @@ class Dispatch(LoopCase):
         self.assertEqual(len(idle), 1, idle)
         self.assertIn("#2 ready, waits for g1 to land before g2 starts its tickets (%s)" % FLAG,
                       idle[0]["text"].splitlines())
+
+
+class MergeBeforeStart(Dispatch):
+    """Issue #75: with devloop.groups_in_parallel false, an open group whose turn came and whose
+    integration branch lacks main gets main merged in by the merge step (a group job of kind
+    "merge") before any of its tickets starts."""
+
+    def moved(self, state="ready"):
+        """g2 (#2) is the chain's head; int/g2 was made from main, then main moved. Returns main's sha."""
+        self.add(2, group="g2", state=state)
+        self.group("g2", ["2"])
+        git(self.proj, "branch", "int/g2", "main")
+        with open(os.path.join(self.proj, "moved.txt"), "w") as fh:
+            fh.write("main moved\n")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "main moves")
+        return git(self.proj, "rev-parse", "main")
+
+    def ctl(self):
+        c = super().ctl()
+        c.jobs = []
+        c._start_job = lambda gid, kind, argv, out, **kw: c.jobs.append((gid, kind, argv, kw))
+        return c
+
+    def test_off_a_branch_without_main_is_merged_before_the_first_ticket(self):
+        self.config(groups_in_parallel=False)
+        main = self.moved()
+        c = self.ctl()
+        c.dispatch(self.snap())
+        self.assertEqual(c.issued, [], "no ticket starts on a branch that lacks main")
+        self.assertEqual(len(c.jobs), 1, c.jobs)
+        gid, kind, argv, kw = c.jobs[0]
+        self.assertEqual((gid, kind), ("g2", "merge"))
+        self.assertEqual(argv[-4:], ["--group", "g2", "--merge-main", main])
+        self.assertEqual(kw.get("merging_main"), main)
+
+    def test_on_tickets_start_as_before(self):
+        self.config(groups_in_parallel=True)
+        self.moved()
+        c = self.ctl()
+        c.dispatch(self.snap())
+        self.assertEqual((c.issued, c.jobs), ([("2", "g2")], []))
+
+    def test_off_a_branch_that_carries_main_starts_its_tickets(self):
+        self.config(groups_in_parallel=False)
+        main = self.moved()
+        git(self.proj, "branch", "-f", "int/g2", main)
+        c = self.ctl()
+        c.dispatch(self.snap())
+        self.assertEqual((c.issued, c.jobs), ([("2", "g2")], []))
+
+    def test_off_no_merge_while_a_member_runs_or_nothing_would_start(self):
+        self.config(groups_in_parallel=False)
+        self.moved(state="running")
+        c = self.ctl()
+        c.dispatch(self.snap())
+        self.assertEqual((c.issued, c.jobs), ([], []))
+
+    def test_off_a_merge_that_paged_holds_the_tickets_until_ready(self):
+        import ticket_controller
+        import tickets
+        from core.config import pool_for
+        self.config(groups_in_parallel=False)
+        main = self.moved()
+        self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g2"], job={"kind": "merge"},
+                                                      merging_main=main)), "test: merge job")
+        c = self.ctl()
+        c.after_merge("g2", 3)
+        g = self.snap().groups["g2"]
+        self.assertEqual((g.get("merge_wait"), g.get("job"), g.get("merging_main")), (main, None, None))
+        c.dispatch(self.snap())
+        self.assertEqual((c.issued, c.jobs), ([], []), "the page is the main session's: nothing runs")
+        self.assertFalse(c.open_has_work(self.snap(), g), "a run without --forever ends")
+        self.assertTrue(c.open_stays(self.snap(), g))
+        lines = ticket_controller.idle_lines(self.snap(), parallel=False)
+        self.assertTrue(any(line.startswith("g2 waits for the main session: main %s did not merge into int/g2"
+                                            % main[:12]) for line in lines), lines)
+        cfg = Config(self.proj)
+        self.assertEqual(tickets.cmd_ready_group(pool_for(cfg), cfg, "g2", "try again", note="keep both"), 0)
+        g = self.snap().groups["g2"]
+        self.assertNotIn("merge_wait", g)
+        self.assertEqual(g["notes"][-1]["text"], "keep both")
+        c.dispatch(self.snap())
+        self.assertEqual([j[1] for j in c.jobs], ["merge"], "merged again, now with the note")
+
+    def test_off_after_a_merge_the_tickets_start(self):
+        self.config(groups_in_parallel=False)
+        main = self.moved()
+        self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g2"], job={"kind": "merge"},
+                                                      merging_main=main)), "test: merge job")
+        git(self.proj, "branch", "-f", "int/g2", main)
+        c = self.ctl()
+        c.after_merge("g2", 0)
+        g = self.snap().groups["g2"]
+        self.assertEqual((g.get("job"), g.get("merging_main")), (None, None))
+        self.assertIn("merged into int/g2 before its tickets start", g["history"][-1]["event"])
+        c.dispatch(self.snap())
+        self.assertEqual(c.issued, [("2", "g2")])
+
+
+class MergeBeforeStartLoop(LoopCase):
+    """Issue #75 end to end: g2's branch was made long ago and holds merged ticket #3, which changed
+    app.txt; main changed app.txt too. With groups not in parallel, g2's turn comes: the merger
+    merges main into int/g2 (its gate runs #3's case on the merge) before #2 starts, so #2 works on
+    a base that carries main, and the group lands without a fix round."""
+
+    def setUp(self):
+        super().setUp()
+        for key in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            self.env.pop(key)
+        with open(os.path.join(self.proj, "app.txt"), "w") as fh:
+            fh.write("base\n")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "app")
+        git(self.proj, "checkout", "-q", "-b", "int/g2")
+        for name, text in (("app.txt", "group\n"), ("impl_3.txt", "ok")):
+            with open(os.path.join(self.proj, name), "w") as fh:
+                fh.write(text)
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "#3")
+        git(self.proj, "checkout", "-q", "main")
+        with open(os.path.join(self.proj, "app.txt"), "w") as fh:
+            fh.write("main\n")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "main moves")
+        self.main = git(self.proj, "rev-parse", "main")
+        self.config(groups_in_parallel=False)
+
+    def test_main_is_merged_before_the_first_ticket_starts(self):
+        self.add(3, group="g2", state="merged", target="int/g2", cases={"run": ["case_3"]})
+        self.add(2, group="g2")
+        g = {"id": "g2", "branch": "int/g2", "state": "open", "members": ["3", "2"], "fix_round": 0,
+             "job": None, "created": "2026-11-21T00:00:00Z", "history": []}
+        self.pool.update(lambda tx: tx.put_group(g), "test: group g2")
+        self.plan(merger={"g2": ["union"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        snap = self.snap()
+        g = snap.groups["g2"]
+        events = [h.get("event") for h in g.get("history") or []]
+        self.assertEqual(self.state(2), "landed", events)
+        self.assertEqual(self.state(3), "landed")
+        merged_at = next(i for i, e in enumerate(events) if "merged into int/g2 before its tickets start" in e)
+        gated = next(h for h in g["history"] if "by the merger (attempt 1)" in h.get("event", ""))
+        self.assertEqual(gated["tests"], "green", gated)
+        self.assertNotIn("round", gated, "no fix round: the merge before the tickets is none")
+        self.assertLess(merged_at, events.index("all tickets merged or stuck: PR ready"))
+        base = snap.tickets["2"]["branch_base"]["t/2"]
+        self.assertEqual(subprocess.run(["git", "merge-base", "--is-ancestor", self.main, base],
+                                        cwd=self.proj).returncode, 0, "#2 started on a branch that carries main")
+        self.assertEqual(int(g.get("fix_round") or 0), 0)
+        self.assertEqual(git(self.proj, "show", "main:app.txt"), "group\nmain")
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, "wt", "runs", "fix", "g2", "start", "merge-1",
+                                                    "prompt.md")))
 
 
 class Shown(LoopCase):

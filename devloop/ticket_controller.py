@@ -310,7 +310,7 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
                 rc = proc.returncode
             elif not osx.stamp_dead(job.get("stamp"), grace_seconds=6 * 3600):
                 continue
-            elif job["kind"] == "fixer" and ticketlock.fixer_held(self.cfg, g["id"]):
+            elif job["kind"] in ("fixer", "merge") and ticketlock.fixer_held(self.cfg, g["id"]):
                 continue                       # #70: a fixer holds the group's lock: it lives, whatever the stamp says
             else:
                 rc = None                      # adopted job that ended; read what it left
@@ -319,6 +319,8 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
                 self.after_regression(g["id"], job, rc)
             elif job["kind"] == "release":
                 self.after_release(g["id"], job, rc)
+            elif job["kind"] == "merge":
+                self.after_merge(g["id"], rc)
             else:
                 self.after_fixer(g["id"], rc)
         self.start_queued_release()
@@ -331,7 +333,7 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
         jobs = {"%s:%s" % ((g.get("job") or {}).get("kind"), gid)
                 for gid, g in self.pool.snapshot().groups.items() if g.get("job")}
         for key, proc in list(self.children.items()):
-            if (key.split(":")[0] in ("regression", "fixer", "release") and key not in jobs
+            if (key.split(":")[0] in ("regression", "fixer", "merge", "release") and key not in jobs
                     and proc.poll() is not None):
                 self.children.pop(key, None)
 

@@ -1050,7 +1050,8 @@ class MainMergeTestsAreMains(LoopCase):
     new acceptance case file) and conflicts with int/g1 in a non-test file; the merger resolves the
     conflict and core.merging audits its merge commit. What git merged itself (main's test update,
     main's case file) lands as git merged it; a line from neither side inside a conflict hunk, or a
-    change to a file git merged itself, refuses the merge (a page for the main session)."""
+    change to a file git merged itself, refused the merge until #74 - now it is a finding recorded on
+    the merge's event, and the merge stands on its parents, no markers and the tickets' own tests."""
 
     TOP = "def test_top():\n    assert %s\n" + "\n# filler\n" * 12 + "\ndef test_bottom():\n    assert %s\n"
     CASE = ("import unittest\n\n\nclass T9Acceptance(unittest.TestCase):\n"
@@ -1083,14 +1084,13 @@ class MainMergeTestsAreMains(LoopCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         return self.snap().groups["g1"]
 
-    def refusal(self):
-        rows = [row for row in self.snap().inbox.values() if row["kind"] == "decision"]
-        self.assertEqual(len(rows), 1, self.snap().inbox)
-        self.assertEqual(rows[0].get("audience"), "main")
-        self.assertIn("the merger's merge was refused 2 times", rows[0]["text"])
-        self.assertEqual(self.state(1), "merged")
-        self.assertEqual(self.snap().groups["g1"]["state"], "stuck")
-        return rows[0]["text"]
+    def reported(self, g):
+        """#74: the merge landed, and the audit's findings are on the merger's event."""
+        self.assertNotIn("decision", self.inbox_kinds(), self.snap().inbox)
+        self.assertEqual(self.state(1), "landed", g.get("history"))
+        row = next(h for h in g["history"] if "by the merger (attempt 1)" in h.get("event", ""))
+        self.assertEqual(row["tests"], "green", row)
+        return "\n".join(row["findings"])
 
     def test_a_merge_resolving_only_code_is_accepted(self):
         g = self.run_group()
@@ -1100,18 +1100,18 @@ class MainMergeTestsAreMains(LoopCase):
         self.assertEqual(git(self.proj, "show", "main:tests/test_shared.py") + "\n", self.TOP % ("3", "2"))
         self.assertTrue(self.main_has("cases/test_case_9.py"))
 
-    def test_a_conflict_resolved_inside_a_test_file_with_new_text_is_refused(self):
+    def test_a_conflict_resolved_inside_a_test_file_with_new_text_is_reported(self):
         self.env["FAKE_WORKER_FILES"] = json.dumps({"app.txt": "worker\n",
                                                     "tests/test_shared.py": self.TOP % ("2", "1")})
-        self.run_group({"app.txt": "worker\nmain\n", "tests/test_shared.py": self.TOP % ("x", "1")})
-        text = self.refusal()
+        text = self.reported(self.run_group({"app.txt": "worker\nmain\n",
+                                             "tests/test_shared.py": self.TOP % ("x", "1")}))
         self.assertIn("tests/test_shared.py: conflict hunk 1 has 1 line(s) from neither side", text)
         self.assertIn("assert x", text)
         self.assertNotIn("test_case_9", text)
 
-    def test_a_change_to_a_test_git_merged_itself_is_refused(self):
-        self.run_group({"app.txt": "worker\nmain\n", "tests/test_shared.py": self.TOP % ("3", "5")})
-        text = self.refusal()
+    def test_a_change_to_a_test_git_merged_itself_is_reported(self):
+        text = self.reported(self.run_group({"app.txt": "worker\nmain\n",
+                                             "tests/test_shared.py": self.TOP % ("3", "5")}))
         self.assertIn("tests/test_shared.py: changed outside the conflicts (git merged this path itself)", text)
         self.assertNotIn("test_case_9", text)
 

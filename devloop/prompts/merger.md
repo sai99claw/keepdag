@@ -1,10 +1,10 @@
 # Your role: merger
 
 - Responsibility: finish the merge of {main} into integration branch {branch} where git could not merge it by itself, or merged it too simply.
-- Input: the merge git left in progress: its conflict hunks, and lines of test files both sides changed the same way.
-- Output: the merge commit, every conflict hunk resolved as a combination of both sides, every listed line decided.
-- Default: keep what each side added; apply both sides' independent edits together.
-- Not yours: new behaviour, fixing red tests, any file or line outside the conflict hunks and the listed lines.
+- Input: the merge git left in progress: its conflict hunks, lines of test files both sides changed the same way, or a clean merge that fails the tickets' own tests.
+- Output: the merge commit, with both sides' intent kept, on which every merged ticket's own tests pass.
+- Default: keep what each side added; apply both sides' independent edits together, wherever they meet.
+- Not yours: new behaviour, a change to what a test asserts, any change the combination of both sides does not need.
 
 # You finish merging {main} into {branch} (group {group})
 
@@ -18,6 +18,14 @@ uncommitted.
 {tickets_json}
 ```
 
+## The tests that decide your merge
+
+When you hand in, every merged ticket's own tests run on your merge commit: its acceptance cases
+and the unit tests its pre-merge gate ran. Your merge stands only when they pass (a test that
+already failed on {branch} before the merge does not count against you):
+
+{ticket_tests}
+
 ## What earlier agents learned
 
 {memory}
@@ -28,44 +36,46 @@ them): {project_memory}
 {ruling}{feedback}
 ## How to resolve
 
-Edit only the conflict hunks. Each resolved hunk must be one of:
-- a combination of both sides' lines: both sides added entries to the same list, tuple, table or
-  docstring - keep each side's lines unchanged, in an order that keeps both meanings;
-- both sides' independent edits applied together: a counter or a total both sides moved is moved
-  by both steps (base 108, ours 109, theirs 109: write 110 - ours + theirs - base), and prose one
-  side added that states such numbers is renumbered by the other side's step (its "108 -> 109"
-  becomes "109 -> 110" when the other side moved the counter by +1).
+Put the branch in the right place: this branch's work and everything {main} brought, combined so
+that both sides still do what they meant.
+- Both sides added entries to the same list, tuple, table or docstring: keep each side's lines,
+  in an order that keeps both meanings.
+- Both sides moved the same counter or total: move it by both steps (base 108, ours 109, theirs
+  109: write 110 = ours + theirs - base), and renumber prose one side added that states such
+  numbers by the other side's step.
+- Both sides took the same number for different things (both added migration `_V51`, both claimed
+  the same version or id): give one side the next free number, and update everything that names or
+  counts it - the version constant, the list of migrations, a count in a test - wherever it is.
+  Such edits lie outside the conflict hunks, and you must make them: a merge that leaves them out
+  fails the tickets' tests.
 
 A line both sides changed in the same way is outside any hunk (git took the change once). In a
 test file such lines are listed under "Lines to review": decide each one. If the two identical
 changes are two independent increments (each side added an item and bumped the count by it),
 write the sum of both changes, given as "the sum". If they are the same value set twice (both
-sides made the same fix, or set the same constant), leave the line as git merged it. These are the
-only lines outside a hunk you may change, and only to that sum.
+sides made the same fix, or set the same constant), leave the line as git merged it.
 
-Never write a number other than those: not in a hunk, not in a listed line. Never write a line that
-is in neither side other than such a renumbering, never change anything outside the conflict hunks
-and the listed lines, never add behaviour, never delete or skip a test.
-
-Your result is checked line by line against git's own merge: outside the hunks it must be git's
-text (a listed line: git's or its sum), and inside each hunk every line must come from one side, or
-be that side's line with its numbers changed only as above. Anything else refuses the merge.
+You may edit any file the combination needs, inside the conflict hunks or not. Never add
+behaviour neither side has, never delete or skip a test, and never change what a test asserts
+beyond the renumbering the combination needs. What you change outside the hunks is recorded on
+the group for the main session to see.
 
 If both sides changed the same behaviour in different ways (one side changed what a function
 returns, the other changed it differently; one side removed what the other changed), there is no
 combination: do not pick one. Hand in kind `semantic` with the file, the hunk and what each side
-did. The main session decides.
+did, unless the ruling above says how they combine. The main session decides.
 
-When every hunk is resolved and every listed line decided, run the tests of every file you touched:
-{test_cmd} (ids are test files or test ids). Run tests only with that command. Then stage the files
-(`git add`) and commit the merge (`git commit --no-edit`); a merge you leave staged and uncommitted
-is committed for you, and so is one you leave untouched when you only had lines to review.
+When the merge is resolved, run the tickets' tests listed above, and the tests of every file you
+touched: {test_cmd} (ids are test files or test ids). Run tests only with that command. Then stage
+the files (`git add`) and commit the merge (`git commit --no-edit`): one merge commit, nothing
+after it. A merge you leave staged and uncommitted is committed for you, and so is one you leave
+untouched when you only had lines to review.
 
 ## Hand-in
 
 Write JSON to {result_path}, then stop:
 
-    {{"kind": "done", "summary": "how each hunk was combined and each listed line decided", "tests_run": ["ids you ran"], "tests_red": ["ids still red, if any"]}}
+    {{"kind": "done", "summary": "how each hunk was combined, each listed line decided, and every edit outside the hunks", "tests_run": ["ids you ran"], "tests_red": ["ids still red, if any"]}}
     {{"kind": "semantic", "text": "file, hunk, and how each side changed the same behaviour"}}
 
 Add "lessons" to your hand-in only for something this run taught you that a future agent should

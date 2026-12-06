@@ -113,6 +113,10 @@ def idle_lines(snap, cfg=None, now=None, main_wait=None, parallel=None):
                     and snap.tickets[i].get("group") == gid and chain.stuck_holds(snap, i, gid)]
             if held:
                 out.append("%s waits for the decision on #%s" % (gid, ", #".join(held)))
+            if g.get("merge_wait"):   # #75
+                out.append("%s waits for the main session: main %s did not merge into %s before its tickets start "
+                           "(see its page; actl tickets ready %s [--note ...] merges it again)"
+                           % (gid, str(g["merge_wait"])[:12], g.get("branch"), gid))
         chain_order, earlier = chain.order(snap), chain.waits_for(snap, gid)
         if earlier is not None:
             out.append("%s waits for %s to land (place %d in the chain)" % (gid, earlier, chain_order.index(gid) + 1))

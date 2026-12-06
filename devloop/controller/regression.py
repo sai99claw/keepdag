@@ -14,6 +14,7 @@ from .common import GIB, LOOP, Stop, _first_line
 CLAIM_ENV = "DEVLOOP_FIXER_CLAIM"   # auto_fixer.CLAIM_ENV: the fixer's claim, also its job's `claim` (#70)
 STEPPED_ASIDE = 5                   # auto_fixer exit: another fixer held the lock, or the round was not current
 VERIFY_AGAIN = 6                    # auto_fixer exit: the branch moved past the measured sha, no agent ran (#69)
+CLEAN_MERGED = 7                    # auto_fixer exit: a main-moved round's merge was git's own and green (#74)
 
 
 def flaky_entries(g):
@@ -287,6 +288,11 @@ class RegressionMixin:
                            "starts again" % (rnd, rc), job=None, fix_round=max(0, rnd - 1), fix_retry=True,
                            drop=("waiting",))
             return
+        if rc == CLEAN_MERGED:
+            self.set_group(gid, "pr", "fix round %d not counted: main was merged into %s by git, cleanly, and the "
+                           "merged tickets' own tests passed on it (#74); verify again" % (rnd, g.get("branch")),
+                           job=None, fix_round=max(0, rnd - 1), drop=("fix_retry", "waiting"))
+            return
         if rc == VERIFY_AGAIN:
             self.set_group(gid, "pr", "fix round %d not counted: %s moved past the sha its regression measured "
                            "before the fixer committed anything; verify again" % (rnd, g.get("branch")),
@@ -337,12 +343,12 @@ class RegressionMixin:
         if not self.forever:
             raise Stop(3, "fix round %d of %s did not run" % (rnd, gid))
 
-    def _fixer_log_tail(self, gid):
-        """The last non-empty line of runs/fixer/<gid>/fixer.log, or 'no fixer log'."""
-        path = os.path.join(self.cfg.worktree_root, "runs", "fixer", gid, "fixer.log")
+    def _fixer_log_tail(self, gid, kind="fixer"):
+        """The last non-empty line of runs/<kind>/<gid>/<kind>.log, or 'no <kind> log'."""
+        path = os.path.join(self.cfg.worktree_root, "runs", kind, gid, "%s.log" % kind)
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
                 lines = [ln.strip() for ln in fh.read().splitlines() if ln.strip()]
         except OSError:
             lines = []
-        return lines[-1] if lines else "no fixer log"
+        return lines[-1] if lines else "no %s log" % kind

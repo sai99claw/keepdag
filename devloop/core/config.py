@@ -76,6 +76,10 @@ KEYS = [
     ("groups_in_parallel", "bool", True),       # #66: false = a group's tickets start only once every group before it in
                                                 # the chain is landed or cancelled (read again every scheduling pass,
                                                 # groups_in_parallel_now); true = tickets of every open group run at once
+    ("merge_tests_clean", "bool", True),        # #74: a clean merge of main into a branch with merged tickets also runs
+                                                # their own tests first (made by the merge step, not the controller's
+                                                # tick); false = git's clean merge is committed as it is (the merger's
+                                                # merges are always gated by the tickets' tests)
     ("max_rounds", "int", 3),
     ("issuer_timeout_seconds", "number", 3 * 3600),
     ("agent_timeout_seconds", "number", 3600),

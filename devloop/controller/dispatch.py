@@ -8,9 +8,11 @@ import time
 from core import availability, chain, cooldown, memory, osx, ticketlock
 from core import dag as dagmod
 from core.config import Config, groups_in_parallel_now
-from core.pool import close_pages, event, leave_group, new_group
+from core.pool import close_pages, event, leave_group, new_group, page_in
 
 from .common import LOOP, Stop
+
+STEPPED_ASIDE = 5                   # auto_fixer exit: another fixer of the group held its lock
 
 
 class DispatchMixin:
@@ -65,8 +67,10 @@ class DispatchMixin:
         chain_order = chain.order(snap)
         rank = {gid: n for n, gid in enumerate(chain_order)}
         # #66: with devloop.groups_in_parallel false (read again at this pass) only the chain's first
-        # group starts tickets; starting one does not change the chain's order
+        # group starts tickets; starting one does not change the chain's order. #75: and only once
+        # its integration branch carries main (merge_first)
         head = None if self.parallel_now(fresh=True) else (chain_order[0] if chain_order else None)
+        blocked = head is not None and self.merge_first(snap, head)
         order = sorted(dagmod.topo(snap.dag),
                        key=lambda i: rank.get((snap.tickets.get(i) or {}).get("group") or "", len(rank)))
         for ident in order:
@@ -80,6 +84,8 @@ class DispatchMixin:
                 continue
             if head is not None and g["id"] != head:
                 continue                       # #66: waits for every earlier group to land or be cancelled
+            if blocked:
+                continue                       # #75: main is merged into its branch first
             if self.held(t, self.chains_now(snap), time.time()) is not None:
                 continue                       # its role's chain is wholly parked: no place taken
             if ticketlock.held(self.cfg, ident):
@@ -92,6 +98,77 @@ class DispatchMixin:
             room -= 1
             started += 1
         return started
+
+    def merge_first(self, snap, gid):
+        """#75 (devloop.groups_in_parallel false): True when the tickets of open group `gid`, whose
+        turn has come, must not start now because its integration branch exists and lacks main.
+        Then main is merged into it first, by the merge step (auto_fixer --merge-main, a group job
+        of kind "merge", the merger and its gate on a conflict, #74), started here once nothing of
+        the group runs and a ready member could start; while that job runs, or while the main
+        session settles the page of a merge of this same main sha (`merge_wait`), no ticket of the
+        group starts. A branch that got main another way (by hand) drops `merge_wait`. Not in a
+        phase without a fixer (D-114: no merge step; tickets start as before)."""
+        g = snap.groups.get(gid)
+        if not g or g.get("state") != "open" or not g.get("branch") or not self.rules.fixer:
+            return False
+        head, main_sha = self.repo.sha("refs/heads/" + g["branch"]), self.repo.sha(self.cfg.main_branch)
+        if not head or not main_sha or self.repo.is_ancestor(main_sha, head):
+            if g.get("merge_wait"):
+                self.set_group(gid, None, "%s carries %s now: its tickets may start" % (
+                    g["branch"], self.cfg.main_branch), drop=("merge_wait",))
+            return False
+        if g.get("job") or g.get("merge_wait") == main_sha:
+            return True
+        members = [snap.tickets.get(i) or {} for i in g.get("members") or []]
+        if any(t.get("state") == "running" for t in members):
+            return True                        # started before; the merge waits until it ends
+        if not any(t.get("state") == "ready" and t.get("group") == gid
+                   and self.can_start_now(snap, t.get("id"), g, need_main=False) for t in members):
+            return True                        # nothing would start: nothing to merge for yet
+        if (self.memory_short() is not None or self.restart_to is not None
+                or ticketlock.fixer_held(self.cfg, gid)):
+            return True
+        self.start_merge(gid, main_sha)
+        return True
+
+    def start_merge(self, gid, main_sha):
+        """#75: the merge step for open group gid: auto_fixer --merge-main main_sha, a group job of
+        kind "merge" (after_merge reads what it left)."""
+        argv = ["python3", os.path.join(LOOP, "auto_fixer.py"), "--group", gid, "--merge-main", main_sha]
+        self._start_job(gid, "merge", argv, None, before="%s %s is merged into its branch before its tickets "
+                        "start (#75)" % (self.cfg.main_branch, main_sha[:12]), drop=("merge_wait",),
+                        merging_main=main_sha)
+
+    def after_merge(self, gid, rc):
+        """#75: what the merge job of open group gid left. The branch carries the main sha it was
+        given: done. Exit 3 (the main session's page is written) and 86 (an env page is written):
+        `merge_wait` holds that sha, so no ticket of the group starts until the main session
+        answers (`actl tickets ready gN [--note ...]` drops it) or main moves on. Stepped aside
+        (5), interrupted (4) or gone without a code: tried again at a later tick. Any other exit:
+        `merge_wait` and an env page naming the log."""
+        g = self.pool.snapshot().groups.get(gid) or {}
+        main_sha = g.get("merging_main")
+        head = self.repo.sha("refs/heads/" + g["branch"]) if g.get("branch") else None
+        if main_sha and head and self.repo.is_ancestor(main_sha, head):
+            self.set_group(gid, None, "%s %s merged into %s before its tickets start" % (
+                self.cfg.main_branch, main_sha[:12], g.get("branch")), job=None, drop=("merging_main", "merge_wait"))
+            return
+        if rc in (STEPPED_ASIDE, 4, None):
+            self.set_group(gid, None, "the merge of %s into %s ended (rc %s) before it merged; it is tried again"
+                           % (self.cfg.main_branch, g.get("branch"), "unknown" if rc is None else rc),
+                           job=None, drop=("merging_main",))
+            return
+        why = "the merge of %s %s into %s did not merge (rc %s)" % (
+            self.cfg.main_branch, (main_sha or "?")[:12], g.get("branch"), rc)
+        page = None
+        if rc not in (3, 86):
+            text = ("group %s: %s: %s. Its tickets do not start until its branch carries %s: fix the cause, "
+                    "then `actl tickets ready %s` (the merge runs again), or merge %s into %s by hand."
+                    % (gid, why, self._fixer_log_tail(gid, "merge"), self.cfg.main_branch, gid,
+                       self.cfg.main_branch, g.get("branch")))
+            page = lambda tx: page_in(tx, "env", gid, text)    # noqa: E731
+        self.set_group(gid, None, why + "; its tickets wait for the main session", job=None,
+                       drop=("merging_main",), merge_wait=main_sha, page=page)
 
     def parallel_now(self, fresh=False):
         """#66: devloop.groups_in_parallel as board/config.json has it now (core.config.
@@ -147,8 +224,9 @@ class DispatchMixin:
         """The group's branch contains main or does not exist yet."""
         return not self.repo.sha("refs/heads/" + group["branch"]) or self.has_main(group)
 
-    def can_start_now(self, data, ident, group):
-        """Every dependency is landed or merged in this group, and, with a landed one, main_ok."""
+    def can_start_now(self, data, ident, group, need_main=True):
+        """Every dependency is landed or merged in this group, and, with a landed one, main_ok
+        (not asked without `need_main`)."""
         landed = False
         for d in dagmod.deps(data.dag, ident):
             dt = data.tickets.get(d) or {}
@@ -156,7 +234,7 @@ class DispatchMixin:
                 landed = True
             elif not (dt.get("state") == "merged" and dt.get("group") == group["id"]):
                 return False
-        return not landed or self.main_ok(group)
+        return not landed or not need_main or self.main_ok(group)
 
     def can_still_start(self, data, ident, group, seen=()):
         """Every dependency is landed, or ready, running or merged in this group or in a group
@@ -184,7 +262,12 @@ class DispatchMixin:
                     return False
                 continue
             return False
-        return not landed or self.main_ok(group)
+        return not landed or self.main_ok(group) or self.main_merged_first()
+
+    def main_merged_first(self):
+        """#75: devloop.groups_in_parallel is false in a phase with a fixer, so a group's branch
+        that lacks main gets it by the merge step before its tickets start (merge_first)."""
+        return self.rules.fixer and not self.parallel_now()
 
     def open_has_work(self, snap, g):
         """tick(): an open group is work while a member runs or a ready member can start now; a
@@ -192,10 +275,13 @@ class DispatchMixin:
         into the future (its reset or re-check comes; a login park waits for a human). A ready member
         of a group that waits for its turn in the chain (may_start_in, #66) is no work."""
         turn = None
+        waits = self.merge_waits(g)
         for i in g.get("members") or []:
             t = snap.tickets.get(i) or {}
             if t.get("state") == "running":
                 return True
+            if waits:
+                continue                       # #75: no ticket starts until the main session answers
             if t.get("state") == "ready" and t.get("group") == g["id"] and self.can_start_now(snap, i, g):
                 if turn is None:
                     turn = self.may_start_in(snap, g["id"])
@@ -205,6 +291,14 @@ class DispatchMixin:
                 if recs is None or any(rec.get("state") in ("quota", "no_credit") for _, rec in recs):
                     return True
         return False
+
+    def merge_waits(self, g):
+        """#75: True while open group g waits for the main session's answer to the page of the merge
+        of main before its tickets (`merge_wait` is main's sha and its branch still lacks it)."""
+        if not g.get("merge_wait") or not g.get("branch"):
+            return False
+        head, main_sha = self.repo.sha("refs/heads/" + g["branch"]), self.repo.sha(self.cfg.main_branch)
+        return bool(head and main_sha and g["merge_wait"] == main_sha and not self.repo.is_ancestor(main_sha, head))
 
     @staticmethod
     def held(t, cfg_now, now):

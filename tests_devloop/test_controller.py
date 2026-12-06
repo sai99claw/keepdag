@@ -1690,7 +1690,9 @@ class T72Acceptance(LoopCase):
 
     def test_6_auto_fixer_merges_a_clean_main_without_an_agent(self):
         # changed by issue #67: a main-moved round is the merge step alone; a clean merge is
-        # committed as git made it and no agent runs (before #67 the fixer agent ran after it)
+        # committed as git made it and no agent runs (before #67 the fixer agent ran after it);
+        # changed by issue #74: #1 has a test id, so git's clean merge is committed after #1's own
+        # tests passed on it, and the round exits 7 (not counted: the controller verifies again)
         self.config(max_rounds=1)
         self.add(1)
         self.plan(worker={"1": ["red"]}, fixer={"g1": ["nothing"]})
@@ -1706,7 +1708,10 @@ class T72Acceptance(LoopCase):
         before = self.fixer_calls()
         marks = [h for h in self.history() if str(h.get("event")).startswith("fixer agent started")]
         res = self.run_py("auto_fixer.py", "--group", "g1", "--report", report)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(res.returncode, 7, res.stdout + res.stderr)
+        self.assertTrue(any(str(h.get("event")).startswith("main %s merged into int/g1 by git (clean); the tickets' "
+                                                           "tests passed" % main[:12]) for h in self.history()),
+                        self.history())
         self.assertEqual(len([h for h in self.history() if str(h.get("event")).startswith("fixer agent started")]),
                          len(marks) + 1, "the round is marked once")
         self.assertEqual(self.fixer_calls() - before, 0, "no fixer agent: %s" % (res.stdout + res.stderr))
