@@ -145,6 +145,7 @@ section.wait span.audience{justify-self:start;font-size:12px;font-weight:600;col
 section.wait pre{margin:0;padding:var(--s2) var(--s3);background:var(--sunken);border-radius:var(--r-sm);max-height:22em;overflow:auto}
 section.wait a.timeline{justify-self:start;font-size:13px}
 section.wait p.last-act{margin:0;font-size:12.5px;color:var(--quiet)}
+section.wait p.sent{margin:0;font-size:12.5px;color:var(--accent);font-weight:600}
 section.wait p.question{margin:var(--s2) 0 0;font-weight:650}
 .choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:var(--s2)}
 .option{display:grid;gap:6px;align-content:start;padding:var(--s2) var(--s3);border:1px solid var(--line);border-radius:var(--r-md);background:var(--card)}
@@ -213,7 +214,7 @@ def render_live_tab(cfg, snap, key, query, now):
     rows = live_rows(cfg, snap, now)
     ended = [r for r in rows if r["state"] == "ended"]
     holds = live_hold_rows(cfg)
-    rows = holds + [r for r in rows if r["state"] != "ended"] + live_ticket_rows(snap) + live_decision_rows(snap, now) + ended
+    rows = holds + [r for r in rows if r["state"] != "ended"] + live_ticket_rows(snap, cfg) + live_decision_rows(snap, now) + ended
     used = hostmod.slots_in_use(cfg)
     slots_text = None if used is None else "%d/%d" % (used, cfg.machine_slots)
     out = [LIVE_STYLE, '<section><a class="refresh" href="?tab=live">重新整理</a><h2>進行中</h2>']
@@ -309,7 +310,7 @@ def render_request_answer_form(c):
             % (e(c["page"]), e(act_draft("request", c["page"]))))
 
 
-def render_card(c, actions=(), last=None, may_submit=False):
+def render_card(c, actions=(), last=None, may_submit=False, sent=False):
     who = AUDIENCE_TEXT.get(c.get("audience"))
     if c.get("audience") == "main":
         actions = ()
@@ -329,6 +330,8 @@ def render_card(c, actions=(), last=None, may_submit=False):
         parts.append(render_options(c, may_submit))
     if c["timeline"]:
         parts.append('<a class="timeline" href="%s">時間軸</a>' % e(c["timeline"]))
+    if sent:
+        parts.append('<p class="sent" data-sent="1">已送出,正在套用;稍後會自動更新。</p>')
     if last:
         parts.append('<p class="last-act">%s</p>' % e(last))
     if may_submit:
@@ -344,8 +347,14 @@ def render_decide_tab(cfg, snap, key, query, now):
     out = [DECIDE_STYLE, "<section><h2>要你判</h2>"]
     if not cards:
         out.append(empty_state("沒有要你判的事。", "卡住的票、要你決定的頁和環境壞了的頁會出現在這裡,每件一張卡,附上按鈕。"))
+    sent = (query or {}).get("sent") or ""
     last = last_acts(cfg) if cards else {}
-    out.extend(render_card(c, card_actions(snap, c) if key else (), last.get(str(c["subject"])), bool(key))
+    def card_sent(c):
+        draft = act_draft(c["subject"], c["page"])
+        return bool(sent) and (sent == draft or sent.startswith(draft + "-o"))
+    out.extend(render_card(c, card_actions(snap, c) if key else (),
+                           last.get((str(c["subject"]), str(c.get("page") or ""))),
+                           bool(key), sent=card_sent(c))
                for c in cards)
     out.append("</section>")
     return "\n".join(out)
@@ -429,7 +438,7 @@ def render_tickets_tab(cfg, snap, key, query, now):
                    "<td class='num'>%s</td><td class='num'>%s</td><td class='num'>%s</td><td class='num'>%s</td>"
                    "<td class='num'>%s</td><td>%s</td><td>%s</td></tr>" % (
                        e(state), e(ident), e(STATE_TEXT.get(state, state)), e(t.get("round", 0)),
-                       e(t.get("target") or ""), e(" ".join("#" + d for d in dagmod.deps(snap.dag, ident))),
+                       e(t.get("group") or ""), e(" ".join("#" + d for d in dagmod.deps(snap.dag, ident))),
                        e("有" if t.get("needs_verifier", True) else "無"), e("有" if complex_ else "無"),
                        e(UNKNOWN if fresh is None else format(fresh, ",")),
                        e(UNKNOWN if cached is None else format(cached, ",")),

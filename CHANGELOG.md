@@ -120,6 +120,17 @@ All notable changes to KeepDAG are recorded here. The format follows
   知道了 buttons; ack-only cards omit the words textarea; `waiting_cards()` skips pages whose
   ticket or group is `landed`/`cancelled`; and `audience == "main"` pages are read-only, excluded
   from the user's waiting count, and do not make 要你判 the default tab.
+- Board and fixer fixes (#84 items 11, 13, 14):
+  - Sequential-group ready tickets in the DAG and 進行中 tabs now check `chain.start_wait` when
+    `devloop.aggressive_parallel` is false and show the earlier group they wait for (`等 gK 落地`)
+    instead of 待派 / 下一輪派出 (item 11).
+  - Web `--note` entries rejected by the web guard in `auto_fixer` (`fix` and `merge_main`) are
+    marked `rejected` on the group so later fixer/merger runs skip them; `devloop/prompts/fixer.md`
+    and `merger.md` now list `rejected` in their hand-in formats (item 13).
+  - Board `票` table shows `group` in the 整合分支 column, `last_acts` is keyed by `(subject, page)`
+    so old actions do not show under new pages of the same subject, and `render_decide_tab` shows
+    an "already sent, applying" notice on the card matching `?sent=` after `POST /act` redirects
+    (item 14).
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
   that holds it whatever its job stamp says and starts no regression or fixer beside it; each fixer
   carries the claim of its group job and steps aside (exit 5, no agent) once its round is no longer

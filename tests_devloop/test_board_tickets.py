@@ -1473,6 +1473,19 @@ class BoardDetailHelpers(LoopCase):
             for href in re.findall(r'href="([^"]*)"', tab):
                 self.assertFalse(href.startswith("/") or "://" in href, href)
 
+    def test_ready_ticket_shows_group_in_integration_branch_column(self):
+        import board
+        from core.config import Config
+        self.add(1, group="g1")
+        self.pool.update(lambda tx: tx.put_group({"id": "g1", "state": "open", "branch": "int/g1",
+                                                  "members": ["1"], "history": [], "cost": []}), "test: g1")
+        page = board.render(Config(self.proj), self.snap(), query={"tab": "tickets"}, now=0)
+        tab = page.split('<div id="tab-tickets" class="tab">', 1)[1]
+        row = re.search(r"<tr class='s-ready'>.*?</tr>", tab)
+        self.assertIsNotNone(row)
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", row.group(0))
+        self.assertEqual(cells[3], "g1")
+
 
 if __name__ == "__main__":
     unittest.main()
