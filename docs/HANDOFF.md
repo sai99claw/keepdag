@@ -994,3 +994,8 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
   各角色 `too_large` 都不算輪、不重試、頁給主線。consolidator 被擋後 24 小時才再試(頁只發一次)。
 - T 要做的(已貼在 keepdag #82 留言):升級後先 `actl doctor`,照 README「Repairing a project」修(停 controller、`actl dag chain --set`、刪沒開工組的舊 int/ 分支…),
   doctor 沒 error 才 `actl run --forever`;`groups_in_parallel` 改名 `aggressive_parallel`。
+
+## 2026-12-06 issue #83(已修)、#84(沒做，搬到 Mac 的 session)
+- #83:`dag_edit.ended_jobs` + `dagedit.chain_check/chain_apply(ended=)`:程序確定已結束、controller 還沒收的 job,只要新鏈不改它前面的組就不擋 `--set`;job 不清，照常由 controller 收。main 879495b,全套 3092 過。
+- #84(看板 14 項)在雲端 session 做到一半被停掉，沒有任何成果留下;issue 內容在 GitHub,從頭做。
+- 這個雲端 session 的使用者層級設定(`~/.claude/settings.json` 的 language、`~/.claude/CLAUDE.md` 的台灣正體中文與 git 規則)只在容器裡，Mac 要自己設。
