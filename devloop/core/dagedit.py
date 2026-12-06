@@ -340,11 +340,15 @@ def after_apply(tx, a, by, why, add=None, drop=None):
     return None
 
 
-def chain_check(data, gids, why):
+def chain_check(data, gids, why, ended=()):
     """D-144: the refusal line for writing the chain as `gids` (a list of group ids, first first), or
     None. It must name every group not landed or cancelled exactly once, no group may have a job
     (its order is being acted on), and it must not put a group before one its tickets depend on
-    (the refusal names those dependencies; group_after edges do not count, they are rewritten)."""
+    (the refusal names those dependencies; group_after edges do not count, they are rewritten).
+    #83: a group in `ended` (its job's process is provably gone and the controller has not collected
+    the job yet; the caller decides, dag_edit.ended_jobs) does not block a chain that keeps the same
+    groups before it: the job stays on the group, and the controller collects it later in the same
+    place of the chain. A chain that changes the groups before it is refused with the way out."""
     if not str(why or "").strip():
         return "--reason is required and must not be blank"
     live = chain.order(data)
@@ -360,10 +364,21 @@ def chain_check(data, gids, why):
     missing = [g for g in live if g not in gids]
     if missing:
         return "--set must list every group not landed or cancelled; missing: " + ", ".join(missing)
-    busy = ["%s (%s)" % (g, (data.groups[g].get("job") or {}).get("kind") or "job") for g in live
-            if data.groups[g].get("job")]
+    kind = lambda g: (data.groups[g].get("job") or {}).get("kind") or "job"
+    jobs = [g for g in live if data.groups[g].get("job")]
+    busy = ["%s (%s)" % (g, kind(g)) for g in jobs if g not in ended]
     if busy:
-        return "a group has a job running: %s; the chain changes only while no group has one" % ", ".join(busy)
+        return ("a group has a job running: %s; the chain changes only while no group's job runs: wait "
+                "until its process ends, then run --set again" % ", ".join(busy))
+    moved = [g for g in jobs if set(live[:live.index(g)]) != set(gids[:gids.index(g)])]
+    if moved:
+        g = moved[0]
+        return ("%s's %s job ended but the controller has not collected it yet, and this chain changes the "
+                "groups before %s (now: %s; asked: %s): keep those groups before it, or start the controller "
+                "so it collects the job (with doctor errors it starts nothing new), wait until %s has no job, "
+                "stop the controller and run --set again" % (
+                    g, kind(g), g, ", ".join(live[:live.index(g)]) or "none",
+                    ", ".join(gids[:gids.index(g)]) or "none", g))
     bare = Snapshot({"dag": dict(copy.deepcopy(data.raw["dag"]), group_after={}), "tickets": data.tickets,
                      "groups": data.groups})
     rel, at = chain.waits(bare), {g: k for k, g in enumerate(gids)}
@@ -377,12 +392,13 @@ def chain_check(data, gids, why):
     return None
 
 
-def chain_apply(tx, gids, by, why):
+def chain_apply(tx, gids, by, why, ended=()):
     """Check, then write dag.json's group_after so the chain is `gids`: each group after the one
     before it, and no other edge on those groups (an edge the new chain implies is redundant, one
     it contradicts is replaced); edges of landed or cancelled groups stay. One event per listed
-    group. Returns the refusal line, or None when written."""
-    bad = chain_check(tx.data, gids, why)
+    group. Group jobs are left as they are (`ended`: chain_check). Returns the refusal line, or None
+    when written."""
+    bad = chain_check(tx.data, gids, why, ended)
     if bad:
         return bad
     dag = tx.data.raw["dag"]
