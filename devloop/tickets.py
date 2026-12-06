@@ -188,10 +188,20 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
             ack_in(tx, page, by)
             close_pages(tx, gid, "tickets ready")
             return "fix-ended"
+        if g.get("state") == "open" and g.get("merge_wait"):   # #75: the merge before its tickets, again
+            if g.get("job"):
+                raise osx.OSFailure("group %s: its merge of main still runs; wait for its result" % gid)
+            detail = {"why": why, "main": g.pop("merge_wait")}
+            _add_note(g, note, by, via, detail)
+            event(g, "the merge of main before its tickets is tried again by the user", by=by or "user", **detail)
+            tx.put_group(g)
+            ack_in(tx, page, by)
+            close_pages(tx, gid, "tickets ready")
+            return "merge-again"
         if g.get("state") != "stuck":
-            raise osx.OSFailure("group %s is %s, not stuck; only a stuck group, or a fixing group whose branch "
-                                "moved past the sha its fix round was measured on, goes back to the regression"
-                                % (gid, g.get("state")))
+            raise osx.OSFailure("group %s is %s, not stuck; only a stuck group, a fixing group whose branch "
+                                "moved past the sha its fix round was measured on, or an open group whose merge "
+                                "of main before its tickets stopped, goes back" % (gid, g.get("state")))
         if g.get("manual_wait"):         # #45: the user looked at a manual group: it lands as verified
             set_group_state(g, "verified")
             g["manual_ok"] = g.pop("manual_wait")
@@ -222,6 +232,10 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
     if done == "manual":
         print("group %s: manual check approved; it lands at the controller's next tick (a controller "
               "without --forever: run it again)" % gid)
+        return 0
+    if done == "merge-again":
+        print("group %s: main is merged into its branch again before its tickets start (the merger gets your "
+              "note as its ruling, if you gave one)" % gid)
         return 0
     if done == "fix-ended":
         print("group %s: its fix round ended (the branch moved past the measured sha); it goes back to the "

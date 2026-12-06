@@ -1,17 +1,25 @@
-"""Bringing main into an integration branch (issue #67): git's own merge, the merger agent's
-resolution of what git could not merge (or its review of what git merged too simply), and the
-deterministic audit of that result.
+"""Bringing main into an integration branch (issue #67, #74): git's own merge, the merger agent's
+resolution of what git could not merge (or its review of what git merged too simply), the checks a
+merge commit must pass, and the record of what the merger changed beyond git's merge.
 
 start() runs `git merge --no-ff --no-commit` of a fixed sha in a worktree (diff3 conflict style, no
 rerere, so the result is git's own and the same every time). A clean merge is committed at once -
 unless it took a line both sides changed the same way in a test file (a counter both sides bumped
-from 108 to 109 is merged as 109, once), which is left uncommitted for the merger to review. A
-conflict, or such a review, is recorded as a Snapshot - the stage-0 index (every path git merged
-itself) and each conflicted or reviewed path's text (with its conflict markers) - before any agent
-touches the tree.
+from 108 to 109 is merged as 109, once), which is left uncommitted for the merger to review, or the
+caller holds it (`hold`, #74: the caller commits it with finish() and runs the tickets' tests on it
+first). A conflict, or such a review, is recorded as a Snapshot - the stage-0 index (every path git
+merged itself) and each conflicted or reviewed path's text (with its conflict markers) - before any
+agent touches the tree.
 
-audit() checks a merge commit against that snapshot:
-  * it is one commit whose parents are exactly (ours, theirs);
+check() is the gate's deterministic part (#74, "the right place"): the merge is one commit whose
+parents are exactly (ours, theirs), and no file the merge resolved or the merger changed holds
+conflict markers. Whether the merge is right is decided by the tickets' own tests
+(core.mergegate), not by where the merger's edits lie: a migration renumbered or a version constant
+bumped outside the hunks is part of a correct resolution.
+
+audit() (D-132's line audit) is information since #74, never a refusal: the lines the merge
+changed beyond git's own result, recorded on the merge's event so the main session sees what the
+merger touched:
   * every path git merged itself (and nobody reviews) is in the commit exactly as git merged it;
   * in a conflicted or reviewed file, the text outside the conflict hunks is git's, line for line -
     except a line both sides changed the same way, which may instead be the sum of both changes
@@ -23,7 +31,8 @@ audit() checks a merge commit against that snapshot:
     added), shifted by a step the other side moved a counter of the file by (108 -> 109: +1);
   * a conflicted path without markers (modify/delete, binary) is one side's version, or absent
     when one side deleted it.
-Anything else is a problem line naming the file, the hunk, the line and its numbers."""
+Each finding is a line naming the file, the hunk, the line and its numbers. own_edits() lists the
+lines the merger wrote that neither side nor git's merge has (the hard_block check reads them)."""
 
 import json
 import os
@@ -145,12 +154,14 @@ def unmerged(git):
     return sorted({p for p in git.run("diff", "--name-only", "--diff-filter=U", "-z").out.split("\0") if p})
 
 
-def start(git, theirs, review=None):
+def start(git, theirs, review=None, hold=False):
     """Merge `theirs` (a sha) into the checked-out branch: ("clean", merge sha) committed as
     devloop; ("conflict", Snapshot) or, for a clean merge with a test file to review (`review`, a
     test-file predicate; see snapshot), ("review", Snapshot) with the merge left in progress;
-    ("failed", why) with the merge aborted (git refused for another reason: untracked files in the
-    way, ...)."""
+    with `hold`, any other clean merge is ("held", Snapshot with no conflicts), left in progress for
+    the caller to commit (finish) once it decided to; ("failed", why) with the merge aborted (git
+    refused for another reason: untracked files in the way, ...). A branch that already contains
+    `theirs` is ("clean", its head) whatever `hold` says."""
     ours = git.sha("HEAD")
     res = git.run(*(MERGE_OPTS + IDENTITY + ("merge", "--no-ff", "--no-commit", "--no-edit", theirs)), check=False)
     in_progress = git.run("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).ok
@@ -160,6 +171,8 @@ def start(git, theirs, review=None):
         snap = snapshot(git, ours, theirs, review) if review is not None else None
         if snap is not None and snap.conflicts:
             return "review", snap
+        if hold:
+            return "held", snap if snap is not None else snapshot(git, ours, theirs)
         done = git.run(*(IDENTITY + ("commit", "--no-edit", "-q")), check=False)
         if done.ok:
             return "clean", git.sha("HEAD")
@@ -179,8 +192,10 @@ def has_markers(text):
 
 def finish(git, snap):
     """Commit the merge the merger left in progress (it may also have committed it itself):
-    the conflicted paths it resolved are staged as they are on disk (a deleted file as deleted).
-    Returns [] or the reasons it could not be committed."""
+    the conflicted paths it resolved are staged as they are on disk (a deleted file as deleted),
+    and so is every change it made to a tracked file (#74: a resolution may edit outside the
+    hunks; a new file it did not stage is left out). Returns [] or the reasons it could not be
+    committed."""
     if git.sha("HEAD") != snap.ours:
         return []
     if not git.run("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).ok:
@@ -200,6 +215,7 @@ def finish(git, snap):
     left += [p for p in unmerged(git) if p not in left]
     if left:
         return ["conflict markers or unmerged entries are left in %s" % ", ".join(left[:5])]
+    git.run("add", "-u", check=False)
     res = git.run(*(IDENTITY + ("commit", "--no-edit", "-q")), check=False)
     if not res.ok:
         lines = (res.err or res.out).strip().splitlines()
@@ -484,3 +500,74 @@ def audit(git, merge, snap):
             problems.append("%s: a conflict without hunks (modify/delete, binary) must keep one side's "
                             "version as it is" % path)
     return problems
+
+
+# ---------------------------------------------------------------- the gate's own checks (#74)
+
+def _parents(git, merge):
+    return git.out("rev-list", "--parents", "-n", "1", merge).split()[1:]
+
+
+def _lines(text):
+    return [_bare(l) for l in (text or "").splitlines()]
+
+
+def _show(git, rev, path):
+    """The text of `path` at `rev`, None when it is not there or not text."""
+    try:
+        res = git.run("show", "%s:%s" % (rev, path), check=False)
+    except UnicodeDecodeError:
+        return None
+    return res.out if res.ok else None
+
+
+def touched(git, merge, snap):
+    """The paths the merge commit resolved or the merger changed: the conflicted and reviewed
+    paths, and every path whose entry differs from git's own merge (snap.index)."""
+    tree = _tree(git, merge)
+    out = set(snap.conflicts)
+    for path in set(tree) | set(snap.index):
+        if path not in snap.conflicts and tree.get(path) != snap.index.get(path):
+            out.add(path)
+    return sorted(out)
+
+
+def check(git, merge, snap):
+    """The hard requirements of a merge of main (#74, the branch in the right place): `merge` is one
+    commit whose parents are exactly (snap.ours, snap.theirs), and no path it resolved or the merger
+    changed (touched) holds conflict markers. Returns the problems, [] when it passes."""
+    parents = _parents(git, merge)
+    if parents != [snap.ours, snap.theirs]:
+        return ["%s is not one merge commit of the group head %s and main %s (its parents: %s); commit "
+                "nothing but the merge" % (merge[:12], snap.ours[:12], snap.theirs[:12],
+                                           " ".join(p[:12] for p in parents) or "none")]
+    marked = [p for p in touched(git, merge, snap) if has_markers(_show(git, merge, p) or "")]
+    if marked:
+        return ["conflict markers are left in %s" % ", ".join(marked[:5])]
+    return []
+
+
+def own_edits(git, merge, snap):
+    """{path: [lines]} the merger wrote itself: in a path git merged itself, the lines of the
+    merge's text that git's text lacks (a path changed only by deletions, or a binary one, maps to
+    []); in a conflicted or reviewed path, the lines that neither side nor git's merge (outside its
+    hunks) has. Paths with nothing of the merger's own are left out."""
+    tree, out = _tree(git, merge), {}
+    for path in sorted(set(tree) | set(snap.index) | set(snap.conflicts)):
+        row = snap.conflicts.get(path)
+        if row is None:
+            if tree.get(path) == snap.index.get(path):
+                continue
+            old = set(_lines(_blob_text(git, snap.index.get(path))))
+            out[path] = [l for l in _lines(_show(git, merge, path)) if l not in old]
+            continue
+        if path not in tree:
+            continue
+        known = set()
+        for s in ("1", "2", "3"):
+            known |= set(_lines(_blob_text(git, row["stages"].get(s))))
+        known |= set(_lines(row.get("text") or ""))
+        new = [l for l in _lines(_show(git, merge, path)) if l.strip() and l not in known]
+        if new:
+            out[path] = new
+    return out

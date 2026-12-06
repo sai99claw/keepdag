@@ -1,5 +1,7 @@
-"""Issue #67: the merge step that brings main into an integration branch - git's own merge, the
-merger agent's resolution of the conflicts, and the deterministic audit of that resolution."""
+"""Issue #67 / #74: the merge step that brings main into an integration branch - git's own merge, the
+merger agent's resolution of the conflicts, the checks of the merge commit (its parents, no conflict
+markers), the tickets' own tests on it (#74), and the line audit, which since #74 only reports what
+the merger changed beyond git's merge."""
 
 import json
 import os
@@ -40,7 +42,9 @@ GROUP_ROUTE = '    "POST /api/me/drop",\n'
 
 
 class MergeAuditUnits(GitIsolatedCase):
-    """merging.start / finish / audit on a small repo: main and int/g1 change one file each way."""
+    """merging.start / finish / check / audit on a small repo: main and int/g1 change one file each
+    way. Since #74 merging.audit's lines are findings recorded on the merge's event, not a
+    refusal: the tests named `..._is_reported` pin what it reports (before #74 they were refusals)."""
 
     def setUp(self):
         super().setUp()
@@ -100,21 +104,21 @@ class MergeAuditUnits(GitIsolatedCase):
         self.assertIn("t/test_c.py", snap.conflicts)
         self.assertEqual(self.resolve(snap, {"t/test_c.py": self.TUPLE % "    \"group_line\",\n    \"main_line\",\n"}), [])
 
-    def test_a_line_from_neither_side_is_refused(self):
+    def test_a_line_from_neither_side_is_reported(self):
         snap = self.tuple_conflict()
         found = self.resolve(snap, {"t/test_c.py": self.TUPLE % "    \"group_line\",\n    \"invented\",\n"})
         self.assertEqual(len(found), 1, found)
         self.assertIn("t/test_c.py: conflict hunk 1 has 1 line(s) from neither side", found[0])
         self.assertIn("invented", found[0])
 
-    def test_a_change_outside_the_conflict_hunks_is_refused(self):
+    def test_a_change_outside_the_conflict_hunks_is_reported(self):
         snap = self.tuple_conflict()
         found = self.resolve(snap, {"t/test_c.py": "NAMES = (\n    \"changed\",\n    \"group_line\",\n"
                                                    "    \"main_line\",\n)\n"})
         self.assertEqual(len(found), 1, found)
         self.assertIn("t/test_c.py: the text outside the conflict hunks is not git's own merge result", found[0])
 
-    def test_a_change_to_a_file_git_merged_itself_is_refused(self):
+    def test_a_change_to_a_file_git_merged_itself_is_reported(self):
         self.sides({"t/test_c.py": self.TUPLE % "", "app.py": "x = 1\n"},
                    {"t/test_c.py": self.TUPLE % "    \"main_line\",\n"},
                    {"t/test_c.py": self.TUPLE % "    \"group_line\",\n"})
@@ -131,10 +135,67 @@ class MergeAuditUnits(GitIsolatedCase):
     def test_a_commit_beyond_the_merge_is_refused(self):
         snap = self.tuple_conflict()
         self.assertEqual(self.resolve(snap, {"t/test_c.py": self.TUPLE % "    \"group_line\",\n    \"main_line\",\n"}), [])
+        self.assertEqual(merging.check(self.g, self.g.sha("HEAD"), snap), [])
         head = self.commit({"other.txt": "x\n"})
         found = merging.audit(self.g, head, snap)
         self.assertEqual(len(found), 1)
         self.assertIn("is not one merge commit of", found[0])
+        # #74: still a hard requirement of the gate (merging.check), not only a finding
+        found = merging.check(self.g, head, snap)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("is not one merge commit of the group head %s and main %s" % (self.ours[:12], self.main[:12]),
+                      found[0])
+
+    # ---- #74: the gate's own checks; where the merger edited is information
+
+    MIGRATION = "MIGRATIONS = [\n    \"_V50\",\n%s]\n"
+
+    def migration_conflict(self):
+        """Both sides add migration _V51 (issue #74's case); the version constant VERSION = 51 in
+        lib.sh, which neither side's hunk covers, must become 52 when one side is renumbered."""
+        self.sides({"db/migrations.py": self.MIGRATION % "", "lib.sh": "VERSION=50\nOTHER=1\n",
+                    "t/test_db.py": "WANT = 50\n"},
+                   {"db/migrations.py": self.MIGRATION % "    \"_V51\",  # main: bank\n",
+                    "lib.sh": "VERSION=51\nOTHER=1\n", "t/test_db.py": "WANT = 51\n"},
+                   {"db/migrations.py": self.MIGRATION % "    \"_V51\",  # group: persona\n",
+                    "lib.sh": "VERSION=51\nOTHER=1\n", "t/test_db.py": "WANT = 51\n"})
+        return self.conflict()
+
+    def test_74_a_renumbering_outside_the_hunks_passes_the_checks_and_is_recorded(self):
+        snap = self.migration_conflict()
+        self.write("db/migrations.py", self.MIGRATION % "    \"_V51\",  # main: bank\n    \"_V52\",  # group: persona\n")
+        self.write("lib.sh", "VERSION=52\nOTHER=1\n")
+        self.write("t/test_db.py", "WANT = 52\n")
+        self.assertEqual(merging.finish(self.g, snap), [])
+        head = self.g.sha("HEAD")
+        self.assertEqual(merging.check(self.g, head, snap), [], "parents and markers are all the gate checks")
+        self.assertEqual(git(self.tmp, "rev-list", "--parents", "-n1", head).split()[1:], [self.ours, self.main])
+        found = merging.audit(self.g, head, snap)
+        self.assertTrue(any(f.startswith("lib.sh: changed outside the conflicts") for f in found), found)
+        edits = merging.own_edits(self.g, head, snap)
+        self.assertEqual(edits["lib.sh"], ["VERSION=52"])
+        self.assertEqual(edits["t/test_db.py"], ["WANT = 52"])
+        self.assertIn('    "_V52",  # group: persona', edits["db/migrations.py"])
+
+    def test_74_markers_left_in_a_file_the_merger_changed_fail_the_check(self):
+        snap = self.migration_conflict()
+        self.write("db/migrations.py", self.MIGRATION % "    \"_V51\",  # main: bank\n    \"_V52\",  # group: persona\n")
+        self.assertEqual(merging.finish(self.g, snap), [])
+        self.write("lib.sh", "<<<<<<< HEAD\nVERSION=52\n=======\nVERSION=51\n>>>>>>> main\n")
+        git(self.tmp, "commit", "-q", "--amend", "-a", "--no-edit")
+        self.assertEqual(merging.check(self.g, self.g.sha("HEAD"), snap), ["conflict markers are left in lib.sh"])
+
+    def test_74_hold_leaves_a_clean_merge_uncommitted(self):
+        self.sides({"a.txt": "a\n", "b.txt": "b\n"}, {"a.txt": "main\n"}, {"b.txt": "group\n"})
+        kind, snap = merging.start(self.g, self.main, hold=True)
+        self.assertEqual(kind, "held")
+        self.assertEqual(snap.conflicts, {})
+        self.assertEqual(git(self.tmp, "rev-parse", "HEAD"), self.ours, "nothing is committed yet")
+        self.assertEqual(merging.finish(self.g, snap), [])
+        self.assertEqual(merging.check(self.g, self.g.sha("HEAD"), snap), [])
+        self.assertEqual(merging.own_edits(self.g, self.g.sha("HEAD"), snap), {})
+        kind, sha = merging.start(self.g, self.main, hold=True)
+        self.assertEqual((kind, sha), ("clean", self.g.sha("HEAD")), "already up to date: nothing to hold")
 
     def test_conflict_markers_left_are_not_committed(self):
         snap = self.tuple_conflict()
@@ -162,7 +223,7 @@ class MergeAuditUnits(GitIsolatedCase):
         stable = [p for p in merging.parse(text)[0::2]]
         self.assertIn("        self.assertEqual(len(ROUTES), 109)\n", stable[-1])
 
-    def test_63_a_counter_only_git_merged_may_not_change(self):
+    def test_63_a_changed_counter_only_git_merged_is_reported(self):
         snap = self.route_conflict()
         text = self.routes([MAIN_DOC, GROUP_DOC], [MAIN_ROUTE, GROUP_ROUTE], 110, 150)
         found = self.resolve(snap, {"demo/test_routes.py": text.replace("GET_ROUTES), 40", "GET_ROUTES), 41")})
@@ -177,7 +238,7 @@ class MergeAuditUnits(GitIsolatedCase):
             [MAIN_ROUTE, GROUP_ROUTE], 110, 150)})
         self.assertEqual(found, [])
 
-    def test_63_a_new_assertion_in_a_hunk_is_refused(self):
+    def test_63_a_new_assertion_in_a_hunk_is_reported(self):
         snap = self.route_conflict()
         text = self.routes([MAIN_DOC, GROUP_DOC], [MAIN_ROUTE, GROUP_ROUTE], 110, 150)
         text = text.replace("    \"POST /api/me/drop\",\n", "    \"POST /api/me/drop\",\n    \"POST /api/new\",\n")
@@ -206,7 +267,7 @@ class MergeAuditUnits(GitIsolatedCase):
         snap = self.counter_conflict()
         self.assertEqual(self.resolve(snap, {"t/test_n.py": self.COUNTER % 8}), [])
 
-    def test_a_number_in_a_hunk_that_is_not_the_sum_is_refused(self):
+    def test_a_number_in_a_hunk_that_is_not_the_sum_is_reported(self):
         snap = self.counter_conflict()
         found = self.resolve(snap, {"t/test_n.py": self.COUNTER % 9})
         self.assertEqual(len(found), 1, found)
@@ -216,7 +277,7 @@ class MergeAuditUnits(GitIsolatedCase):
 
     CALLS = "CHECKS = (\n    check(a, 1),\n%s)\n"
 
-    def test_an_arbitrary_number_on_a_line_one_side_added_is_refused(self):
+    def test_an_arbitrary_number_on_a_line_one_side_added_is_reported(self):
         # the merger turns the group's new `check(x, 5)` into 6: main applied no step in this file
         self.sides({"t/test_c.py": self.CALLS % ""}, {"t/test_c.py": self.CALLS % "    check(m, 2),\n"},
                    {"t/test_c.py": self.CALLS % "    check(x, 5),\n"})
@@ -231,7 +292,7 @@ class MergeAuditUnits(GitIsolatedCase):
         self.assertIn("ours' 'check(x, 5),'", found[0])
         self.assertIn("theirs changed no counter in this file", found[0])
 
-    def test_63_prose_shifted_by_a_step_the_other_side_did_not_take_is_refused(self):
+    def test_63_prose_shifted_by_a_step_the_other_side_did_not_take_is_reported(self):
         snap = self.route_conflict()
         found = self.resolve(snap, {"demo/test_routes.py": self.routes(
             [MAIN_DOC, GROUP_DOC.replace("(108 -> 109, 148 -> 149)", "(110 -> 111, 150 -> 151)")],
@@ -244,7 +305,7 @@ class MergeAuditUnits(GitIsolatedCase):
 
     # ---- a line both sides changed the same way (git took it once): only the sum
 
-    def test_63_a_bumped_counter_may_only_become_the_sum(self):
+    def test_63_a_bumped_counter_other_than_the_sum_is_reported(self):
         snap = self.route_conflict()
         found = self.resolve(snap, {"demo/test_routes.py": self.routes(
             [MAIN_DOC, GROUP_DOC], [MAIN_ROUTE, GROUP_ROUTE], 111, 150)})
@@ -252,7 +313,7 @@ class MergeAuditUnits(GitIsolatedCase):
         self.assertIn("self.assertEqual(len(ROUTES), 111)", found[0])
         self.assertIn("self.assertEqual(len(ROUTES), 110)", found[0])
 
-    def test_a_bumped_line_without_one_base_line_of_its_shape_may_not_change(self):
+    def test_a_changed_bumped_line_without_one_base_line_of_its_shape_is_reported(self):
         tail = "\n\n\n\nX = %d\nY = 0\nX = 1\n"
         self.sides({"t/test_c.py": self.TUPLE % "" + tail % 1},
                    {"t/test_c.py": self.TUPLE % "    \"main_line\",\n" + tail % 2},
@@ -294,7 +355,7 @@ class MergeAuditUnits(GitIsolatedCase):
         self.assertEqual(self.resolve(snap, {}), [])
         self.assertEqual(git(self.tmp, "show", "HEAD:t/test_n.py"), "N = 109\nM = 1")
 
-    def test_a_review_refuses_any_other_number(self):
+    def test_a_review_reports_any_other_number(self):
         kind, snap = self.bumped_clean("t/test_n.py")
         found = self.resolve(snap, {"t/test_n.py": "N = 111\nM = 1\n"})
         self.assertEqual(len(found), 1, found)
@@ -391,9 +452,14 @@ class MergerLoop(LoopCase):
         self.assertEqual(self.runs("merger"), 1)
         self.assertEqual(self.runs("fixer"), 0, "a main-moved round runs no fixer agent")
         self.assertEqual(g["fix_round"], 1)
-        self.assertTrue(any("by the merger (attempt 1), audit passed" in e for e in self.events(g)), self.events(g))
+        self.assertTrue(any("by the merger (attempt 1); the tickets' tests passed (1 id(s))" in e
+                            for e in self.events(g)), self.events(g))
+        row = next(h for h in g["history"] if "by the merger (attempt 1)" in h.get("event", ""))
+        self.assertEqual((row["tests"], row["conflicts"], row["findings"]), ("green", ["app.txt"], []), row)
+        self.assertIn("## The tests that decide your merge", self.prompt(1))
+        self.assertIn("- #1: case_1", self.prompt(1))
         self.assertIn("- app.txt", self.prompt(1))
-        self.assertNotIn("Your last attempt was refused", self.prompt(1))
+        self.assertNotIn("Your last attempt did not pass", self.prompt(1))
         self.assertTrue(os.path.isfile(os.path.join(self.tmp, "wt", "runs", "fix", "g1", "r1", "merge-1",
                                                     "git-merge.json")))
 
@@ -402,28 +468,64 @@ class MergerLoop(LoopCase):
         self.assertEqual(self.state(1), "landed", g.get("history"))
         self.assertEqual(git(self.proj, "show", "main:app.txt"), "worker\nmain")
 
-    def test_a_refused_merge_is_tried_once_more_with_the_refusal(self):
-        g = self.run_group(["invent", "union"])
+    def test_74_a_line_from_neither_side_is_no_refusal_when_the_tickets_tests_pass(self):
+        """Before #74 (D-132) this merge was refused for its invented line; now the tickets' own tests
+        decide, and the audit's finding is recorded on the merge's event."""
+        g = self.run_group(["invent"])
+        self.assertEqual(self.state(1), "landed", g.get("history"))
+        self.assertEqual(self.runs("merger"), 1)
+        row = next(h for h in g["history"] if "by the merger (attempt 1)" in h.get("event", ""))
+        self.assertIn("app.txt: conflict hunk 1 has 1 line(s) from neither side", " ".join(row["findings"]))
+        self.assertEqual(row["edited"], ["app.txt"])
+
+    def test_a_merge_whose_tickets_tests_fail_is_tried_once_more_with_them(self):
+        """#74 (replaces D-132's refused-then-retried test): the first merge breaks ticket #1's
+        acceptance case; the merger runs again with the failing ticket and test in front of it."""
+        self.env["FAKE_MERGER_FILES"] = json.dumps({"impl_1.txt": "bad"})
+        g = self.run_group(["files", "union"])
         self.assertEqual(self.state(1), "landed", g.get("history"))
         self.assertEqual(self.runs("merger"), 2)
-        self.assertTrue(any(e.startswith("merge of main") and e.endswith("refused (attempt 1)")
+        self.assertTrue(any(e.startswith("merge of main") and e.endswith("failed its checks (attempt 1)")
                             for e in self.events(g)), self.events(g))
-        self.assertIn("Your last attempt was refused", self.prompt(2))
-        self.assertIn("invented line", self.prompt(2))
+        self.assertIn("Your last attempt did not pass", self.prompt(2))
+        self.assertIn("the tickets' own tests fail on your merge", self.prompt(2))
+        self.assertIn("#1 fails on the merge:", self.prompt(2))
+        self.assertIn("case_1.T1Acceptance.test_it (fail)", self.prompt(2))
         self.assertTrue(git(self.proj, "rev-parse", "refs/devloop/refused/g1-r1-merge1"))
+        self.assertEqual(git(self.proj, "show", "main:impl_1.txt"), "ok")
 
-    def test_two_refusals_page_the_main_session(self):
-        g = self.run_group(["invent"])
+    def test_tickets_tests_failing_twice_page_the_main_session(self):
+        """#74 (replaces D-132's two-refusals test): both merges fail ticket #1's case: one page for
+        the main session naming the ticket, its failing test and the kept merges."""
+        self.env["FAKE_MERGER_FILES"] = json.dumps({"impl_1.txt": "bad"})
+        g = self.run_group(["files"])
         self.assertEqual(g["state"], "stuck")
         self.assertEqual(self.state(1), "merged")
         self.assertEqual(self.runs("merger"), 2)
         row = self.page()
         self.assertEqual(row.get("audience"), "main")
-        self.assertIn("refused 2 times", row["text"])
-        self.assertIn("app.txt: conflict hunk 1 has 1 line(s) from neither side", row["text"])
+        self.assertIn("the tickets' own tests failed on the merger's merge 2 times: #1 (case_1.T1Acceptance.test_it)",
+                      row["text"])
+        self.assertIn("#1 fails on the merge:\n  - case_1.T1Acceptance.test_it (fail)", row["text"])
         self.assertIn("refs/devloop/refused/g1-r1-merge2", row["text"])
+        self.assertIn("move int/g1 to it", row["text"])
         self.assertEqual([o["action"] for o in row["options"]], ["group-ready", "group-cancel"])
         self.assertTrue(self.lacks_main(), "int/g1 is back on its head from before the merge")
+        kept = git(self.proj, "rev-parse", "refs/devloop/refused/g1-r1-merge2")
+        self.assertEqual(git(self.proj, "show", "%s:impl_1.txt" % kept), "bad", "the failing merge is kept")
+
+    def test_74_a_test_red_before_the_merge_is_reported_and_does_not_block(self):
+        """A unit test of ticket #1 that is red on int/g1 before the merge (and on the merge, the same
+        way) is named on the merge's event and does not stop it."""
+        self.env["FAKE_WORKER_FILES"] = json.dumps({"app.txt": "worker\n",
+                                                     "tests/test_unit_1.py": "# red in trees [\"fix-\", \"mergebase-\"]\n"})
+        g = self.run_group(["union"])
+        row = next(h for h in g["history"] if "by the merger (attempt 1)" in h.get("event", ""))
+        self.assertEqual(row["tests"], "green", row)
+        self.assertEqual(row["red_before_merge"], ["test_unit_1"], row)
+        self.assertIn("red before the merge too, not counted: test_unit_1", row["event"])
+        self.assertEqual(self.runs("merger"), 1)
+        self.assertFalse(self.lacks_main())
 
     def test_a_semantic_conflict_pages_the_main_session_at_once(self):
         g = self.run_group(["semantic"])
@@ -447,6 +549,63 @@ class MergerLoop(LoopCase):
         self.assertEqual(self.state(1), "landed")
         self.assertIn("keep both lines, worker first", self.prompt(1))
         self.assertEqual(git(self.proj, "show", "main:app.txt"), "worker\nmain")
+
+
+class RulingLoop(LoopCase):
+    """Issue #74's case end to end: main and the group both add migration V51 and both set
+    VERSION=51 in lib.sh (git takes that line once, outside any hunk). The merger first reports a
+    semantic conflict; the main session's ruling renumbers the group's migration to V52 and bumps
+    VERSION to 52 - an edit outside the conflict hunks, which D-132's audit refused. Now the merge
+    stands because ticket #1's own tests pass on it."""
+
+    def setUp(self):
+        super().setUp()
+        for key in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            self.env.pop(key)
+        os.makedirs(os.path.join(self.proj, "db"))
+        with open(os.path.join(self.proj, "db", "migrations.txt"), "w") as fh:
+            fh.write("V50\n")
+        with open(os.path.join(self.proj, "lib.sh"), "w") as fh:
+            fh.write("VERSION=50\nOTHER=1\n")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "migrations")
+        self.env["FAKE_WORKER_FILES"] = json.dumps({"db/migrations.txt": "V50\nV51 persona\n",
+                                                    "lib.sh": "VERSION=51\nOTHER=1\n"})
+        self.env["FAKE_MAIN_DURING_FULL"] = json.dumps({"db/migrations.txt": "V50\nV51 bank\n",
+                                                        "lib.sh": "VERSION=51\nOTHER=1\n"})
+        self.env["FAKE_MERGER_FILES"] = json.dumps({"db/migrations.txt": "V50\nV51 bank\nV52 persona\n",
+                                                    "lib.sh": "VERSION=52\nOTHER=1\n"})
+
+    def prompt(self):
+        with open(os.path.join(self.tmp, "wt", "runs", "fix", "g1", "r1", "merge-1", "prompt.md")) as fh:
+            return fh.read()
+
+    def test_a_ruling_that_edits_outside_the_hunks_lands_when_the_tickets_tests_pass(self):
+        self.add(1)
+        self.plan(worker={"1": ["write_files"]}, merger={"g1": ["semantic", "files"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.snap().groups["g1"]["state"], "stuck")
+        ruling = "renumber the group's migration to V52 and set VERSION=52 in lib.sh"
+        res = self.run_py("tickets.py", "ready", "g1", "--note", ruling)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        g = self.snap().groups["g1"]
+        self.assertEqual(self.state(1), "landed", [h.get("event") for h in g.get("history") or []])
+        self.assertIn(ruling, self.prompt())
+        self.assertIn("every edit it names is yours to make", self.prompt())
+        self.assertEqual(git(self.proj, "show", "main:lib.sh"), "VERSION=52\nOTHER=1")
+        self.assertEqual(git(self.proj, "show", "main:db/migrations.txt"), "V50\nV51 bank\nV52 persona")
+        row = next(h for h in g["history"] if "by the merger (attempt 1)" in h.get("event", ""))
+        self.assertEqual(row["tests"], "green")
+        self.assertIn("lib.sh", row["edited"])
+        self.assertIn("lib.sh: changed outside the conflicts (git merged this path itself)", row["findings"])
+        merge = git(self.proj, "log", "--merges", "--format=%H", "-n1", "main")
+        parents = git(self.proj, "rev-list", "--parents", "-n1", merge).split()[1:]
+        self.assertEqual(len(parents), 2, "the merge's parents are the group head and main")
+        self.assertEqual(git(self.proj, "show", "%s:lib.sh" % parents[1]), "VERSION=51\nOTHER=1")
+        self.assertIn("V51 persona", git(self.proj, "show", "%s:db/migrations.txt" % parents[0]))
 
 
 class ReviewLoop(LoopCase):
@@ -485,19 +644,22 @@ class ReviewLoop(LoopCase):
         self.assertNotIn("diff3", prompt, "no conflict hunks to explain")
         self.assertIn("## What earlier agents learned", prompt)
         self.assertIn("Role memory: merger", prompt)
-        self.assertTrue(any("reviewed by the merger (attempt 1), audit passed" in h.get("event", "")
+        self.assertTrue(any("reviewed by the merger (attempt 1); the tickets' tests passed" in h.get("event", "")
                             for h in g.get("history") or []), g.get("history"))
 
-    def test_a_review_that_sets_another_number_is_refused(self):
+    def test_a_review_that_sets_another_number_is_reported_not_refused(self):
+        """Before #74 (D-132) this was refused for its number; now the tickets' own tests decide (they
+        pass here), and the number off the sum is a finding on the merge's event."""
         self.env["FAKE_MERGER_FILES"] = json.dumps({"tests/test_count.py": "COUNT = 111\n"})
         self.add(1)
         self.plan(worker={"1": ["write_files"]}, merger={"g1": ["files"]})
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)
-        rows = [r for r in self.snap().inbox.values() if r["kind"] == "decision"]
-        self.assertEqual(len(rows), 1, self.snap().inbox)
-        self.assertEqual(rows[0].get("audience"), "main")
-        self.assertIn("COUNT = 111", rows[0]["text"])
+        g = self.snap().groups["g1"]
+        self.assertEqual(self.state(1), "landed", g.get("history"))
+        self.assertNotIn("decision", self.inbox_kinds())
+        row = next(h for h in g["history"] if "reviewed by the merger" in h.get("event", ""))
+        self.assertIn("COUNT = 111", " ".join(row["findings"]))
 
 
 INV = '''"""Inventory.

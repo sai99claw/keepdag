@@ -60,6 +60,19 @@ All notable changes to KeepDAG are recorded here. The format follows
   runs once more. A transient failure is not parked or paged and the command runs again; a second
   login failure parks and pages, the page saying so. `actl doctor` prints one row naming the
   method (probe or retry) per chain command, or that it is off.
+- Merge gate by the tickets' own tests (#74): a merge of main into an integration branch reaches the
+  regression only after every merged ticket of the group has its acceptance cases (`cases.run`) and
+  the unit ids its issuer's last gate ran (new ticket field `unit_ids`) pass on the merged result.
+  A red that was already red on the group head before the merge is reported and not counted (#64's
+  reading). A failing merge goes back to the merger once with the failing tickets and tests as
+  feedback; a second failure pages the main session with the tickets, the tests and the kept ref.
+  The merger's own edits that hit `hard_block` page the main session.
+- `devloop.merge_tests_clean` (default true): a merge git makes cleanly is gated by the same tests;
+  one that fails them goes to the merger. Such a merge in a fix round is not counted (auto_fixer
+  exit 7).
+- With `devloop.groups_in_parallel` false, main is merged into a group's integration branch before
+  its first ticket starts (#75), as a group job of kind `merge` (`auto_fixer --merge-main SHA`); a
+  merge that paged holds the group's tickets until `actl tickets ready gN [--note ...]`.
 
 ### Fixed
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
@@ -88,6 +101,11 @@ All notable changes to KeepDAG are recorded here. The format follows
   records it drops. A run with no such page open writes nothing to the pool.
 - `actl tickets login-ok <name>` on a name that waits for no login or credit closes its stale
   `login-`, `credit-` and `human-` pages and says so, instead of only answering "not waiting" (#79).
+- A correct merge that followed the main session's ruling was refused when the ruling's edit lay
+  outside the conflict hunks (a renumbered migration, a bumped version), so `actl tickets ready gN
+  --note` could not succeed (#74). D-132's line audit is now recorded on the merge's event as
+  findings only; the merge stands on a real two-parent merge commit with no conflict markers and on
+  the tickets' own tests.
 
 ## [0.1.0] - 2026-12-05
 

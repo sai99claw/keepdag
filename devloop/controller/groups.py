@@ -4,7 +4,7 @@ and the one write every group state change goes through (set_group)."""
 import os
 import sys
 
-from core import cases, chain, merging, osx, pages, ticketlock
+from core import cases, chain, merging, mergegate, osx, pages, ticketlock
 from core.gitx import Git
 from core.pool import GROUP_STATES, close_pages, event, page_in, set_group_state
 
@@ -111,8 +111,10 @@ class GroupsMixin:
         """Merge main into a waiting integration branch (any state but landed, cancelled or
         verified, no job, branch exists): a fast-forward when the branch has nothing of its own,
         else a merge commit; one event naming main's sha. A clean merge changes no state and no
-        fix round. A main sha already tried on this group (`main_tried`) is not tried again.
-        Returns True when the branch still lacks main because of a conflict."""
+        fix round - unless its tickets' tests must run first (gate_clean, #74): then nothing is
+        merged here and the merge step merges it (kind "gate"). A main sha already tried on this
+        group (`main_tried`, with `main_how` the kind) is not tried again. Returns True when the
+        branch still lacks main because of a conflict, a review or such a gate."""
         if g.get("state") in ("landed", "cancelled", "verified") or g.get("job") or not g.get("branch"):
             return False
         head, main_sha = self.repo.sha("refs/heads/" + g["branch"]), self.repo.sha(self.cfg.main_branch)
@@ -120,11 +122,25 @@ class GroupsMixin:
             return False
         if g.get("main_tried") == main_sha:
             return True                         # this main conflicted before
-        kind, _ = self.merge_main(g, head, main_sha)
+        kind, _ = self.merge_main(g, head, main_sha, hold=self.gate_clean(g))
         if kind == LOST:
             return False                        # the branch moved: not tried; the next tick looks again
-        self.set_group(g["id"], None, self.main_event(kind, main_sha, g["branch"]), main_tried=main_sha)
-        return kind in ("conflict", "review")
+        self.set_group(g["id"], None, self.main_event(kind, main_sha, g["branch"]), main_tried=main_sha,
+                       main_how=kind)
+        return kind in ("conflict", "review", "gate")
+
+    def gate_clean(self, g, snap=None):
+        """#74: True when a clean merge of main into g's branch must not be committed by the
+        controller's tick but by the merge step, which runs the merged tickets' own tests on it
+        first: devloop.merge_tests_clean is on, the phase runs a fixer (the merge step), the group
+        has a merged ticket with a test id to run (mergegate.plan), and it is not an open group
+        while groups run in parallel (such a group keeps following main as before: no merge step
+        runs for it before its regression)."""
+        if not self.cfg.merge_tests_clean or not self.rules.fixer:
+            return False
+        if g.get("state") == "open" and self.parallel_now():
+            return False
+        return bool(mergegate.plan(self.cfg, snap or self.pool.snapshot(), g["id"]))
 
     def main_wait(self, g):
         """'<branch> to contain <main> <sha12> (<main> conflicts with it)' when the group's branch
@@ -134,6 +150,9 @@ class GroupsMixin:
         head, main_sha = self.repo.sha("refs/heads/" + g["branch"]), self.repo.sha(self.cfg.main_branch)
         if not head or not main_sha or g.get("main_tried") != main_sha or self.repo.is_ancestor(main_sha, head):
             return None
+        if g.get("main_how") == "gate":
+            return "%s to contain %s %s (the merge step merges it and runs the tickets' tests first)" % (
+                g["branch"], self.cfg.main_branch, main_sha[:12])
         return "%s to contain %s %s (%s conflicts with it)" % (g["branch"], self.cfg.main_branch, main_sha[:12],
                                                                self.cfg.main_branch)
 
@@ -142,27 +161,30 @@ class GroupsMixin:
         what = {"ff": "fast-forwarded %s to it" % branch, "merged": "merged it into %s" % branch,
                 "conflict": "it conflicts with %s; not merged" % branch,
                 "review": "git merges it into %s but takes a test line both sides changed the same way once; "
-                          "not merged, the merger reviews it" % branch}[kind]
+                          "not merged, the merger reviews it" % branch,
+                "gate": "git merges it into %s cleanly; not merged here, the merge step merges it and runs the "
+                        "merged tickets' own tests on it first (#74)" % branch}[kind]
         return "main moved to %s: %s" % (main_sha[:12], what)
 
-    def merge_main(self, g, head, main_sha):
+    def merge_main(self, g, head, main_sha, hold=False):
         """Bring main_sha into g's branch at `head`. Returns ("ff", main_sha) when head is an
         ancestor of main, ("merged", sha) for a clean merge commit (made as devloop in the
         throwaway detached worktree <worktrees>/main-<gid>, never set up, always removed),
         ("conflict", None), ("review", None) when git's clean merge takes a test line both sides
         changed the same way (core.merging.start; issue #67: the merge step's merger reviews it, so
-        nothing is merged here), or (LOST, None) when the branch moved under the compare-and-swap.
-        Only the branch ref changes; the caller records the event."""
+        nothing is merged here), ("gate", None) for a clean merge when `hold` (#74: the merge step
+        merges it and runs the tickets' tests first), or (LOST, None) when the branch moved under
+        the compare-and-swap. Only the branch ref changes; the caller records the event."""
         if self.repo.is_ancestor(head, main_sha):
             return ("ff", main_sha) if self.repo.move_ref(g["branch"], main_sha, head) else (LOST, None)
         tree = os.path.join(self.cfg.worktree_root, "main-" + g["id"])
         try:
             self.repo.detached(tree, head, root=self.cfg.worktree_root)
             t = Git(tree)
-            kind, _got = merging.start(t, main_sha, review=self.review_paths())
+            kind, _got = merging.start(t, main_sha, review=self.review_paths(), hold=hold)
             if kind != "clean":
                 t.run("merge", "--abort", check=False)
-                return ("review" if kind == "review" else "conflict"), None
+                return {"review": "review", "held": "gate"}.get(kind, "conflict"), None
             new = t.sha("HEAD")
             if not new or new == head:
                 return "conflict", None
@@ -218,7 +240,10 @@ class GroupsMixin:
 
     def open_stays(self, data, g):
         """An open group stays open while a member runs, a ready member can still start, or a
-        stuck member holds it (chain.stuck_holds, D-097)."""
+        stuck member holds it (chain.stuck_holds, D-097), or (#75) while main is merged into its
+        branch before its tickets start (its merge job, or the page that merge left)."""
+        if g.get("job") or g.get("merge_wait"):
+            return True
         for i in g.get("members") or []:
             t = data.tickets.get(i) or {}
             if t.get("state") == "running":

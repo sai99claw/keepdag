@@ -104,7 +104,7 @@ if cmd == "run" and os.environ.get("FAKE_RUN_TIMEOUTS"):
         fh.write("%s %s\n" % ("red" if os.path.basename(os.getcwd()).startswith("red-t") else
                                "cases" if any(i.startswith("case_") for i in ids) else "ids",
                                os.environ.get("KEEPDAG_TEST_TIMEOUT")))
-if cmd == "run" and not any(i.startswith("case_") for i in ids):   # #109: a regression's rerun of failed ids
+if cmd == "run" and (not ids or not all(i.startswith("case_") for i in ids)):   # #109: a regression's rerun of failed ids (#74: mixed with case ids in a merge gate)
     if os.environ.get("FAKE_RUN_IDS"):
         with open(os.environ["FAKE_RUN_IDS"], "a") as fh:
             fh.write(" ".join(ids) + "\n")
@@ -132,6 +132,10 @@ if cmd == "run" and not any(i.startswith("case_") for i in ids):   # #109: a reg
                 for line in text.splitlines():
                     if line.startswith("# sleeps "):   # #59: a slow test (the affected run's time limit stops it)
                         time.sleep(float(line[len("# sleeps "):]))
+                    if line.startswith("# red in trees "):   # #74: `["<prefix>", ...]`: red in a folder named so
+                        here = os.path.basename(os.getcwd())
+                        if any(here.startswith(p) for p in json.loads(line[len("# red in trees "):])):
+                            return {"id": i, "status": "fail", "message": "AssertionError: red in " + here}
                     if line.startswith("# unmeasured"):   # #59: the run cannot measure (rc 2)
                         sys.exit(2)
                     if line.startswith("# did not run while "):   # #59: `["<path>", "<text>"]`: no answer while <path> has <text>
@@ -156,7 +160,7 @@ if cmd == "run" and not any(i.startswith("case_") for i in ids):   # #109: a reg
                 return {"id": i, "status": "fail" if "FAIL" in text else "pass"}
         return {"id": i, "status": "error", "message": "unknown id"}
 
-    rows = [rerun_row(i) for i in ids]
+    rows = [case_row(i) if i.startswith("case_") else rerun_row(i) for i in ids]
     json.dump({"schema": 1, "ids": rows, "environment_suspect": []}, open(os.path.join(out, "result.json"), "w"))
     sys.exit(1 if any(r["status"] in ("fail", "error") for r in rows) else 0)
 # #199: $KEEPDAG_ROOT/.red-unmeasured holds one letter per red check; 'u' makes that red check unmeasured (exit 2)

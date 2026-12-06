@@ -4,17 +4,22 @@
 Started only by ticket_controller, once per fix round (the controller counts rounds and re-runs
 regression afterwards). Two kinds of red:
 
-  * main moved: the branch cannot fast-forward main any more (the controller merges clean moves
-    itself, so this is a conflict). Issue #67: the merge step (merge_main) brings main in before
-    anything else, in any round whose branch lacks main: git's own merge, committed as it is when
-    clean; on a conflict a merger agent resolves only the conflict hunks and core.merging.audit
-    checks its merge commit against git's own merge (outside the hunks git's text, inside each
-    hunk only either side's lines or their numeric-only variants). A refused merge is tried once
-    more with the refusal as feedback; a second refusal, a merger that judges the conflict
-    semantic, or a merge git refuses for another reason is a decision page for the main session
-    (audience "main": no notify push) and exit 3. A round from a main-moved report ends after the
-    merge (no fixer agent); a red round's fixer starts after it, so the fixer's audit never sees
-    the merge.
+  * main moved: the branch cannot fast-forward main any more (the controller merged it itself only
+    when it was clean and needed no test run, so this is a conflict, a review, or a clean merge
+    whose tickets' tests must run first, #74). Issue #67 / #74: the merge step (merge_main) brings
+    main in before anything else, in any round whose branch lacks main: git's own merge; the
+    merger agent resolves a conflict (editing wherever the resolution needs, inside the hunks or
+    not); every merge of a group with merged tickets (a clean one with devloop.merge_tests_clean)
+    stands only once it is one merge commit of the branch head and main without conflict markers
+    and each merged ticket's own tests pass on it (core.mergegate: its acceptance cases and the
+    unit tests its pre-merge gate ran; a test red on the branch head before the merge does not
+    count). A merge that fails is tried once more with the failing tickets' tests as feedback; a
+    second failure, a merger that judges the conflict semantic, a merger whose own edits touch
+    hard_block, tests that give no verdict, or a merge git refuses for another reason is a
+    decision page for the main session (audience "main": no notify push) and exit 3. A round from
+    a main-moved report ends after the merge (no fixer agent; exit 7 when it was git's own clean
+    merge: the round is not counted); a red round's fixer starts after it, so the fixer's audit
+    never sees the merge.
   * tests red: a fixer agent gets the red list, the group's tickets and what each changed, and
     commits fixes on the integration branch. It fixes by the tickets' current content: a merged
     ticket is frozen and cannot be revised. It only makes tests that passed before and fail now
@@ -74,7 +79,15 @@ in `decision` / `blocked`: only the user can decide (already reported as a decis
 running fixer is stopped and its cost recorded with outcome "interrupted") · 5 stepped aside: another
 fixer of the group holds the lock, or this round is no longer current; nothing was done · 6 the
 branch moved past the sha the round's report measured before any agent of the round committed:
-verify again.
+verify again · 7 (#74) a main-moved round whose merge was git's own, clean and with its tickets' tests
+green: no agent ran, the round is not counted, verify again.
+
+auto_fixer --group gK --merge-main SHA (#75): not a fix round. Before the tickets of an open group
+start (devloop.groups_in_parallel false, the group's turn has come), merge main SHA into its
+integration branch by the same merge step (label "start": runs under runs/fix/<gid>/start, kept
+refs refs/devloop/refused/<gid>-start-merge<n>); no round is marked or counted. Exit 0 main is in,
+3 the main session's page was written, 5 another fixer of the group holds its lock, 86 the
+worktree setup failed (env page), 2 an OS failure, 4 interrupted.
 """
 
 import argparse
@@ -87,7 +100,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import agents, cases as casediff, chain, inflight, memory, merging, osx, pages, sandbox, ticketlock, worktrees  # noqa: E402
+from core import agents, cases as casediff, chain, inflight, memory, mergegate, merging, osx, pages, sandbox, ticketlock, worktrees  # noqa: E402
 from core.pool import event  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
 from core.gitx import Git  # noqa: E402
@@ -253,6 +266,47 @@ def report_source(report_path, report):
         report_path or "(no path)", report.get("sha") or "no sha")
 
 
+def group_members(snap, group):
+    """The prompt rows of the group's merged (or landed) members."""
+    members = []
+    for ident in group.get("members") or []:
+        t = snap.tickets.get(ident) or {}
+        if t.get("state") in ("merged", "landed"):
+            members.append({"id": ident, "title": t.get("title"), "objective": t.get("objective"),
+                            "acceptance": t.get("acceptance"), "case_mark": case_mark(ident),
+                            "updates_tests": t.get("updates_tests") or []})
+    return members
+
+
+def merge_before_start(cfg, pool, gid, main_sha, live=None):
+    """#75: merge main_sha into the integration branch of open group `gid` before its tickets start
+    (the merge step, merge_main, labelled "start": no round is marked or counted). Returns 0 when
+    the branch contains main_sha, 3 after the main session's page, 86 when the worktree could not
+    be set up (env page)."""
+    live = [] if live is None else live
+    snap = pool.snapshot()
+    group = snap.groups.get(gid)
+    if not group:
+        raise osx.OSFailure("no group %s" % gid)
+    branch = group["branch"]
+    repo = Git(cfg.root)
+    if not repo.sha("refs/heads/" + branch):
+        raise osx.OSFailure("group %s: its integration branch %s does not exist" % (gid, branch))
+    tree = os.path.join(cfg.worktree_root, "fix-" + gid)
+    try:
+        sandbox.resolve(cfg)
+        round_start(cfg, pool, gid, repo, tree, branch)
+    except (worktrees.SetupFailed, sandbox.Unavailable) as exc:
+        pool.report("env", gid, str(exc))
+        return 86
+    g = Git(tree)
+    if g.is_ancestor(main_sha, "HEAD"):
+        return 0
+    stop, _how = merge_main(cfg, pool, gid, group, g, branch, main_sha, None, group_members(snap, group), live,
+                            label="start", counted=False)
+    return 0 if stop is None else stop
+
+
 def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=None):
     live = [] if live is None else live
     snap = pool.snapshot()
@@ -281,22 +335,19 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=Non
         raise BranchMoved("%s is at %s, not at %s, the sha the regression of fix round %d measured" % (
             branch, before[:12], measured[:12], rnd))
     run_dir = cfg.runs_dir("fix", gid, "r%d" % rnd)
-    members = []
-    for ident in group.get("members") or []:
-        t = snap.tickets.get(ident) or {}
-        if t.get("state") in ("merged", "landed"):
-            members.append({"id": ident, "title": t.get("title"), "objective": t.get("objective"),
-                            "acceptance": t.get("acceptance"), "case_mark": case_mark(ident),
-                            "updates_tests": t.get("updates_tests") or []})
+    members = group_members(snap, group)
     only_main = report.get("status") == "main_moved"
     if only_main:
         mark_agent_round(pool, gid, rnd, before, guard)   # the merge is this round's work, agent or not
     main_sha = g.sha(main)
+    how = None
     if main_sha and not g.is_ancestor(main_sha, "HEAD"):
-        stop = merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard)
+        stop, how = merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard)
         if stop is not None:
             return stop
     if only_main:
+        if how == "gated":
+            return CLEAN_MERGED          # #74: git's own merge, its tickets' tests green: no agent, not counted
         return 0 if g.sha(branch) != before else 1
     values = {
         "group": gid, "branch": branch, "worktree": tree, "main": main,
@@ -356,46 +407,89 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=Non
     return 0 if g.sha(branch) != before else 1
 
 
-MERGE_ATTEMPTS = 2       # issue #67: a refused merge is tried once more with the refusal as feedback
+MERGE_ATTEMPTS = 2       # #67 / #74: a merge that fails its checks or its tickets' tests is tried once more with that feedback
+CLEAN_MERGED = 7         # #74: a main-moved round whose merge was git's own, clean and green: not counted, verify again
 
 
-def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard=None):
-    """Issue #67: bring main_sha into `branch` (checked out in g's worktree) before any fix.
-    A clean merge is committed as git made it, unless it took a line both sides changed the same
-    way in a test file (core.merging.start with the project's test roots): then, as on a
-    conflict, the merger agent resolves the hunks or reviews those lines (at most MERGE_ATTEMPTS
-    runs, the next one told why the last was refused) and core.merging.audit checks its merge
-    commit. Returns None when main is in (the branch has the merge commit), else 3 after the
-    decision page for the main session: a merge git refuses for another reason, a `semantic` (or
-    any other non-done) hand-in, every attempt refused. A refused merge commit is kept under
-    refs/devloop/refused/<gid>-r<rnd>-merge<attempt>; when it stops the branch is back on its head
-    from before the merge. Anything but a clean merge marks the round (mark_agent_round): the
-    controller counts it. `guard` (#70): a fix round's checks, before and while the merger runs."""
+def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard=None, label=None,
+               counted=True):
+    """Issue #67 / #74: bring main_sha into `branch` (checked out in g's worktree) before any fix.
+    Returns (None, how) when main is in (the branch has the merge commit; `how` is "clean" for
+    git's own merge committed ungated, "gated" for git's own merge whose tickets' tests passed on
+    it, "merger" when the merger made it), else (3, None) after the decision page for the main
+    session.
+
+    git's merge comes first (core.merging.start). A clean merge is committed as git made it when
+    the group has no merged ticket with a test id (core.mergegate.plan) or devloop.merge_tests_clean
+    is off; otherwise it is committed and the tickets' own tests run on it (core.mergegate.run):
+    green, it stands; red, it is kept under refs/devloop/refused/<gid>-<label>-merge0, the branch
+    goes back and the merger gets the same merge with the failing tickets' tests as feedback. A
+    conflict, or a clean merge that took a test line both sides changed the same way (a review),
+    goes to the merger. Each merger run (at most MERGE_ATTEMPTS, the next one told why the last
+    failed) is checked: the merge commit's parents are the group head and main, no conflict
+    markers are left (core.merging.check), the merger's own edits touch no hard_block path or
+    pattern, and then the tickets' tests run on it; a test red on the group head before the merge
+    does not count (core.mergegate). Where the merger edited - inside the hunks or not - is no
+    refusal (#74): core.merging.audit's findings and the paths it changed are recorded on the
+    merge's group event. A merge that fails is kept under refs/devloop/refused/<gid>-<label>-merge<n>
+    and the branch goes back to its head from before the merge. Pages (audience "main"): a merge
+    git refuses for another reason, a `semantic` (or any other non-done) hand-in, a hard_block hit,
+    a test run that gave no verdict, every attempt failed (naming the failing tickets and tests and
+    the kept refs). `label` names the runs and refs ("r<rnd>" by default); with `counted` a merger
+    run marks the round (mark_agent_round), so the controller counts it. `guard` (#70): a fix
+    round's checks, before and while the merger runs."""
     pre = g.sha("HEAD")
+    label = label or "r%d" % rnd
     roots = casediff.test_roots(cfg)
 
     def is_test(path):
         return casediff.is_test_path(path, roots)
-    kind, got = merging.start(g, main_sha, review=is_test)
+    plan = mergegate.plan(cfg, pool.snapshot(), gid)
+    hold = bool(plan) and bool(cfg.merge_tests_clean)
+    kind, got = merging.start(g, main_sha, review=is_test, hold=hold)
     if kind == "clean":
         _merge_event(pool, gid, "main %s merged into %s by git (clean)" % (main_sha[:12], branch), rnd)
-        return None
-    mark_agent_round(pool, gid, rnd, pre, guard)
+        return None, "clean"
     feedback, kept = [], []
+    if kind == "held":
+        problems = merging.finish(g, got) or merging.check(g, g.sha("HEAD"), got)
+        if problems:
+            kept += _merge_keep(g, gid, label, 0, pre)
+            _merge_reset(g, branch, pre)
+            return _merge_page(pool, gid, branch, main_sha, "git's clean merge could not be committed: %s"
+                               % "; ".join(problems), kept), None
+        gate = _run_gate(cfg, g, gid, pre, plan, cfg.runs_dir("fix", gid, label, "merge-0"))
+        if gate.passed:
+            _merge_event(pool, gid, "main %s merged into %s by git (clean); %s" % (
+                main_sha[:12], branch, gate.summary()), rnd, **_gate_detail(gate))
+            return None, "gated"
+        kept += _merge_keep(g, gid, label, 0, pre)
+        _merge_reset(g, branch, pre)
+        _merge_event(pool, gid, "git's clean merge of main %s into %s: %s" % (main_sha[:12], branch, gate.summary()),
+                     rnd, **_gate_detail(gate))
+        if gate.kind != mergegate.RED:
+            return _merge_page(pool, gid, branch, main_sha, "the tickets' tests could not be run on git's clean "
+                               "merge: %s" % "\n".join(gate.lines()), kept, gate), None
+        feedback = ["git merged %s cleanly, but the merge fails tickets' own tests; fix the merge so that "
+                    "they pass (keep what each side meant):" % cfg.main_branch] + gate.lines()
+        kind, got = merging.start(g, main_sha, review=is_test, hold=True)
+    if counted:
+        mark_agent_round(pool, gid, rnd, pre, guard)
+    gate = None
     for attempt in range(1, MERGE_ATTEMPTS + 1):
         if attempt > 1:
-            kind, got = merging.start(g, main_sha, review=is_test)
+            kind, got = merging.start(g, main_sha, review=is_test, hold=True)
         if kind == "clean":             # cannot happen with the same two commits; it is git's own
             _merge_event(pool, gid, "main %s merged into %s by git (clean)" % (main_sha[:12], branch), rnd)
-            return None
+            return None, "clean"
         if kind == "failed":
             _merge_reset(g, branch, pre)
-            return _merge_page(pool, gid, branch, main_sha, "git refused the merge: %s" % got, kept)
+            return _merge_page(pool, gid, branch, main_sha, "git refused the merge: %s" % got, kept), None
         snap = got
-        run_dir = cfg.runs_dir("fix", gid, "r%d" % rnd, "merge-%d" % attempt)
+        run_dir = cfg.runs_dir("fix", gid, label, "merge-%d" % attempt)
         snap.save(os.path.join(run_dir, "git-merge.json"))
         pending = agents.start(cfg, "merger", agents.render("merger.md", merger_values(
-            cfg, group, gid, g, branch, main_sha, snap, members, feedback, run_dir)), g.cwd, run_dir,
+            cfg, group, gid, g, branch, main_sha, snap, members, feedback, run_dir, plan)), g.cwd, run_dir,
             cfg.agent_timeout_seconds, extra_env={"KEEPDAG_CODE_ROOT": g.cwd, "DEVLOOP_GROUP": gid},
             on_quota=quota_hook(pool, gid, guard),
             before_spawn=guard.before_spawn if guard is not None else None,
@@ -404,50 +498,110 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
         hand = pending.finish()
         live.clear()
         _record_cost(pool, gid, hand.cost)
-        memory.collect(pool, hand, "group %s merge r%d" % (gid, rnd))
+        memory.collect(pool, hand, "group %s merge %s" % (gid, label))
         if g.current_branch() != branch:
             problems = ["the merger left %s" % branch]
         elif hand.kind == "done":
-            problems = merging.finish(g, snap) or merging.audit(g, g.sha("HEAD"), snap)
+            problems = merging.finish(g, snap) or merging.check(g, g.sha("HEAD"), snap)
         elif hand.kind in ("semantic", "blocked", "decision", "rejected"):
             _merge_reset(g, branch, pre)
             what = "a semantic conflict" if hand.kind == "semantic" else "a %s hand-in" % hand.kind
             return _merge_page(pool, gid, branch, main_sha, "the merger reports %s: %s" % (
-                what, (hand.result or {}).get("text") or "(no text)"), kept)
+                what, (hand.result or {}).get("text") or "(no text)"), kept), None
         else:
             problems = ["no usable hand-in: %s" % (hand.problem() or "kind %r" % hand.kind)]
+        detail = {}
         if not problems:
+            head = g.sha("HEAD")
             g.run("reset", "-q", "--hard")          # what the merger left uncommitted is not the merge
-            how = "merged into %s by the merger" % branch if snap.hunked() else (
-                "merged into %s by git and reviewed by the merger" % branch)
-            _merge_event(pool, gid, "main %s %s (attempt %d), audit passed" % (main_sha[:12], how, attempt), rnd,
-                         conflicts=snap.hunked()[:20], reviewed=sorted(snap.reviewed())[:20])
-            return None
-        head = g.sha("HEAD")
-        if head and head != pre:
-            ref = "refs/devloop/refused/%s-r%d-merge%d" % (gid, rnd, attempt)
-            g.run("update-ref", ref, head)
-            kept.append("%s (%s)" % (ref, head[:12]))
+            edits = merging.own_edits(g, head, snap)
+            detail = {"conflicts": snap.hunked()[:20], "reviewed": sorted(snap.reviewed())[:20],
+                      "edited": sorted(edits)[:20], "findings": merging.audit(g, head, snap)[:20]}
+            hits = mergegate.hard_hits(cfg, edits)
+            if hits:
+                kept += _merge_keep(g, gid, label, attempt, pre)
+                _merge_reset(g, branch, pre)
+                _merge_event(pool, gid, "merge of main %s stopped: the merger's own edits touch hard_block "
+                             "(attempt %d)" % (main_sha[:12], attempt), rnd, hard_block=hits[:20], **detail)
+                return _merge_page(pool, gid, branch, main_sha, "the merger's own edits touch hard_block, which "
+                                   "only the main session may let through: %s" % "; ".join(hits[:10]), kept), None
+            gate = _run_gate(cfg, g, gid, pre, plan, run_dir)
+            if gate.passed:
+                how = "merged into %s by the merger" % branch if snap.hunked() else (
+                    "merged into %s by git and reviewed by the merger" % branch)
+                _merge_event(pool, gid, "main %s %s (attempt %d); %s" % (main_sha[:12], how, attempt, gate.summary()),
+                             rnd, **dict(detail, **_gate_detail(gate)))
+                return None, "merger"
+            detail.update(_gate_detail(gate))
+            if gate.kind != mergegate.RED:
+                kept += _merge_keep(g, gid, label, attempt, pre)
+                _merge_reset(g, branch, pre)
+                _merge_event(pool, gid, "merge of main %s not checked (attempt %d): %s" % (
+                    main_sha[:12], attempt, gate.summary()), rnd, **detail)
+                return _merge_page(pool, gid, branch, main_sha, "the tickets' tests could not be run on the "
+                                   "merger's merge: %s" % "\n".join(gate.lines()), kept, gate), None
+            problems = ["the tickets' own tests fail on your merge; fix the merge (not the tests) so that they "
+                        "pass, keeping what each side meant:"] + gate.lines()
+        else:
+            gate = None
+        kept += _merge_keep(g, gid, label, attempt, pre)
         _merge_reset(g, branch, pre)
-        _merge_event(pool, gid, "merge of main %s refused (attempt %d)" % (main_sha[:12], attempt), rnd,
-                     problems=problems[:10])
+        _merge_event(pool, gid, "merge of main %s failed its checks (attempt %d)" % (main_sha[:12], attempt), rnd,
+                     problems=problems[:10], **detail)
         feedback = problems
-    return _merge_page(pool, gid, branch, main_sha, "the merger's merge was refused %d times: %s" % (
-        MERGE_ATTEMPTS, "; ".join(feedback[:10])), kept)
+    if gate is not None and gate.kind == mergegate.RED:
+        why = "the tickets' own tests failed on the merger's merge %d times: %s" % (
+            MERGE_ATTEMPTS, "; ".join("#%s (%s)" % (t, " ".join(str(r.get("id")) for r in gate.failing[t][:5]))
+                                      for t in gate.tickets()))
+        return _merge_page(pool, gid, branch, main_sha, why, kept, gate), None
+    return _merge_page(pool, gid, branch, main_sha, "the merger's merge failed its checks %d times: %s" % (
+        MERGE_ATTEMPTS, "; ".join(feedback[:10])), kept), None
 
 
-def merger_values(cfg, group, gid, g, branch, main_sha, snap, members, feedback, run_dir):
-    """The merger prompt's values (prompts/merger.md)."""
+def _run_gate(cfg, g, gid, pre, plan, run_dir):
+    """core.mergegate.run of the tickets' tests on the merge checked out in g's worktree."""
+    return mergegate.run(cfg, Git(cfg.root), g.cwd, pre, plan, run_dir,
+                         "merge of main into %s: tickets' tests" % gid, name="mergebase-" + gid)
+
+
+def _gate_detail(gate):
+    """The group event fields of a gate run."""
+    out = {"tests": gate.kind}
+    if gate.failing:
+        out["failing"] = {t: [str(r.get("id")) for r in rows[:10]] for t, rows in gate.failing.items()}
+    if gate.base_red:
+        out["red_before_merge"] = gate.base_red[:20]
+    if gate.unfinished:
+        out["unfinished"] = gate.unfinished[:20]
+    return out
+
+
+def _merge_keep(g, gid, label, attempt, pre):
+    """Keep HEAD under refs/devloop/refused/<gid>-<label>-merge<attempt> when it moved past `pre`;
+    [the "ref (sha)" text] or []."""
+    head = g.sha("HEAD")
+    if not head or head == pre:
+        return []
+    ref = "refs/devloop/refused/%s-%s-merge%d" % (gid, label, attempt)
+    g.run("update-ref", ref, head)
+    return ["%s (%s)" % (ref, head[:12])]
+
+
+def merger_values(cfg, group, gid, g, branch, main_sha, snap, members, feedback, run_dir, plan=()):
+    """The merger prompt's values (prompts/merger.md). `plan` (core.mergegate.plan): the tickets'
+    tests that run on the merge before it is accepted (#74)."""
     notes = group.get("notes") or []
     ruling = ""
     if notes:
         last = notes[-1]
         text = agents.web_guarded(last["text"]) if last.get("via") == "web" else last["text"]
-        ruling = ("## The ruling for this group\n\n%s\n\nFollow it where it says how the two sides "
-                  "combine. It never allows new behaviour or a change outside the conflict hunks.\n\n" % text)
+        ruling = ("## The ruling for this group\n\n%s\n\nFollow it: it says how the two sides combine, and "
+                  "every edit it names is yours to make, inside the conflict hunks or anywhere else (a "
+                  "migration renumbered, a version constant or a count bumped). It never allows new "
+                  "behaviour beyond what both sides meant.\n\n" % text)
     shown = ""
     if feedback:
-        shown = ("## Your last attempt was refused\n\nThe merge was reset and started again. The audit "
+        shown = ("## Your last attempt did not pass\n\nThe merge was reset and started again. What was "
                  "found:\n\n%s\n\n" % "\n".join("- " + p for p in feedback))
     conflicts = ""
     if snap.hunked():
@@ -455,17 +609,23 @@ def merger_values(cfg, group, gid, g, branch, main_sha, snap, members, feedback,
                      "in diff3 style: `<<<<<<<` this branch's lines, `|||||||` the lines of the merge base, "
                      "`=======` %s's lines, `>>>>>>>`.\n\n" % (
                          "\n".join("- %s" % p for p in snap.hunked()), cfg.main_branch))
+    elif not snap.reviewed():
+        conflicts = ("## git's merge\n\ngit merged %s into this branch without a conflict, but the result "
+                     "fails tickets' own tests (below): the two sides do not fit together yet. Fix the merge "
+                     "where they meet.\n\n" % cfg.main_branch)
     review = ""
     if snap.reviewed():
         review = ("## Lines to review\n\nBoth sides changed these lines of test files the same way, and git "
                   "took the change once:\n\n%s\n\n" % "\n".join(
                       "- %s: `%s` (merge base `%s`; the sum: `%s`)" % (path, row["line"], row["base"], row["sum"])
                       for path, rows in snap.reviewed().items() for row in rows))
+    tests = "\n".join("- #%s: %s" % (p["ticket"], " ".join(p["ids"])) for p in plan or ()) or (
+        "- (no merged ticket of the group has a test id: only the checks above apply)")
     return {"group": gid, "branch": branch, "worktree": g.cwd, "main": cfg.main_branch, "main_sha": main_sha,
             "conflicts": conflicts, "review": review,
             "tickets_json": json.dumps([{k: m.get(k) for k in ("id", "title", "objective")} for m in members],
                                        indent=2, ensure_ascii=False),
-            "ruling": ruling, "feedback": shown,
+            "ruling": ruling, "feedback": shown, "ticket_tests": tests,
             "memory": agents.MEMORY_MARK, "project_memory": memory.project_path(cfg),
             "test_cmd": "python3 %s <ids>" % os.path.join(LOOP, "run_tests.py"),
             "result_path": os.path.join(run_dir, "result.json")}
@@ -483,7 +643,9 @@ def _merge_event(pool, gid, text, rnd, **detail):
     def change(tx):
         group = tx.data.groups.get(gid)
         if group is not None:
-            event(group, text, round=rnd, **detail)
+            if rnd is not None:
+                detail["round"] = rnd
+            event(group, text, **detail)
             tx.put_group(group)
     try:
         pool.update(change, "group %s: %s" % (gid, text))
@@ -491,18 +653,24 @@ def _merge_event(pool, gid, text, rnd, **detail):
         print("auto_fixer: could not record the merge step: %s" % exc, file=sys.stderr)
 
 
-def _merge_page(pool, gid, branch, main_sha, why, kept):
-    """The merge step's decision page, for the main session (audience "main"); returns 3."""
+def _merge_page(pool, gid, branch, main_sha, why, kept, gate=None):
+    """The merge step's decision page, for the main session (audience "main"); returns 3. `gate`
+    (core.mergegate.Gate): the tickets' tests of the last merge, listed on the page (#74)."""
+    lines = gate.lines() if gate is not None else []
+    use = ("; or check a kept merge (`git show %s`), move %s to it (`git update-ref refs/heads/%s <kept sha> "
+           "<head>`) and run `actl tickets ready %s`" % (kept[-1].split(" ")[0], branch, branch, gid)) if kept else ""
     pool.report("decision", gid, chain.with_behind(
-        "group %s: merging main %s into %s needs the main session: %s%s\n%s is back on its head from before "
+        "group %s: merging main %s into %s needs the main session: %s%s\n%s%s is back on its head from before "
         "the merge. Write how the two sides combine as the note of `actl tickets ready %s --note ...` (the "
-        "merger's ruling), or merge main into %s yourself and run `actl tickets ready %s`." % (
-            gid, main_sha[:12], branch, why, "; refused merges kept under " + ", ".join(kept) if kept else "",
-            branch, gid, branch, gid), pool.snapshot(), gid),
+        "merger's ruling: it may name edits anywhere, and the tickets' own tests decide), or merge main into %s "
+        "yourself and run `actl tickets ready %s`%s." % (
+            gid, main_sha[:12], branch, why, "; merges kept under " + ", ".join(kept) if kept else "",
+            "".join(l + "\n" for l in lines), branch, gid, branch, gid, use), pool.snapshot(), gid),
         audience="main", **pages.ask(
             "%s: main %s does not merge into %s by combining both sides: merge it again with a ruling?"
             % (gid, main_sha[:12], branch),
-            [pages.option("group-ready", "the merger merges main again with your note as its ruling",
+            [pages.option("group-ready", "the merger merges main again with your note as its ruling; the "
+                                         "tickets' own tests decide whether its merge stands",
                           "Combine both sides: <how>"),
              pages.option("group-cancel", "the group's tickets are cancelled")],
             "a merge conflict is an engineering problem: the main session settles it, not the user"))
@@ -847,9 +1015,13 @@ def take_lock(cfg, gid):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--group", required=True)
-    ap.add_argument("--report", required=True, help="regression.py --out file")
+    ap.add_argument("--report", help="regression.py --out file (a fix round)")
     ap.add_argument("--round", type=int, help="the fix round (default: the group's fix_round)")
+    ap.add_argument("--merge-main", metavar="SHA",
+                    help="#75: merge this main sha into the open group's branch before its tickets start")
     args = ap.parse_args(argv)
+    if bool(args.report) == bool(args.merge_main):
+        ap.error("give --report (a fix round) or --merge-main SHA, not both")
     def on_signal(signum, frame):
         raise agents.Interrupted("signal %d" % signum)
     signal.signal(signal.SIGTERM, on_signal)
@@ -864,8 +1036,13 @@ def main(argv=None):
             print("auto_fixer: another fixer of %s holds %s; this one does nothing" % (
                 args.group, ticketlock.fixer_path(cfg, args.group)), file=sys.stderr)
             return STEPPED_ASIDE
-        report = osx.read_json(args.report, {}) or {}
         pool = pool_for(cfg)
+        if args.merge_main:
+            fixer_name = "fixer-" + args.group
+            inflight.put(cfg, fixer_name, {"kind": "merge", "stamp": osx.stamp(), "group": args.group,
+                                           "main": args.merge_main, "result": None})
+            return merge_before_start(cfg, pool, args.group, args.merge_main, live)
+        report = osx.read_json(args.report, {}) or {}
         grp = pool.snapshot().groups.get(args.group) or {}
         rnd = args.round if args.round is not None else int(grp.get("fix_round") or 0)
         guard = Guard(pool, args.group, rnd, claim)

@@ -418,6 +418,8 @@ def live_what(snap, kind, rec):
         return "%s %s" % (rec.get("group"), which)
     if kind == "fixer":
         return "%s 第 %s/%s 輪" % (rec.get("group"), rec.get("round"), rec.get("max_rounds"))
+    if kind == "merge":   # #75: main merged into an open group's branch before its tickets start
+        return "%s 合併 main" % rec.get("group")
     if kind == "release":
         return "%s %s" % (rec.get("group"), str(rec.get("sha") or "")[:12])
     return str(kind)
@@ -447,7 +449,7 @@ def live_rows(cfg, snap, now=None):
 
     owned = set()
     for _, r in running:
-        if r.get("kind") in ("opener", "fixer"):
+        if r.get("kind") in ("opener", "fixer", "merge"):
             owned.update(n for n, _ in children(r))
     rows = []
     for name, rec, status in recs:
@@ -481,7 +483,7 @@ def live_rows(cfg, snap, now=None):
             stage = rec.get("stage")
             row.update(state="slot" if stage in ("slot", "machine") else "running",
                        text=LIVE_STAGE_TEXT.get(stage, str(stage)))
-        elif kind == "fixer":
+        elif kind in ("fixer", "merge"):
             agent = newest(children(rec))
             if agent is None:
                 row.update(state="running", text=LIVE_NO_AGENT)
@@ -933,7 +935,7 @@ def _clip(text, n):
     return text if len(text) <= n else text[:n - 1] + "…"
 
 
-DAG_NOW_KINDS = ("regression", "fixer", "release")
+DAG_NOW_KINDS = ("regression", "fixer", "merge", "release")
 
 
 def dag_group_rows(gid, rows):
@@ -948,6 +950,8 @@ def dag_now_parts(row):
         return ["regression " + row["text"]]
     if kind == "fixer":
         return ["修補第 %s/%s 輪" % (rec.get("round"), rec.get("max_rounds")), row["text"]]
+    if kind == "merge":
+        return ["合併 main", row["text"]]
     return ["發版 " + row["text"]]
 
 
@@ -1030,6 +1034,8 @@ def dag_group_now(cfg, g, gid, rows):
             if mx is None:
                 mx = getattr(cfg, "max_rounds", None)
             return "修補第 %s/%s 輪" % (rec.get("round"), mx)
+        if kind == "merge":
+            return "合併 main"
         return "發版中"
     return group_state_text(g)
 

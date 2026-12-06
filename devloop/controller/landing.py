@@ -58,12 +58,12 @@ class LandingMixin:
                 if not self.repo.is_ancestor(old, sha):
                     return                      # main moved again; the next tick looks again
         if not self.repo.is_ancestor(old, sha):
-            kind, _ = self.merge_main(g, sha, old)
+            kind, _ = self.merge_main(g, sha, old, hold=self.gate_clean(g))
             if kind == LOST:
                 self.set_group(gid, "pr", "branch moved after verification: verify again")
                 return
             why = self.main_event(kind, old, g["branch"])
-            if kind not in ("conflict", "review"):  # clean: verify the merged branch, no fix round
+            if kind not in ("conflict", "review", "gate"):  # clean: verify the merged branch, no fix round
                 self.set_group(gid, "pr", why + "; verify again", drop=("verified_sha",), main_tried=old)
                 return
             self.set_group(gid, None, why, main_tried=old)
