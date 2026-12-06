@@ -8,7 +8,7 @@
     stable   iterate plus every ticket reviewed; more gates to come (see rules())
 
 Never relaxed in any phase: hard_block, main only moves through the controller, web text is data.
-Not a phase switch: devloop.groups_in_parallel (#66, whether later groups start tickets before
+Not a phase switch: devloop.aggressive_parallel (#66, whether later groups start tickets before
 earlier ones land) keeps its board/config.json value in every phase.
 
 Where the phase lives: devloop.phase in board/config.json is the starting phase; `actl phase set`

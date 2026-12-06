@@ -1,8 +1,9 @@
-"""Issue #66: devloop.groups_in_parallel. True (the default) is the behaviour before it: tickets of
-every open group start at once and share devloop.max_parallel. False: a group's tickets start only
-once every group before it in the chain (core/chain.sequence) is landed or cancelled, so its
-integration branch is made from a main that already holds them. Read again at every scheduling
-pass; tickets already running in a later group when it is turned off keep running."""
+"""Issue #66, D-145: devloop.aggressive_parallel (old name groups_in_parallel). False (the default
+since D-145): a group's tickets start only once every group before it in the chain
+(core/chain.sequence) is landed or cancelled, so its integration branch is made from a main that
+already holds them. True: tickets of every open group start at once and share devloop.max_parallel.
+Read again at every scheduling pass; switching back to false while a later group has started blocks
+the controller until the chain is repaired (D-146, tests_devloop/test_runnable.py)."""
 
 import contextlib
 import io
@@ -19,7 +20,7 @@ from core import chain, config, osx, phase  # noqa: E402
 from core.config import Config  # noqa: E402
 from core.pool import Snapshot  # noqa: E402
 
-FLAG = "devloop.groups_in_parallel is false"
+FLAG = "devloop.aggressive_parallel is false"
 
 
 def hand_snap(groups, tickets=None, after=None):
@@ -75,33 +76,34 @@ class StartWait(unittest.TestCase):
 
 class ConfigKey(LoopCase):
 
-    def test_default_true_and_validation(self):
-        self.assertIn(("groups_in_parallel", "bool", True), config.KEYS)
-        self.assertIs(Config(self.proj).groups_in_parallel, True)
-        self.config(groups_in_parallel=False)
-        self.assertIs(Config(self.proj).groups_in_parallel, False)
+    def test_default_false_and_validation(self):
+        self.assertIn(("aggressive_parallel", "bool", False), config.KEYS)
+        self.assertIs(Config(self.proj).aggressive_parallel, False)
+        self.config(aggressive_parallel=True)
+        self.assertIs(Config(self.proj).aggressive_parallel, True)
         for bad in ("false", 0, None):
-            self.config(groups_in_parallel=bad)
+            self.config(aggressive_parallel=bad)
             with self.assertRaises(osx.OSFailure) as cm:
                 Config(self.proj)
-            self.assertIn("devloop.groups_in_parallel", str(cm.exception))
+            self.assertIn("devloop.aggressive_parallel", str(cm.exception))
 
     def test_read_now_follows_the_file(self):
         cfg = Config(self.proj)
-        self.assertIs(config.groups_in_parallel_now(cfg), True)
-        self.config(groups_in_parallel=False)
-        self.assertIs(config.groups_in_parallel_now(cfg), False, "read from the file, not the start value")
-        self.config(groups_in_parallel="no")
-        self.assertIs(config.groups_in_parallel_now(cfg), True, "a bad value keeps the value cfg was built with")
-        stub = types.SimpleNamespace(values={"groups_in_parallel": False})
-        self.assertIs(config.groups_in_parallel_now(stub), False, "no root: the stub's own value")
+        self.assertIs(config.aggressive_parallel_now(cfg), False)
+        self.config(aggressive_parallel=True)
+        self.assertIs(config.aggressive_parallel_now(cfg), True, "read from the file, not the start value")
+        self.config(aggressive_parallel="no")
+        self.assertIs(config.aggressive_parallel_now(cfg), False, "a bad value keeps the value cfg was built with")
+        stub = types.SimpleNamespace(values={"aggressive_parallel": True})
+        self.assertIs(config.aggressive_parallel_now(stub), True, "no root: the stub's own value")
 
     def test_no_phase_changes_it(self):
         """The key is not a phase switch (core/phase.py): every phase keeps the value of the file."""
-        self.assertNotIn("groups_in_parallel", phase.Rules._fields)
+        self.assertNotIn("aggressive_parallel", phase.Rules._fields)
+        self.config(aggressive_parallel=True)
         for name in phase.PHASES:
             self.config(phase=name)
-            self.assertIs(config.groups_in_parallel_now(Config(self.proj)), True, name)
+            self.assertIs(config.aggressive_parallel_now(Config(self.proj)), True, name)
 
 
 class Dispatch(LoopCase):
@@ -139,6 +141,8 @@ class Dispatch(LoopCase):
         self.add(4, group="g2")
         self.group("g1", ["1", "3"], state=g1_state, created="2026-11-20T00:00:00Z")
         self.group("g2", ["2", "4"], created="2026-11-21T00:00:00Z")
+        if t1_state in ("merged", "running"):
+            git(self.proj, "branch", "int/g1", "main")   # D-146 R3: a group with merged tickets has its branch
 
     def branch(self, name):
         try:
@@ -148,15 +152,15 @@ class Dispatch(LoopCase):
 
     # ------------------------------------------------------------ cases
 
-    def test_default_starts_tickets_of_every_open_group(self):
-        self.config(max_parallel=4)
+    def test_aggressive_starts_tickets_of_every_open_group(self):
+        self.config(max_parallel=4, aggressive_parallel=True)
         self.two_groups()
         c = self.ctl()
         c.dispatch(self.snap())
         self.assertEqual(sorted(c.issued), [("1", "g1"), ("2", "g2"), ("3", "g1"), ("4", "g2")])
 
     def test_off_gives_every_place_to_the_head_group(self):
-        self.config(max_parallel=4, groups_in_parallel=False)
+        self.config(max_parallel=4, aggressive_parallel=False)
         self.two_groups()
         c = self.ctl()
         c.dispatch(self.snap())
@@ -164,7 +168,7 @@ class Dispatch(LoopCase):
         self.assertIsNone(self.branch("int/g2"), "no branch is made for a group that waits")
 
     def test_off_g2_waits_while_g1_is_in_regression(self):
-        self.config(groups_in_parallel=False)
+        self.config(aggressive_parallel=False)
         self.two_groups(g1_state="pr", t1_state="merged")
         c = self.ctl()
         c.dispatch(self.snap())
@@ -176,7 +180,7 @@ class Dispatch(LoopCase):
         self.assertEqual((g2["state"], g2["members"]), ("open", ["2", "4"]), "g2 stays open with its members")
 
     def test_off_g2_starts_once_g1_landed_from_a_main_with_g1(self):
-        self.config(groups_in_parallel=False)
+        self.config(aggressive_parallel=False)
         self.two_groups(g1_state="landed", t1_state="landed")
         main = git(self.proj, "rev-parse", "main")
         c = self.ctl()
@@ -186,14 +190,14 @@ class Dispatch(LoopCase):
         self.assertEqual(self.snap().groups["g2"].get("base"), main)
 
     def test_off_g2_starts_once_g1_is_cancelled(self):
-        self.config(groups_in_parallel=False)
+        self.config(aggressive_parallel=False)
         self.two_groups(g1_state="cancelled", t1_state="cancelled")
         c = self.ctl()
         c.dispatch(self.snap())
         self.assertEqual(sorted(c.issued), [("2", "g2"), ("4", "g2")])
 
     def test_off_a_group_with_no_predecessor_starts(self):
-        self.config(groups_in_parallel=False)
+        self.config(aggressive_parallel=False)
         self.add(2, group="g2")
         self.group("g2", ["2"])
         c = self.ctl()
@@ -203,16 +207,19 @@ class Dispatch(LoopCase):
     def test_switch_is_read_at_every_pass(self):
         self.config(max_parallel=4)
         self.two_groups(g1_state="pr", t1_state="merged")
-        c = self.ctl()                                    # started with the default (true)
-        self.config(max_parallel=4, groups_in_parallel=False)
+        self.config(max_parallel=4, aggressive_parallel=True)
+        c = self.ctl()                                    # started with aggressive parallel
+        self.config(max_parallel=4, aggressive_parallel=False)
         c.dispatch(self.snap())
         self.assertEqual(c.issued, [], "turned off after the start: the next pass follows it")
-        self.config(max_parallel=4, groups_in_parallel=True)
+        self.config(max_parallel=4, aggressive_parallel=True)
         c.dispatch(self.snap())
         self.assertEqual(sorted(c.issued), [("2", "g2"), ("4", "g2")])
 
-    def test_running_tickets_of_a_later_group_keep_running(self):
-        self.config(max_parallel=4)
+    def test_switching_back_blocks_and_running_tickets_keep_running(self):
+        """D-146: turned off while a later group runs, the started group is behind one that has not
+        started: nothing new starts until the chain is repaired; #2 is not touched."""
+        self.config(max_parallel=4, aggressive_parallel=True)
         self.add(1, group="g1")
         self.add(2, group="g2", state="running", target="int/g2", claimed_at=osx.now())
         self.add(4, group="g2")
@@ -220,14 +227,21 @@ class Dispatch(LoopCase):
         self.group("g2", ["2", "4"], created="2026-11-21T00:00:00Z")
         git(self.proj, "branch", "int/g2", "main")
         c = self.ctl()
-        self.config(max_parallel=4, groups_in_parallel=False)
-        c.dispatch(self.snap())
-        c.advance_groups(self.snap())
+        self.config(max_parallel=4, aggressive_parallel=False)
+        with contextlib.redirect_stderr(io.StringIO()):
+            c.dispatch(self.snap())
+            c.advance_groups(self.snap())
         s = self.snap()
-        self.assertEqual(c.issued, [("1", "g1")], "#4 waits; #2 is not touched")
+        self.assertEqual(c.issued, [], "blocked until repaired")
         self.assertEqual(s.tickets["2"]["state"], "running")
         self.assertEqual(s.groups["g2"]["state"], "open")
-        self.assertTrue(c.open_has_work(s, s.groups["g2"]), "a running member is still work")
+        self.assertEqual([f.key for f in c.blocked_by], ["started:g2<g1"])
+        self.pool.update(lambda tx: tx.put_dag(dict(tx.data.raw["dag"], group_after={"g1": ["g2"]})),
+                         "test: g2 first (actl dag chain --set g2,g1)")
+        with contextlib.redirect_stderr(io.StringIO()):
+            c.dispatch(self.snap())
+        self.assertEqual(c.issued, [("4", "g2")], "repaired: g2 is the head of the chain and goes on")
+        self.assertEqual(c.blocked_by, ())
 
     def test_idle_lines_name_the_group_it_waits_for(self):
         import ticket_controller
@@ -254,7 +268,7 @@ class Dispatch(LoopCase):
         self.two_groups(g1_state="stuck", t1_state="stuck")
         c = self.ctl()
         c.forever = False
-        self.config(groups_in_parallel=False)
+        self.config(aggressive_parallel=False)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertFalse(c.tick(), "only waiting work: the run without --forever ends")
             c.report_idle()
@@ -266,7 +280,7 @@ class Dispatch(LoopCase):
 
 
 class MergeBeforeStart(Dispatch):
-    """Issue #75: with devloop.groups_in_parallel false, an open group whose turn came and whose
+    """Issue #75: with devloop.aggressive_parallel false, an open group whose turn came and whose
     integration branch lacks main gets main merged in by the merge step (a group job of kind
     "merge") before any of its tickets starts."""
 
@@ -288,7 +302,7 @@ class MergeBeforeStart(Dispatch):
         return c
 
     def test_off_a_branch_without_main_is_merged_before_the_first_ticket(self):
-        self.config(groups_in_parallel=False)
+        self.config(aggressive_parallel=False)
         main = self.moved()
         c = self.ctl()
         c.dispatch(self.snap())
@@ -300,14 +314,14 @@ class MergeBeforeStart(Dispatch):
         self.assertEqual(kw.get("merging_main"), main)
 
     def test_on_tickets_start_as_before(self):
-        self.config(groups_in_parallel=True)
+        self.config(aggressive_parallel=True)
         self.moved()
         c = self.ctl()
         c.dispatch(self.snap())
         self.assertEqual((c.issued, c.jobs), ([("2", "g2")], []))
 
     def test_off_a_branch_that_carries_main_starts_its_tickets(self):
-        self.config(groups_in_parallel=False)
+        self.config(aggressive_parallel=False)
         main = self.moved()
         git(self.proj, "branch", "-f", "int/g2", main)
         c = self.ctl()
@@ -315,7 +329,7 @@ class MergeBeforeStart(Dispatch):
         self.assertEqual((c.issued, c.jobs), ([("2", "g2")], []))
 
     def test_off_no_merge_while_a_member_runs_or_nothing_would_start(self):
-        self.config(groups_in_parallel=False)
+        self.config(aggressive_parallel=False)
         self.moved(state="running")
         c = self.ctl()
         c.dispatch(self.snap())
@@ -325,7 +339,7 @@ class MergeBeforeStart(Dispatch):
         import ticket_controller
         import tickets
         from core.config import pool_for
-        self.config(groups_in_parallel=False)
+        self.config(aggressive_parallel=False)
         main = self.moved()
         self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g2"], job={"kind": "merge"},
                                                       merging_main=main)), "test: merge job")
@@ -349,7 +363,7 @@ class MergeBeforeStart(Dispatch):
         self.assertEqual([j[1] for j in c.jobs], ["merge"], "merged again, now with the note")
 
     def test_off_after_a_merge_the_tickets_start(self):
-        self.config(groups_in_parallel=False)
+        self.config(aggressive_parallel=False)
         main = self.moved()
         self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g2"], job={"kind": "merge"},
                                                       merging_main=main)), "test: merge job")
@@ -389,7 +403,7 @@ class MergeBeforeStartLoop(LoopCase):
         git(self.proj, "add", "-A")
         git(self.proj, "commit", "-q", "-m", "main moves")
         self.main = git(self.proj, "rev-parse", "main")
-        self.config(groups_in_parallel=False)
+        self.config(aggressive_parallel=False)
 
     def test_main_is_merged_before_the_first_ticket_starts(self):
         self.add(3, group="g2", state="merged", target="int/g2", cases={"run": ["case_3"]})
@@ -480,7 +494,7 @@ class ChainDispatch(Dispatch):
     def check_follows_the_edge(self, parallel):
         """g2 was created first and is finished, yet the edge puts it behind g1: its regression
         waits for g1, and g1's tickets start."""
-        self.config(groups_in_parallel=parallel)
+        self.config(aggressive_parallel=parallel)
         self.setup_pair()
         c = self.ctl()
         self.assertEqual(chain.order(self.snap()), ["g1", "g2"])
@@ -489,8 +503,16 @@ class ChainDispatch(Dispatch):
         c.advance_groups(self.snap())
         self.assertEqual(c.jobs, [], "g2 waits for g1 to land")
 
-    def test_off_follows_the_edge(self):
-        self.check_follows_the_edge(False)
+    def test_off_a_finished_group_behind_an_unstarted_one_blocks(self):
+        """D-146 R2: sequential, g2 (pr) has started behind g1 (open, nothing started): blocked."""
+        self.config(aggressive_parallel=False)
+        self.setup_pair()
+        c = self.ctl()
+        with contextlib.redirect_stderr(io.StringIO()):
+            c.dispatch(self.snap())
+            c.advance_groups(self.snap())
+        self.assertEqual((c.issued, c.jobs), ([], []))
+        self.assertEqual([f.key for f in c.blocked_by], ["started:g2<g1"])
 
     def test_on_follows_the_edge(self):
         self.check_follows_the_edge(True)
@@ -499,7 +521,7 @@ class ChainDispatch(Dispatch):
         import board_render
         import doctor
         import ticket_controller
-        self.config(groups_in_parallel=False)
+        self.config(aggressive_parallel=False)
         self.setup_pair()
         snap = self.ctl().pool.snapshot()
         lines = ticket_controller.idle_lines(snap, parallel=False)
@@ -507,12 +529,17 @@ class ChainDispatch(Dispatch):
         html = board_render.render(Config(self.proj), snap, query={"tab": "dag"})
         self.assertIn('data-waits="g1"', html)
         self.assertEqual(doctor.chain_rows(self.proj), [("info", "chain: g1 (open), g2 (pr)", None)])
-        self.config(groups_in_parallel=True)
+        self.config(aggressive_parallel=True)
         self.assertEqual(doctor.chain_rows(self.proj), [("info", "chain: g1 (open), g2 (pr)", None)])
 
 
 class DoctorChain(Dispatch):
-    """D-144: actl doctor prints the chain, its gaps (neighbours no edge links) and a cycle."""
+    """D-144, D-146: actl doctor prints the chain as an info row; its gaps (neighbours no edge links)
+    and a cycle are errors of the runnable check (doctor.runnable_rows)."""
+
+    def r1_rows(self):
+        import doctor
+        return [r for r in doctor.runnable_rows(self.proj) if r[1].startswith("not runnable (R1)")]
 
     def setup_three(self, after=None):
         self.add(1, group="g1")
@@ -524,27 +551,27 @@ class DoctorChain(Dispatch):
         if after:
             self.pool.update(lambda tx: tx.put_dag(dict(tx.data.raw["dag"], group_after=after)), "test: after")
 
-    def test_gaps_are_a_warning_with_the_chain_set_fix(self):
+    def test_gaps_are_an_error_with_the_chain_set_fix(self):
         import doctor
         self.setup_three(after={"g3": ["g2"]})
-        rows = doctor.chain_rows(self.proj)
-        self.assertEqual(rows, [
-            ("info", "chain: g1 (open), g2 (pr), g3 (fixing)", None),
-            ("warning", "chain gaps: no edge decides g1 -> g2 (only the creation time orders it)",
-             'actl dag chain --set g1,g2,g3 --reason "..." writes the chain as shown (or list the groups in the '
-             "order they should take)")])
+        self.assertEqual(doctor.chain_rows(self.proj), [("info", "chain: g1 (open), g2 (pr), g3 (fixing)", None)])
+        rows = self.r1_rows()
+        self.assertEqual([r[0] for r in rows], ["error"])
+        self.assertIn("chain gap: no edge decides that g2 comes after g1", rows[0][1])
+        self.assertIn('actl dag chain --set g2,g3,g1 --reason "..."', rows[0][2],
+                      "the started groups first (sequential), ticket dependencies respected")
 
     def test_a_chain_of_edges_has_no_gap_row(self):
         import doctor
         self.setup_three(after={"g2": ["g1"], "g3": ["g2"]})
         self.assertEqual(doctor.chain_rows(self.proj), [("info", "chain: g1 (open), g2 (pr), g3 (fixing)", None)])
+        self.assertEqual(self.r1_rows(), [])
 
-    def test_a_cycle_is_a_warning(self):
-        import doctor
+    def test_a_cycle_is_an_error(self):
         self.setup_three(after={"g2": ["g1", "g3"], "g3": ["g2"]})
-        rows = doctor.chain_rows(self.proj)
-        self.assertEqual(rows[1][0], "warning")
-        self.assertTrue(rows[1][1].startswith("the group order is a cycle: "), rows)
+        rows = self.r1_rows()
+        self.assertEqual(rows[0][0], "error")
+        self.assertTrue(rows[0][1].startswith("not runnable (R1): the group chain is a cycle: "), rows)
 
 
 class Shown(LoopCase):
@@ -555,20 +582,20 @@ class Shown(LoopCase):
         rows = doctor.groups_rows(self.proj)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0][0], "info")
-        self.assertTrue(rows[0][1].startswith("devloop.groups_in_parallel: true"), rows)
-        self.config(groups_in_parallel=False)
-        self.assertTrue(doctor.groups_rows(self.proj)[0][1].startswith("devloop.groups_in_parallel: false"))
+        self.assertTrue(rows[0][1].startswith("devloop.aggressive_parallel: false"), rows)
+        self.config(aggressive_parallel=True)
+        self.assertTrue(doctor.groups_rows(self.proj)[0][1].startswith("devloop.aggressive_parallel: true"))
 
     def test_board(self):
         import board_data
         import board_render
         cfg = Config(self.proj)
-        self.assertIs(board_data.status_summary(cfg, self.snap(), 0)["groups_in_parallel"], True)
+        self.assertIs(board_data.status_summary(cfg, self.snap(), 0)["aggressive_parallel"], False)
         self.assertIn('id="groups-parallel"', board_render.render(cfg, self.snap()))
-        self.assertIn('data-parallel="true"', board_render.render_groups_mode(cfg))
-        self.config(groups_in_parallel=False)
-        self.assertIs(board_data.status_summary(cfg, self.snap(), 0)["groups_in_parallel"], False)
         self.assertIn('data-parallel="false"', board_render.render_groups_mode(cfg))
+        self.config(aggressive_parallel=True)
+        self.assertIs(board_data.status_summary(cfg, self.snap(), 0)["aggressive_parallel"], True)
+        self.assertIn('data-parallel="true"', board_render.render_groups_mode(cfg))
 
 
 if __name__ == "__main__":

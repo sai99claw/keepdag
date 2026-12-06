@@ -1069,6 +1069,7 @@ class T127Acceptance(LoopCase):
     """#127 acceptance 4 (a)-(e) (the test_plan's ReviseDagAcceptance): a revised hand-in's 'dag' part
     changes the ticket's depends_on and group. The creator is fake_agent.py's 'revised_dag' action,
     which hands in json.loads($FAKE_REVISE_DAG) as 'dag'. Expected values come from the ticket text."""
+    auto_chain = False   # D-146: the case reorders hand-built groups by a dependency (no tail edge between them)
 
     STAMP = "2026-11-24T00:00:00Z"
 
@@ -1294,6 +1295,7 @@ class HardBlockCheckUnit(unittest.TestCase):
 class ReviseDagUnit(LoopCase):
     """#127 (issue #9): a revised hand-in's 'dag' part (ticket_creator.with_dag, core.dagedit.replace);
     the implementer's unit cases."""
+    auto_chain = False   # D-146: the case reorders hand-built groups by a dependency (no tail edge between them)
 
     def setUp(self):
         super().setUp()

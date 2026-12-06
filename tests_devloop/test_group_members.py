@@ -254,6 +254,7 @@ class T118Acceptance(LoopCase):
 class T134Acceptance(LoopCase):
     """#134 (D-097): an open group with a stuck member waits for the decision on it unless nothing
     needs it. Expected values come from D-097 and the ticket text, never from the code."""
+    loop_extra = {"aggressive_parallel": True}   # D-145: written for groups that run at once
 
     def setUp(self):
         super().setUp()
@@ -312,7 +313,7 @@ class T134Acceptance(LoopCase):
         self.add(1, state="stuck", group="g1", target="int/g1")
         self.add(2, state="merged", group="g1", target="int/g1")
         self.add(3, deps=[1], group="g2", target="int/g2")
-        self.group("g1", ["1", "2"])
+        self.group("g1", ["1", "2"], branch=True)
         self.group("g2", ["3"])
         snap = self.advance()
         g1, g2 = snap.groups["g1"], snap.groups["g2"]
@@ -325,7 +326,7 @@ class T134Acceptance(LoopCase):
     def test_a_stuck_member_nothing_needs_leaves_and_the_group_goes_on(self):
         self.add(1, state="stuck", group="g1", target="int/g1")
         self.add(2, state="merged", group="g1", target="int/g1")
-        self.group("g1", ["1", "2"])
+        self.group("g1", ["1", "2"], branch=True)
         snap = self.advance()
         t1 = snap.ticket("1")
         self.assertIsNone(t1.get("group"), t1)

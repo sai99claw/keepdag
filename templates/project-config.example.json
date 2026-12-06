@@ -51,7 +51,7 @@
     "worktree_setup": "[ ! -f requirements.txt ] || python3 -m pip install -q -r requirements.txt",
     "notify": "notify-send \"devloop: $DEVLOOP_PAGE_KIND $DEVLOOP_PAGE_SUBJECT\" \"$DEVLOOP_PAGE_TEXT\"",
     "max_parallel": 2,
-    "groups_in_parallel": true,
+    "aggressive_parallel": false,
     "max_rounds": 3,
     "machine_slots": 3,
     "agent_timeout_seconds": 3600,

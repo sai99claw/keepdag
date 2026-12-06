@@ -11,6 +11,7 @@ from loop_harness import LoopCase, git  # noqa: E402
 
 class T193Acceptance(LoopCase):
     """#193: a ready dependency counts in can_still_start only while it can itself still start."""
+    loop_extra = {"aggressive_parallel": True}   # D-145: the g27 shape is an open group that follows main (#75 merges first otherwise)
 
     def setUp(self):
         super().setUp()

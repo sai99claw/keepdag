@@ -32,6 +32,7 @@ class T120Acceptance(LoopCase):
 
     # ------------------------------------------------------------ acceptance 1
     def test_item1_idle_page_names_the_wait_and_the_place(self):
+        self.config(aggressive_parallel=True)   # D-145: the ticket's lines; sequential adds the turn wait to #2's
         self.add(1)
         self.add(2, deps=[1])
         self.plan(worker={"1": ["red"]}, fixer={"g1": ["blocked"]})

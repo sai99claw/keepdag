@@ -4182,6 +4182,7 @@ class FixAgentRoundUnits(LoopCase):
     def advance(self, **fields):
         self.add(1, state="merged", group="g1")   # #118: a group with no members left is cancelled
         self.put("g1", state="pr", job=None, fix_round=1, members=["1"], **fields)
+        git(self.proj, "branch", "int/g1", "main")     # D-146 R3: a group with a merged ticket has its branch
         ctl = self.ctl(forever=False)
         ctl.follow_main = lambda g: False
         calls = []

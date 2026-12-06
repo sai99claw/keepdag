@@ -94,6 +94,17 @@ All notable changes to KeepDAG are recorded here. The format follows
   (audience `main`) naming the role, the ticket or group, the size, the threshold, the five largest
   `## ` sections of the prompt with their sizes, the prompt file and what to do. `actl doctor`
   prints the value.
+- The runnable-state check (D-146, `devloop/core/runnable.py`), one check shared by `actl doctor` and
+  the controller: R1 the group chain has no cycle and no gap; R2 with `devloop.aggressive_parallel`
+  false the started groups come first in the chain (this also catches switching back from aggressive
+  parallel); R3 a group with running or merged tickets has its `int/gN` branch. While a violation
+  holds the controller starts no ticket, regression or fix round (running work finishes), writes one
+  `env` page for the main session (ref `runnable`) per distinct set of violations with each fix,
+  closes it and resumes by itself once repaired; a run without `--forever` ends with exit 3.
+  `actl doctor` shows each violation as an error row with its repair (exit 1) and warns about an
+  unstarted group's stale branch, pages about finished tickets or groups, ready tickets with no open
+  group and running work whose process is gone. devloop/README.md has a new section "Repairing a
+  project" with the main session's checklist.
 
 ### Fixed
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
@@ -159,6 +170,13 @@ All notable changes to KeepDAG are recorded here. The format follows
   `actl tickets rerun gN`. Opener and revising opener: exit 1, one stderr line, no second attempt;
   an issuer whose revision hit it leaves the ticket stuck without a second page. Consolidator:
   memory_keeper exits 6, the lessons stay, the attempt is not recorded as a failure.
+- `devloop.groups_in_parallel` is renamed `devloop.aggressive_parallel` and its default is now
+  `false` (D-145): a group's tickets start only after the group before it in the chain finished, its
+  regression passed and it landed; `true` lets later groups start early (regression and landing
+  still follow the chain). The old name is still read when the new key is absent, `actl doctor`
+  warns to rename it, and both set with different values is a config error. `api/status` reports
+  `aggressive_parallel` instead of `groups_in_parallel`. A project that set neither key now runs
+  its groups one after another.
 
 ## [0.1.0] - 2026-12-05
 

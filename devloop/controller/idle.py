@@ -4,7 +4,7 @@ import time
 
 from core import chain, cooldown, osx
 from core import dag as dagmod
-from core.config import Config, groups_in_parallel_now
+from core.config import Config, aggressive_parallel_now
 
 from .common import _first_line
 from .dispatch import DispatchMixin
@@ -50,7 +50,7 @@ def idle_lines(snap, cfg=None, now=None, main_wait=None, parallel=None):
     tickets and landed or cancelled groups get no line. A held ticket (Controller.held, with `cfg`'s
     chains, else Config() read here, and the cooldown file at `now`) gets its held line. A ready
     ticket of an open group that waits for its turn in the chain (#66: `parallel` false, or None and
-    devloop.groups_in_parallel false in `cfg`'s board/config.json, else in Config()'s) gets
+    devloop.aggressive_parallel false in `cfg`'s board/config.json, else in Config()'s) gets
     '#N ready, waits for gM to land before gK starts its tickets (...)', gM being
     chain.start_wait, then '; also waits for: ...' with what else it waits for."""
     out = []
@@ -77,7 +77,7 @@ def idle_lines(snap, cfg=None, now=None, main_wait=None, parallel=None):
         if wait is not None and "parallel" not in found:
             loaded = cfg_once() if parallel is None else None
             found["parallel"] = (parallel if parallel is not None
-                                 else True if loaded is None else groups_in_parallel_now(loaded))
+                                 else True if loaded is None else aggressive_parallel_now(loaded))
         return None if wait is None or found["parallel"] else wait
     for ident in sorted(snap.tickets, key=dagmod._order_key):
         t = snap.tickets[ident]
@@ -90,7 +90,7 @@ def idle_lines(snap, cfg=None, now=None, main_wait=None, parallel=None):
                        % (ident, ident))
         elif turn is not None:
             waits = ready_waits(snap, ident, snap.groups.get(t.get("group") or ""), main_wait)
-            out.append("#%s ready, waits for %s to land before %s starts its tickets (devloop.groups_in_parallel "
+            out.append("#%s ready, waits for %s to land before %s starts its tickets (devloop.aggressive_parallel "
                        "is false)%s" % (ident, turn, t.get("group"),
                                         "; also waits for: " + ", ".join(waits) if waits else ""))
         elif state == "ready" and t.get("parked") and held_recs(ident):

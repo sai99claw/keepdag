@@ -73,9 +73,11 @@ KEYS = [
     ("remote", "string?", "origin"),            # code remote to push main to; null = local only
     ("worktrees", "string?", None),             # default <project>/../<project name>-devloop
     ("max_parallel", "int", 2),
-    ("groups_in_parallel", "bool", True),       # #66: false = a group's tickets start only once every group before it in
-                                                # the chain is landed or cancelled (read again every scheduling pass,
-                                                # groups_in_parallel_now); true = tickets of every open group run at once
+    ("aggressive_parallel", "bool", False),     # #66, D-145: false = a group's tickets start only once every group before
+                                                # it in the chain is landed or cancelled (read again every scheduling
+                                                # pass, aggressive_parallel_now); true = later groups start early (every
+                                                # open group at once); regression and landing follow the chain either
+                                                # way. Old name: groups_in_parallel (KEY_ALIASES)
     ("merge_tests_clean", "bool", True),        # #74: a clean merge of main into a branch with merged tickets also runs
                                                 # their own tests first (made by the merge step, not the controller's
                                                 # tick); false = git's clean merge is committed as it is (the merger's
@@ -182,6 +184,9 @@ KEYS = [
     ("roles", "object", ROLE_SETTINGS),       # D-116: role -> {"effort", and for worker_simple/verifier_simple "model"}
 ]
 DEFAULTS = {key: default for key, _, default in KEYS}
+# D-145: old devloop.* key names still read: {old: new}. The old key is taken when the new one is
+# absent; both set with different values is a config error; actl doctor warns to rename it.
+KEY_ALIASES = {"groups_in_parallel": "aggressive_parallel"}
 REQUIRED = ("release",)
 KIND_WORDS = {"int": "a whole number", "number": "a number", "bool": "true or false",
               "string": "a string", "list": "a list", "object": "an object"}
@@ -210,6 +215,11 @@ class Config:
         self.raw = raw
         self.values = dict(DEFAULTS)
         self.values.update({k: v for k, v in loop.items() if k not in ("agents", "roles")})
+        for old_key, new_key in sorted(KEY_ALIASES.items()):
+            self.values.pop(old_key, None)
+            value = alias_value(loop, old_key, new_key)
+            if value is not None:
+                self.values[new_key] = value
         agents = dict(DEFAULTS["agents"])
         agents.update(loop.get("agents") or {})
         self.values["agents"] = agents
@@ -751,14 +761,36 @@ def _model_key(k):
     return cli in accounts.CLIS and (not _ or bool(rest))
 
 
-def groups_in_parallel_now(cfg):
-    """#66: devloop.groups_in_parallel as <cfg.root>/board/config.json has it now, so a switch takes
-    effect at the controller's next scheduling pass without a restart (the board and actl doctor show
-    the same): the key's value when it is true or false, the default (true) when the file leaves it
-    out, and the value `cfg` was built with when the file cannot be read or the key is anything else
-    (Config refuses that value at the next start)."""
+def alias_value(loop, old_key, new_key):
+    """D-145: the value devloop.<new_key> takes from its old name devloop.<old_key> in the devloop
+    object `loop`: None when the old key is absent, or the new one is set too, to the same value;
+    the old key's value when the new one is absent. Raises OSFailure when the old key has the wrong
+    type, or both are set with different values."""
+    if old_key not in loop:
+        return None
+    kind = dict((k, t) for k, t, _ in KEYS)[new_key]
+    old = loop[old_key]
+    if not type_ok(old, kind):
+        raise osx.OSFailure("board/config.json devloop.%s (the old name of devloop.%s) must be %s, not %r"
+                            % (old_key, new_key, KIND_WORDS[kind.rstrip("?")], old))
+    if new_key in loop:
+        if loop[new_key] != old:
+            raise osx.OSFailure("board/config.json sets devloop.%s to %s and its old name devloop.%s to %s: "
+                                "keep only devloop.%s" % (new_key, json.dumps(loop[new_key]), old_key,
+                                                         json.dumps(old), new_key))
+        return None
+    return old
+
+
+def aggressive_parallel_now(cfg):
+    """#66, D-145: devloop.aggressive_parallel as <cfg.root>/board/config.json has it now (its old
+    name devloop.groups_in_parallel when only that is set), so a switch takes effect at the
+    controller's next scheduling pass without a restart (the board and actl doctor show the same):
+    the value when it is true or false, the default (false: sequential) when the file sets neither,
+    and the value `cfg` was built with when the file cannot be read, a value is anything else or the
+    two names disagree (Config refuses that at the next start)."""
     values = getattr(cfg, "values", None) or {}
-    fallback = values.get("groups_in_parallel", DEFAULTS["groups_in_parallel"])
+    fallback = values.get("aggressive_parallel", DEFAULTS["aggressive_parallel"])
     root = getattr(cfg, "root", None)
     if not root:
         return fallback
@@ -769,7 +801,11 @@ def groups_in_parallel_now(cfg):
     loop = raw.get("devloop") if isinstance(raw, dict) else None
     if not isinstance(loop, dict):
         return fallback
-    value = loop.get("groups_in_parallel", DEFAULTS["groups_in_parallel"])
+    try:
+        old = alias_value(loop, "groups_in_parallel", "aggressive_parallel")
+    except osx.OSFailure:
+        return fallback
+    value = old if old is not None else loop.get("aggressive_parallel", DEFAULTS["aggressive_parallel"])
     return value if isinstance(value, bool) else fallback
 
 

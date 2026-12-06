@@ -28,6 +28,7 @@ class T51Acceptance(LoopCase):
     """Ticket #51: under --forever an env or unmeasured regression (or a fixer whose worktree setup
     failed) pauses the group and the controller goes on; `tickets.py rerun g<N>` lifts the pause.
     Expected values from the ticket text and D-092 (環境頁:環境修好了、重跑), not from the code."""
+    loop_extra = {"aggressive_parallel": True}   # D-145: item 3 has a second group work while g1 is paused
 
     STAMP = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$"
 
@@ -351,6 +352,8 @@ class PausedGroupPieces(LoopCase):
         self.add(2, state="merged", group="g2")
         self.put("g1", members=["1"], paused={"reason": "env", "at": "t", "text": ""})
         self.put("g2", members=["2"])
+        for gid in ("g1", "g2"):
+            git(self.proj, "branch", "int/" + gid, "main")    # D-146 R3: merged members have their branch
         ctl = self.ctl()
         started = []
         ctl.start_regression = lambda g: started.append(g["id"])
@@ -1726,6 +1729,7 @@ class T63Acceptance(LoopCase):
     """#63: a controller run without --forever that ends with work left writes one idle page (ref
     controller) and the same lines on stderr, one per item, saying what it waits for. Expected lines
     come from the ticket's line formats and the fake agent's texts, never from ticket_controller.py."""
+    loop_extra = {"aggressive_parallel": True}   # D-145: written for groups that run at once
 
     def setUp(self):
         super().setUp()
@@ -2628,6 +2632,7 @@ class FollowMainUnits(LoopCase):
 
 class MainAncestorJoinUnits(LoopCase):
     """#104, #118: a member with a landed dependency starts only once its group's branch has main."""
+    loop_extra = {"aggressive_parallel": True}   # D-145: written for groups that run at once
 
     def setUp(self):
         super().setUp()
