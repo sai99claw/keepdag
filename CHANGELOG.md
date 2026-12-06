@@ -39,11 +39,12 @@ All notable changes to KeepDAG are recorded here. The format follows
 - `actl tickets ready gN` takes a `fixing` group (or a `pr` group waiting to start a fix round) whose
   integration branch moved past the sha its fix round was measured on while no fixer agent runs:
   the round ends uncounted and the group goes back to the regression (#69).
-- `devloop.login_reprobe_seconds` (default 60; null = off, #79): with `devloop.availability` set, a
-  run whose CLI says its login failed waits that long and runs the probe once, uncached; a row that
-  says the account is usable with `"state": "ok"` makes the failure transient (the same command runs
-  again; nothing is parked or paged). `actl doctor` prints one row saying whether login failures are
-  re-probed and which chain commands no probe row names.
+- `devloop.login_reprobe_seconds` (default 60; null = off, #79): a run whose CLI says its login
+  failed waits that long and re-probes once: `devloop.availability`, run uncached, when a row names
+  the account (`"usable": true, "state": "ok"` makes the failure transient), else the same command
+  runs once more. A transient failure is not parked or paged and the command runs again; a second
+  login failure parks and pages, the page saying so. `actl doctor` prints one row naming the
+  method (probe or retry) per chain command, or that it is off.
 
 ### Fixed
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer

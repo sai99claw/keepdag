@@ -1494,15 +1494,18 @@ Platform notes:
   free; the opener does not wait: it ends with a decision page `request` telling you to log in and
   run `actl tickets login-ok <program>`.
 - Login re-probe and pages that close by themselves (issue #79): a login failure can be transient
-  (a CLI that says "Authentication required" once and works a minute later). With
-  `devloop.availability` set, the run first waits `devloop.login_reprobe_seconds` (default 60; no
-  machine slot held, not counted against its timeout) and runs the probe once, uncached
-  (`availability.reprobe_login`); a row naming the account (account id, command key or member)
-  with `"usable": true, "state": "ok"` means the failure was transient: nothing is parked or
-  paged, and the same command runs again (`fell_back_from` outcome `login failed, re-probed ok`),
-  once per run. Otherwise it is parked and paged as above, the page naming the re-probe's answer.
-  With `devloop.availability` unset or `devloop.login_reprobe_seconds` null, the failure parks at
-  once, as before; `actl doctor` says which (one row, naming the chain commands no probe row names).
+  (a CLI that says "Authentication required" once and works a minute later). The run first waits
+  `devloop.login_reprobe_seconds` (default 60; no machine slot held, not counted against its
+  timeout), then re-probes once per run. With `devloop.availability` set it runs the probe once,
+  uncached (`availability.reprobe_login`): a row naming the account (account id, command key or
+  member) with `"usable": true, "state": "ok"` means the failure was transient (`fell_back_from`
+  outcome `login failed, re-probed ok`); a row naming it that does not say so parks it at once.
+  When no probe can tell (`devloop.availability` unset, it failed, or no row names the account),
+  the same command simply runs once more as the re-probe (outcome `login failed, retried`). A
+  transient failure parks and pages nothing and the command runs again; if that run says its login
+  failed too, it is parked and paged as above, the page saying the re-probe or retry also failed.
+  `devloop.login_reprobe_seconds: null` parks at once, as before. `actl doctor` prints one row
+  naming the method (probe or retry) of each chain command, or that it is off.
   A run that writes a hand-in closes its command's open `login-<id>`, `credit-<id>` and
   `human-<id>` pages, and those of its program's basename (`login-claude`, `credit-claude` from
   before account ids), unless a cooldown record still parks that name; so does the probe when it

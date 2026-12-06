@@ -32,11 +32,13 @@ whose quota came back before its stored reset is tried again.
 A run that ends with no hand-in, not timed out and a non-zero exit code, whose CLI error text holds
 a LOGIN_SIGNS phrase, is a login failure (checked before quota): its program is parked machine-wide
 as needs_login (fell_back_from / cost outcome "needs login") until `actl tickets login-ok`, and the
-first such failure sends one env page "login-<program>". Issue #79: with devloop.availability and
-devloop.login_reprobe_seconds set, the run first waits that long (no slot held) and runs the probe
-once, uncached; when a row says the account is usable with "state": "ok", the failure was transient:
-nothing is parked or paged and the same command runs again (fell_back_from outcome RELOGIN_OUTCOME),
-once per run. A run that writes a hand-in closes its command's open login and credit pages
+first such failure sends one env page "login-<program>". Issue #79: with devloop.login_reprobe_seconds
+set (default 60; null = park at once), the run first waits that long (no slot held) and re-probes
+once per run: with devloop.availability set the probe runs once, uncached, and a row saying the
+account is usable with "state": "ok" makes the failure transient (outcome RELOGIN_OUTCOME); when no
+probe can tell (none set, it failed, no row names the account) the same command simply runs once
+more (outcome RETRY_OUTCOME). Either way nothing is parked or paged unless the command run again
+also says its login failed (or a probe row names the account and does not say ok). A run that writes a hand-in closes its command's open login and credit pages
 (core/envpages.py). A chain whose every command is parked
 (needs_login, no_credit or cooling) waits like a cooling one, re-reading the file every
 devloop.poll_seconds.
@@ -102,6 +104,8 @@ CREDIT_SIGNS = ("credit balance is too low", "credit balance too low")
 NO_CREDIT_RECHECK_HOURS = 6   # default of devloop.no_credit_recheck_hours
 # issue #79: the fell_back_from outcome of a login failure the re-probe cleared (the command ran again)
 RELOGIN_OUTCOME = "login failed, re-probed ok"
+# issue #79: ... and of one no probe could tell about: the same command ran again as the re-probe
+RETRY_OUTCOME = "login failed, retried"
 
 
 # Roles that start without a machine slot (issue #7): the opener (also when revising) and memory
@@ -786,7 +790,7 @@ class Pending:
             else:
                 out_of_quota = result is None and not timed_out and not login and _says_quota(self.log, rc)
             # issue #79: a login failure the re-probe clears is run once more instead of parked
-            again = login and self._login_cleared()
+            again = self._login_cleared() if login else None
             login = login and not again
             parked = "needs login" if login else "no credit" if credit and not out_of_quota else None
             if login:
@@ -802,7 +806,7 @@ class Pending:
             if (parked or out_of_quota or again) and self.chain:
                 ran = (self.argv, self.log, self.attempt_started, len(self.tried))
                 self.tried.append({"command": command_name(self.argv, True), "model": model_of(self.argv),
-                                   "outcome": parked or (RELOGIN_OUTCOME if again else "out of quota")})
+                                   "outcome": parked or again or "out of quota"})
                 try:
                     self.launch()
                 except (osx.CwdMissing, sandbox.Unavailable):
@@ -932,17 +936,19 @@ class Pending:
 
     def _login_cleared(self):
         """Issue #79: before a login failure parks its program, wait devloop.login_reprobe_seconds
-        (no slot held; the wait does not count against the run's timeout) and run the availability
-        probe once, uncached (availability.reprobe_login). True when it says the account is usable
-        with "state": "ok": the failure was transient. Once per run: a second login failure in the
-        same run parks at once. False with no wait when devloop.availability or
-        devloop.login_reprobe_seconds is not set (the failure parks at once, as before)."""
+        (no slot held; the wait does not count against the run's timeout), then re-probe once per
+        run. With devloop.availability set the probe runs once, uncached (availability.reprobe_login):
+        a row saying the account is usable with "state": "ok" returns RELOGIN_OUTCOME, a row naming
+        it that does not say so returns None (parked). When the probe cannot tell (not set, failed,
+        no row for the account) the same command runs once more as the re-probe: RETRY_OUTCOME.
+        The caller runs the command again for either outcome; a second login failure in the same
+        run parks at once, its page naming the re-probe (reprobe_why). None with no wait when
+        devloop.login_reprobe_seconds is null (the failure parks at once, as before)."""
         if self.reprobed or self.cfg is None:
-            return False
+            return None
         values = getattr(self.cfg, "values", None)
-        if not isinstance(values, dict) or not values.get("availability") \
-                or values.get("login_reprobe_seconds") is None:
-            return False
+        if not isinstance(values, dict) or values.get("login_reprobe_seconds") is None:
+            return None
         self.reprobed = True
         delay = values["login_reprobe_seconds"]
         program = cooldown.login_key(self.argv)
@@ -957,10 +963,15 @@ class Pending:
             # named on the page if the run started again says its login failed too
             self.reprobe_why = ("re-probed after %gs: %s was usable, then the run started again said its "
                                 "login failed too" % (delay, availability.describe(what)))
-            return True
+            return RELOGIN_OUTCOME
+        if ok is None:
+            print("agents: %s said its login failed; %s: running it again after %gs as the re-probe"
+                  % (program, what, delay), file=sys.stderr)
+            self.reprobe_why = ("retried after %gs (%s): the retry also said its login failed" % (delay, what))
+            return RETRY_OUTCOME
         self.reprobe_why = "re-probed after %gs: %s" % (delay, what)
         print("agents: %s said its login failed; %s" % (program, self.reprobe_why), file=sys.stderr)
-        return False
+        return None
 
     def _close_pages(self):
         """Issue #79: this attempt wrote a hand-in, so its account works: its open login and credit

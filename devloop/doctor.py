@@ -9,8 +9,8 @@ that cannot start on this machine (checked against this shell's PATH), the devlo
 setting with whether its program is on PATH (an error when it is on and missing, #44), the project
 phase in force (D-114), devloop.groups_in_parallel (#66), devloop.large_read_bytes and
 devloop.bash_max_output with what each agent CLI gets (#71), the devloop.availability probe run once (#53: its row count, or a warning
-with why it failed) and whether a login failure is re-probed through it (#79: one info row naming the
-chain commands its rows do not name, or saying it is off), a warning when the pool
+with why it failed), how a login failure is re-probed (#79: one info row, probe or retry per chain
+command, or off), a warning when the pool
 lies inside KeepDAG's checkout with no remote (#226), and a warning when the project's test
 files are not test files under its tests config (#50), the test tooling agents are given
 (tests.helpers and tests.guide, #72: an entry outside the repository is an error, a helper entry
@@ -191,25 +191,20 @@ def availability_rows(root, probed=None):
 
 
 def login_probe_rows(root, probed=None):
-    """One info row (issue #79): whether a login failure is re-probed before its account is parked
-    as needing a new login and paged. Off (parked at once, as before) when devloop.availability or
-    devloop.login_reprobe_seconds is not set; else the delay and the chain commands (login keys:
-    account ids or program basenames) no row of the probe names, which are parked at once. None
-    when the config cannot be read. `probed`: probe_once(root) when the caller already ran it."""
+    """One info row (issue #79): how a login failure is re-probed before its account is parked as
+    needing a new login and paged. Off (parked at once, as before) when devloop.login_reprobe_seconds
+    is null; else the delay and, per chain command (login keys: account ids or program basenames),
+    the method: "probe" (devloop.availability set, it ran now and a row names the command) or "retry"
+    (the same command runs once more). None when the config cannot be read. `probed`:
+    probe_once(root) when the caller already ran it."""
     probed = probe_once(root) if probed is None else probed
     if probed is None:
         return []
     cfg, rows, error = probed
-    if not cfg.values.get("availability"):
-        return [("info", "login re-probe: off, devloop.availability is not set: a login failure parks its "
-                 "account and pages login-<account> at once", None)]
     delay = cfg.values.get("login_reprobe_seconds")
     if delay is None:
         return [("info", "login re-probe: off, devloop.login_reprobe_seconds is null: a login failure parks "
                  "its account and pages login-<account> at once", None)]
-    if error is not None:
-        return [("info", "login re-probe: after %gs through devloop.availability, which failed now: while it "
-                 "fails a login failure parks its account at once" % delay, None)]
     keys = []
     for role in ROLES:
         try:
@@ -220,12 +215,20 @@ def login_probe_rows(root, probed=None):
             key = cooldown.login_key(argv)
             if key not in keys:
                 keys.append(key)
-    unnamed = [k for k in keys if not any(availability.names(r, k) for r in rows or [])]
-    if unnamed:
-        return [("info", "login re-probe: after %gs through devloop.availability; its rows name no %s: a "
-                 "login failure of those parks them at once" % (delay, ", ".join(unnamed)), None)]
-    return [("info", "login re-probe: after %gs through devloop.availability (its rows name every chain "
-             "command)" % delay, None)]
+    head = "login re-probe: after %gs" % delay
+    retry_all = "%s: retry (the failed command runs once more) for every chain command" % head
+    if not cfg.values.get("availability"):
+        return [("info", "%s, devloop.availability is not set" % retry_all, None)]
+    if error is not None:
+        return [("info", "%s while devloop.availability fails (it failed now)" % retry_all, None)]
+    probe = [k for k in keys if any(availability.names(r, k) for r in rows or [])]
+    retry = [k for k in keys if k not in probe]
+    if not probe:
+        return [("info", "%s, no devloop.availability row names one" % retry_all, None)]
+    if not retry:
+        return [("info", "%s: probe (devloop.availability) for every chain command" % head, None)]
+    return [("info", "%s: probe (devloop.availability) for %s; retry (no row names it) for %s"
+             % (head, ", ".join(probe), ", ".join(retry)), None)]
 
 
 def phase_rows(root):

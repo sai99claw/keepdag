@@ -178,9 +178,10 @@ def names(row, key):
 def reprobe_login(cfg, key):
     """Issue #79: one fresh (uncached) probe run for a login failure of `key` (cooldown.login_key of
     the command that failed). (True, row) when a row would drop that program's needs_login record
-    (matches: "usable": true and "state": "ok"); (False, why) when the probe failed or no row says
-    so; (None, why) when devloop.availability or devloop.login_reprobe_seconds is not set (no
-    re-probe: the failure parks the program at once)."""
+    (matches: "usable": true and "state": "ok"); (False, why) when a row names it and does not say
+    so; (None, why) when the probe cannot tell: devloop.availability or devloop.login_reprobe_seconds
+    is not set, the probe failed, or no row names `key` (agents then runs the command again as the
+    re-probe)."""
     values = getattr(cfg, "values", None)
     if not isinstance(values, dict) or not values.get("availability"):
         return None, "devloop.availability is not set"
@@ -191,7 +192,7 @@ def reprobe_login(cfg, key):
     except Exception as exc:     # noqa: BLE001 - a broken probe must not stop the run's ending
         rows, error = None, str(exc)
     if error is not None:
-        return False, "devloop.availability failed: %s" % error
+        return None, "devloop.availability failed: %s" % error
     at = time.time()
     rec = {"state": "needs_login", "since": None}
     for row in rows or []:
@@ -199,7 +200,7 @@ def reprobe_login(cfg, key):
             return True, row
     named = [r for r in rows or [] if names(r, key)]
     if not named:
-        return False, "devloop.availability names no row for %s" % key
+        return None, "devloop.availability names no row for %s" % key
     return False, "devloop.availability says %s" % json.dumps(named[0], sort_keys=True)
 
 

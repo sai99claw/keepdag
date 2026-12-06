@@ -127,13 +127,17 @@ class Reprobe(Case):
         self.assertLess(time.time() - began, 0.5 + 15)
         self.assertEqual([t["outcome"] for t in hand.cost["fell_back_from"]], ["needs login"])
 
-    def test_a_probe_with_no_row_for_the_account_marks_it(self):
-        agy = self.flaky(99)
+    def test_a_probe_with_no_row_for_the_account_falls_back_to_a_retry(self):
+        agy = self.flaky(99, slow=True)
         probe = self.probe([{"command": "other.sh", "usable": True, "state": "ok"}])
-        self.go([agy], [self.done], availability=probe, login_reprobe_seconds=0)
+        hand = self.go([agy], [self.done], availability=probe, login_reprobe_seconds=0)
+        self.assertEqual(self.runs(agy), 2, "the command was not run again as the re-probe")
         self.assertEqual(cooldown.records()["agy.sh"]["state"], "needs_login")
         [page] = self.pages("login-agy.sh")
-        self.assertIn("devloop.availability names no row for agy.sh", page["text"])
+        self.assertIn("retried after 0s (devloop.availability names no row for agy.sh): the retry also said "
+                      "its login failed", page["text"])
+        self.assertEqual([t["outcome"] for t in hand.cost["fell_back_from"]],
+                         [agents.RETRY_OUTCOME, "needs login"])
 
     def test_the_rerun_failing_again_is_marked_without_a_second_probe(self):
         agy = self.flaky(2, slow=True)
@@ -147,15 +151,40 @@ class Reprobe(Case):
         self.assertEqual([t["outcome"] for t in hand.cost["fell_back_from"]],
                          [agents.RELOGIN_OUTCOME, "needs login"])
 
-    def test_without_a_probe_the_failure_parks_at_once(self):
-        agy = self.flaky(99)
+    def test_without_a_probe_a_successful_retry_is_not_marked_nor_paged(self):
+        agy = self.flaky(1)
         began = time.time()
         with mock.patch.object(availability, "run", side_effect=AssertionError("probe ran")):
-            self.go([agy], [self.done], login_reprobe_seconds=30)
+            hand = self.go([agy], login_reprobe_seconds=1)
+        took = time.time() - began
+        self.assertEqual(hand.kind, "done")
+        self.assertEqual(self.runs(agy), 2)
+        self.assertEqual(cooldown.records(), {})
+        self.assertEqual(self.pages("login-agy.sh"), [])
+        self.assertEqual([t["outcome"] for t in hand.cost["fell_back_from"]], [agents.RETRY_OUTCOME])
+        self.assertGreaterEqual(took, 1.0, "the retry did not wait its delay")
+        self.assertLess(took, 1.0 + 15)
+
+    def test_without_a_probe_two_failures_mark_and_page_once(self):
+        agy = self.flaky(99)
+        with mock.patch.object(availability, "run", side_effect=AssertionError("probe ran")):
+            hand = self.go([agy], [self.done], login_reprobe_seconds=0)
+        self.assertEqual(hand.kind, "done")
+        self.assertEqual(self.runs(agy), 2)
+        self.assertEqual(cooldown.records()["agy.sh"]["state"], "needs_login")
+        [page] = self.pages("login-agy.sh")
+        self.assertIn("retried after 0s (devloop.availability is not set): the retry also said its login failed",
+                      page["text"])
+
+    def test_without_a_probe_a_null_delay_parks_at_once(self):
+        agy = self.flaky(99)
+        began = time.time()
+        self.go([agy], [self.done], login_reprobe_seconds=None)
         self.assertLess(time.time() - began, 20)
+        self.assertEqual(self.runs(agy), 1)
         self.assertEqual(cooldown.records()["agy.sh"]["state"], "needs_login")
         self.assertEqual(len(self.pages("login-agy.sh")), 1)
-        self.assertNotIn("re-probed", self.pages("login-agy.sh")[0]["text"])
+        self.assertNotIn("retried", self.pages("login-agy.sh")[0]["text"])
 
     def test_a_null_delay_turns_the_reprobe_off(self):
         agy = self.flaky(99, slow=True)
@@ -167,19 +196,26 @@ class Reprobe(Case):
     def test_reprobe_login_units(self):
         self.config(availability=self.probe([{"account": "claude/a1", "usable": True, "state": "ok"},
                                              {"member": "agy:a:b", "usable": True}]))
+        self.config(login_reprobe_seconds=60)
         cfg = Config(self.proj)
-        self.assertEqual(cfg.login_reprobe_seconds, 60)
         self.assertEqual(availability.reprobe_login(cfg, "claude/a1")[0], True)
         ok, why = availability.reprobe_login(cfg, "agy:a:b")    # usable, but no "state": "ok"
         self.assertIs(ok, False)
         self.assertIn('"member": "agy:a:b"', why)
         self.assertEqual(availability.reprobe_login(cfg, "claude/a2"),
-                         (False, "devloop.availability names no row for claude/a2"))
+                         (None, "devloop.availability names no row for claude/a2"))
         self.config(availability=None)
         self.assertEqual(availability.reprobe_login(Config(self.proj), "claude/a1"),
                          (None, "devloop.availability is not set"))
 
     def test_config_key(self):
+        path = os.path.join(self.proj, "board", "config.json")
+        with open(path) as fh:
+            raw = json.load(fh)
+        raw["devloop"].pop("login_reprobe_seconds")
+        with open(path, "w") as fh:
+            json.dump(raw, fh)
+        self.assertEqual(Config(self.proj).login_reprobe_seconds, 60)    # the default
         for good in (0, 0.5, None, 120):
             self.config(login_reprobe_seconds=good)
             self.assertEqual(Config(self.proj).login_reprobe_seconds, good)
@@ -291,28 +327,49 @@ class LoginOkStale(Case):
 
 
 class DoctorLine(Case):
-    """Item 1: doctor says in one row whether login failures are re-probed."""
+    """Item 1: doctor says in one row how login failures are re-probed: probe or retry per chain
+    command, or off."""
 
     def rows(self):
         import doctor
         return doctor.login_probe_rows(self.proj)
 
-    def test_off_without_a_probe(self):
-        self.assertEqual(self.rows(), [("info", "login re-probe: off, devloop.availability is not set: a login "
-                                        "failure parks its account and pages login-<account> at once", None)])
+    def chains(self):
+        agy = self.flaky(0)
+        self.config(agents={"default": [[agy, "--model", "m"], [self.done, "--model", "m"]]},
+                    login_reprobe_seconds=60)
+
+    def test_retry_without_a_probe(self):
+        self.chains()
+        self.assertEqual(self.rows(), [("info", "login re-probe: after 60s: retry (the failed command runs once "
+                                        "more) for every chain command, devloop.availability is not set", None)])
 
     def test_off_with_a_null_delay(self):
         self.config(availability=self.probe([]), login_reprobe_seconds=None)
-        [(severity, text, _)] = self.rows()
-        self.assertTrue(text.startswith("login re-probe: off, devloop.login_reprobe_seconds is null"), text)
+        self.assertEqual(self.rows(), [("info", "login re-probe: off, devloop.login_reprobe_seconds is null: a "
+                                        "login failure parks its account and pages login-<account> at once", None)])
 
-    def test_names_the_chain_commands_no_row_names(self):
-        agy = self.flaky(0)
-        self.config(availability=self.probe([{"command": "agy.sh", "usable": False}]),
-                    agents={"default": [[agy, "--model", "m"], [self.done, "--model", "m"]]})
-        self.assertEqual(self.rows(), [("info", "login re-probe: after 60s through devloop.availability; its rows "
-                                        "name no done.sh: a login failure of those parks them at once", None)])
+    def test_probe_or_retry_per_chain_command(self):
+        self.chains()
+        self.config(availability=self.probe([{"command": "agy.sh", "usable": False}]))
+        self.assertEqual(self.rows(), [("info", "login re-probe: after 60s: probe (devloop.availability) for "
+                                        "agy.sh; retry (no row names it) for done.sh", None)])
         self.config(availability=self.probe([{"command": "agy.sh", "usable": False},
                                              {"member": "done.sh", "usable": True}]))
-        self.assertEqual(self.rows(), [("info", "login re-probe: after 60s through devloop.availability (its rows "
-                                        "name every chain command)", None)])
+        self.assertEqual(self.rows(), [("info", "login re-probe: after 60s: probe (devloop.availability) for "
+                                        "every chain command", None)])
+        self.config(availability=self.probe([{"command": "else.sh", "usable": False}]))
+        self.assertEqual(self.rows(), [("info", "login re-probe: after 60s: retry (the failed command runs once "
+                                        "more) for every chain command, no devloop.availability row names one",
+                                        None)])
+
+    def test_a_failing_probe_means_retry(self):
+        self.chains()
+        path = os.path.join(self.tmp, "bad-probe.sh")
+        with open(path, "w") as fh:
+            fh.write("#!/bin/sh\nexit 3\n")
+        os.chmod(path, 0o755)
+        self.config(availability=path)
+        self.assertEqual(self.rows(), [("info", "login re-probe: after 60s: retry (the failed command runs once "
+                                        "more) for every chain command while devloop.availability fails (it "
+                                        "failed now)", None)])
