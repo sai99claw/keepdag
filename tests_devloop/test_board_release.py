@@ -42,10 +42,10 @@ class T192Acceptance(LoopCase):
 
     @staticmethod
     def group_row_last_cell(page, gid):
-        at = page.find("<td>%s</td>" % gid)
+        at = page.find("<tr><td>%s</td>" % gid)
         if at < 0:
             return None
-        row = page[page.rfind("<tr", 0, at):page.find("</tr>", at)]
+        row = page[at:page.find("</tr>", at)]
         cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)
         return cells[-1] if cells else None
 

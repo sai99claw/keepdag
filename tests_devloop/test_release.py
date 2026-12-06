@@ -1529,9 +1529,9 @@ class T142Acceptance(LoopCase):
         from core.config import Config
         self.landed_fixture()
         page = board.render(Config(self.proj), self.snap(), query={"tab": "tickets", "done": "1"})
-        at = page.find("<td>g1</td>")
+        at = page.find("<tr><td>g1</td>")
         self.assertGreaterEqual(at, 0, "no group row for g1")
-        row = page[page.rfind("<tr", 0, at):page.find("</tr>", at)]
+        row = page[at:page.find("</tr>", at)]
         cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)
         self.assertEqual(cells[-1], "發版中", row)
         detail = board.render_group_detail(self.snap(), "g1")
