@@ -1011,3 +1011,13 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 合併時補的:#84 第 14(a) 項讓票表也出現 `<td>g1</td>`,兩個以它找組列的舊測試(test_board_release T192、test_release T142)改成找 `<tr><td>g1</td>`。
 - T 要做的(貼在 #84 留言):不用改設定;更新 A、只重啟 controller,另外要重啟 `actl board serve`;事件那頁 `20261206T033432Z-decision-request` 的 request_id 不同，要手動 `actl tickets ack` 一次。
 - 新增全域 skill `~/.claude/skills/local-subagents`(本機帳號優先度派 worker),使用者要求其他 session 也套用。
+
+## 2026-12-07 macOS 上的 regression 不再依環境而紅(直接模式)
+- 使用者原話:「這邊的regression 不該有環境相依姓 讀不到 /proc、/private 路徑 聽起來不對，應該可以修好?」。main 在這台 Mac 原本 25 紅，現在全套 3121 個 id:3119 過、0 紅、2 略過(pytest、bwrap 沒裝，有寫原因)。
+- 實測到的產品錯誤(P,各有改前紅改後綠的測試):
+  1. `scripts/testiface.py signal_group`:macOS 對全員已成僵屍的程序組 `killpg` 回 EPERM 不是 ESRCH,testiface 崩潰 exit 1 → 跑到時限的測試被當「紅、0 個失敗」或 preflight 被當 env。只在 darwin 把 EPERM 當成組已結束(`osx.kill_tree` 早就這樣處理)。
+  2. `osx.boot_id`/`host.memory_available`/`osx.group_members` 用裸名 `sysctl`、`ps`;PATH 沒有 `/usr/sbin` 時(launchd 也可能)找不到。加 `_bin()` 退回絕對路徑。
+  3. `Controller.tick`:被接手的 issuer 在同一輪中把最後一張票改成 merged,`advance_groups` 沒看到、結尾判定沒事做 → 沒有 --forever 的 run 結束、組停在 open(main 上 T176 約 20% 紅)。open 但不該留著的組算忙碌，下一輪關掉。#118 第 9 項的測試改成用「卡在前一組後面的 ready 票」表達原意，另加一個測試記錄新規則。
+  4. `adapter-unittest.py wait_child`:輪詢固定睡 0.5 秒會超過 deadline;改成不超過剩餘時間。
+- 測試自己的問題(T):`/proc` 讀取改用 `loop_harness.proc_started/proc_argv`(Linux 讀 /proc、macOS 用 ps);`/private` 路徑比對用 realpath;T214 自建 PATH(不假設機器沒裝 codex);T66 用固定時間(跨午夜會紅);T180/T31/T30 的計時(T31、T30 把 issuer 時限放寬並寫明理由)。
+- worker:agy-jp、agy-franksai(codex 額度到 12/10)。一次 agy 在 headless 模式被拒絕讀檔、沒做事就結束，重跑就好，原因不明。
