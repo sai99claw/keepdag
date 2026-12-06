@@ -1352,8 +1352,8 @@ class T142Acceptance(LoopCase):
         self.assertEqual(job.get("kind"), "release", self.read_group_file())
         pid = (job.get("stamp") or {}).get("pid")
         self.assertTrue(osx.alive(pid), job)
-        with open("/proc/%d/cmdline" % int(pid), "rb") as fh:
-            self.assertIn(b"release_job.py", fh.read(), job)
+        argv = osx.proc_argv(int(pid))
+        self.assertTrue(any("release_job.py" in a for a in argv), (argv, job))
         out = job.get("out") or ""
         self.assertEqual(os.path.dirname(os.path.abspath(out)), os.path.abspath(self.wt("runs", "release-job", "g1")), job)
         self.assertRegex(os.path.basename(out), r"^result-\d+(-\d+)?\.json$")

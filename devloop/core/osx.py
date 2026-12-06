@@ -11,6 +11,7 @@ import json
 import locale
 import os
 import platform
+import shutil
 import signal
 import socket
 import subprocess
@@ -199,6 +200,10 @@ def kill_tree(pid, grace=5.0):
 
 # ---------------------------------------------------------------- liveness
 
+def _bin(name, fallback):
+    return shutil.which(name) or (fallback if os.path.exists(fallback) else name)
+
+
 def boot_id():
     """An id that changes on every reboot (or container restart)."""
     try:
@@ -207,7 +212,7 @@ def boot_id():
     except OSError:
         pass
     if platform.system() == "Darwin":
-        res = run(["sysctl", "-n", "kern.boottime"], timeout=10)
+        res = run([_bin("sysctl", "/usr/sbin/sysctl"), "-n", "kern.boottime"], timeout=10)
         if res.ok:
             return res.out.strip()
     return "unknown"
@@ -279,7 +284,7 @@ def group_members(pgid):
             return out
     try:
         # subprocess directly, not run(): run's own timeout path calls kill_tree
-        res = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat="],
+        res = subprocess.run([_bin("ps", "/bin/ps"), "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat="],
                              capture_output=True, text=True, timeout=2)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -291,6 +296,48 @@ def group_members(pgid):
 def stamp():
     """Who is running: recorded on a ticket so a later reader can tell a dead run."""
     return {"pid": os.getpid(), "host": host(), "boot": boot_id(), "started": now()}
+
+
+def proc_started(pid):
+    """Epoch seconds when `pid` started, or None if unreadable."""
+    pid = int(pid)
+    if os.path.isdir("/proc"):
+        try:
+            with open("/proc/%d/stat" % pid) as fh:
+                data = fh.read()
+            ticks = int(data[data.rindex(")") + 2:].split()[19])
+            with open("/proc/stat") as fh:
+                btime = int([ln.split()[1] for ln in fh if ln.startswith("btime ")][0])
+            return btime + ticks / os.sysconf("SC_CLK_TCK")
+        except (OSError, ValueError, IndexError):
+            return None
+    try:
+        res = subprocess.run([_bin("ps", "/bin/ps"), "-o", "lstart=", "-p", str(pid)],
+                             capture_output=True, text=True, timeout=2,
+                             env=dict(os.environ, LC_ALL="C"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = res.stdout.strip()
+    if res.returncode != 0 or not text:
+        return None
+    try:
+        return time.mktime(time.strptime(text, "%a %b %d %H:%M:%S %Y"))
+    except ValueError:
+        return None
+
+
+def proc_argv(pid):
+    """Command argv list for `pid` (from /proc/<pid>/cmdline or `ps -ww -o command=`)."""
+    pid = int(pid)
+    if os.path.isdir("/proc"):
+        with open("/proc/%d/cmdline" % pid) as fh:
+            return fh.read().rstrip("\0").split("\0")
+    res = subprocess.run([_bin("ps", "/bin/ps"), "-ww", "-o", "command=", "-p", str(pid)],
+                         capture_output=True, text=True, timeout=2,
+                         env=dict(os.environ, LC_ALL="C"))
+    if res.returncode != 0:
+        raise OSError(res.stderr.strip() or "ps failed for pid %d" % pid)
+    return res.stdout.strip().split()
 
 
 def stamp_dead(st, grace_seconds=0):

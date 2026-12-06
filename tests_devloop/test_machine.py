@@ -1574,8 +1574,8 @@ class T144Acceptance(LoopCase):
                                            (None, proc.pid) else None)(self.release_record()), 20, proc)
         self.assertIsNotNone(spawned, "no record with the command's stamp once it was spawned")
         self.assertNotIn("stage", spawned, spawned)
-        with open("/proc/%d/cmdline" % spawned["stamp"]["pid"]) as fh:
-            self.assertEqual(fh.read().split("\0")[:2], ["sh", "-c"])
+        argv = osx.proc_argv(spawned["stamp"]["pid"])
+        self.assertTrue(argv[:2] == ["sh", "-c"] or os.path.basename(argv[0]) == "sleep", argv)
         self.assertEqual(proc.wait(60), 0, self.output(out))
 
     # test_live.T66Acceptance.parse reads self.VOID

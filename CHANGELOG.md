@@ -107,6 +107,11 @@ All notable changes to KeepDAG are recorded here. The format follows
   project" with the main session's checklist.
 
 ### Fixed
+- macOS test and platform fixes: `devloop/core/osx.py` (`boot_id`, `group_members`) and
+  `devloop/core/host.py` fall back to `/usr/sbin/sysctl` and `/bin/ps` when not on `PATH` (e.g.
+  under launchd or narrowed test `PATH`s), `osx.proc_started` / `osx.proc_argv` replace Linux-only
+  `/proc` reads in `test_live`, `test_release`, and `test_machine`, and `test_project_config`
+  compares `os.path.realpath` paths and builds an isolated `PATH` without Homebrew `codex`.
 - Answering opener `request` pages (#84 items 1, 2, 3, 4, 12): `actl new --request --page P`
   validates and acks `P` on outcome; opener `decision` pages record `cause` so the board shows
   specific text and renders an inline answer form only for genuine questions; `POST /request`

@@ -69,7 +69,7 @@ def memory_available():
         os.environ.get("KEEPDAG_CGROUP_ROOT") or "/sys/fs/cgroup",
         os.environ.get("KEEPDAG_MEMINFO") or "/proc/meminfo",
         os.environ.get("KEEPDAG_VM_STAT") or "vm_stat",
-        os.environ.get("KEEPDAG_SYSCTL") or "sysctl")
+        os.environ.get("KEEPDAG_SYSCTL") or osx._bin("sysctl", "/usr/sbin/sysctl"))
 
 
 def agents_running(proc_root=None, ps=None):

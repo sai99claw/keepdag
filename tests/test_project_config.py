@@ -427,7 +427,7 @@ class T219Acceptance(ConfigSandbox):
                 "agy/g1, claude/a1, codex/c1 (they run through KeepDAG's adapters in "
                 "%s/devloop/adapters; do not copy another project's agent wrappers)"
                 % (os.path.abspath(reg), keepdag_home))
-        self.assertEqual(done.stdout, path + "\n" + line + "\n")
+        self.assertEqual(done.stdout, os.path.realpath(path) + "\n" + line + "\n")
         # item 2: the chain devloop reads from it
         loop = os.path.join(ROOT, "devloop")
         if loop not in sys.path:
@@ -467,7 +467,7 @@ class T219Acceptance(ConfigSandbox):
                 "add <cli> <name> --kind login|api_key, then run actl init --print-agents for a "
                 "block to paste (agents run through KeepDAG's adapters; do not copy another "
                 "project's agent wrappers)" % os.path.abspath(reg))
-        self.assertEqual(done.stdout, path + "\n" + line + "\n")
+        self.assertEqual(done.stdout, os.path.realpath(path) + "\n" + line + "\n")
 
     def test_item_5_print_agents_writes_nothing(self):
         reg = self._registry_r()
@@ -543,7 +543,7 @@ class T219Acceptance(ConfigSandbox):
                 self.assertEqual(done.stderr, "project_config: %s exists - actl init writes a new "
                                               "project only; see actl doctor, or actl init "
                                               "--print-agents for a starter devloop.agents block "
-                                              "to paste\n" % self.config)
+                                              "to paste\n" % os.path.realpath(self.config))
 
 
 class A5DogfoodAndInit(ConfigSandbox):
@@ -808,14 +808,18 @@ class T214Acceptance(ConfigSandbox):
         with open(os.path.join(registry, "codex", "c1", "account.json"), "w", encoding="utf-8") as handle:
             json.dump({"cli": "codex", "kind": "login"}, handle)
         self._devloop(accounts_dir=registry, agents={"fixer": {"accounts": ["codex/*"], "model": "gpt-x"}})
-        folders = []
+        only_bin = os.path.join(self.home, "only-bin")
+        os.makedirs(only_bin)
         for program in ("python3", "git", "sh"):
             found = shutil.which(program)
             self.assertIsNotNone(found, "precondition: %s on PATH" % program)
-            folder = os.path.dirname(found)
-            if folder not in folders:
-                folders.append(folder)
-        path = os.pathsep.join([self.stub_bin] + folders)
+            os.symlink(found, os.path.join(only_bin, program))
+        for util in ("dirname", "readlink", "head", "tr", "basename", "env", "uname",
+                     "mkdir", "rm", "cp", "mv", "ls", "cat", "grep", "sed", "wc"):
+            found = shutil.which(util)
+            if found:
+                os.symlink(found, os.path.join(only_bin, util))
+        path = os.pathsep.join([self.stub_bin, only_bin])
         self.assertIsNone(shutil.which("codex", path=path), "precondition: no codex on the test PATH")
         done, lines = self._doctor(PATH=path, KEEPDAG_ACCOUNTS_DIR=registry)
         self._assert_one_row_with_fix(
@@ -1421,8 +1425,8 @@ class InitWizard(ConfigSandbox):
                 if fd is not None:
                     os.close(fd)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-            runs[name] = (done.stdout.replace(fresh, "<root>"), done.stderr,
-                          digest(os.path.join(fresh, "board", "config.json")))
+            runs[name] = (done.stdout.replace(os.path.realpath(fresh), "<root>").replace(fresh, "<root>"),
+                          done.stderr, digest(os.path.join(fresh, "board", "config.json")))
         self.assertEqual(runs["plain"], runs["yes"])
         self.assertEqual(runs["plain"], runs["tty-in"])
         self.assertEqual(runs["plain"][0].splitlines()[0], "<root>/board/config.json")

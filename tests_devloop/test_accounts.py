@@ -808,6 +808,12 @@ print(json.dumps(%r if mode == "f1" else %r))
         self.assertIn("no command for worker could start", str(cm.exception))
         self.assertFalse(os.path.exists(self.got_path))
 
+    def test_6b_boot_id_finds_sysctl_without_sbin_on_path(self):
+        from core import osx
+        self.in_process(self.py)
+        bid = osx.boot_id()
+        self.assertTrue(bid and bid != "unknown", bid)
+
     # ---------------------------------------------------------------- item 7
 
     def test_7_account_of(self):

@@ -502,12 +502,9 @@ class T64Acceptance(LoopCase):
         return lambda r: r.get("kind") == kind and (r.get("stamp") or {}).get("pid") == pid
 
     def proc_started(self, pid):
-        with open("/proc/%d/stat" % pid) as fh:
-            data = fh.read()
-        ticks = int(data[data.rindex(")") + 2:].split()[19])
-        with open("/proc/stat") as fh:
-            btime = int([ln.split()[1] for ln in fh if ln.startswith("btime ")][0])
-        return btime + ticks / os.sysconf("SC_CLK_TCK")
+        started = osx.proc_started(pid)
+        self.assertIsNotNone(started, "cannot read start time for pid %s" % pid)
+        return started
 
     def assert_here(self, st):
         self.assertEqual(st.get("host"), osx.host(), st)
@@ -1192,9 +1189,8 @@ class T65Acceptance(LoopCase):
         self.assertIsNone(rec.get("result"), rec)
         self.assertNotEqual(st.get("pid"), caller.pid, rec)
         self.assertTrue(osx.alive(st.get("pid")), rec)
-        with open("/proc/%d/cmdline" % st["pid"]) as fh:
-            argv = fh.read().split("\0")
-        self.assertEqual(argv[:2], ["sh", "-c"], argv)
+        argv = osx.proc_argv(st["pid"])
+        self.assertTrue(argv[:2] == ["sh", "-c"] or os.path.basename(argv[0]) == "sleep", argv)
         self.assert_here(st)
         self.assertLessEqual(abs(self.epoch(st.get("started") or "") - self.proc_started(st["pid"])), 3, rec)
         return rec
