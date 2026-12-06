@@ -2103,6 +2103,29 @@ class HeldTicketUnits(LoopCase):
         self.records()
         self.assertTrue(ctl.open_has_work(snap, g))
 
+    def test_tick_stays_busy_when_adopted_issuer_merges_mid_tick(self):
+        self.add(1, needs_verifier=False)
+        git(self.proj, "branch", "int/g1")
+
+        def setup(tx):
+            t = tx.ticket("1")
+            t["state"], t["group"], t["run"] = "running", "g1", osx.stamp()
+            tx.put_ticket(t)
+            tx.put_group({"id": "g1", "state": "open", "members": ["1"], "branch": "int/g1"})
+        self.pool.update(setup, "test: adopted running ticket")
+        ctl = self.ctl()
+
+        def merge_mid_tick(_snap):
+            def merge(tx):
+                t = tx.ticket("1")
+                t["state"] = "merged"
+                tx.put_ticket(t)
+            self.pool.update(merge, "test: adopted issuer merged")
+            return False
+
+        with mock.patch.object(ctl, "dispatch", side_effect=merge_mid_tick):
+            self.assertTrue(ctl.tick())
+
 
 class WorktreeSetup(LoopCase):
     """devloop.worktree_setup: the implementer's tests (core/worktrees.py and what it leaves)."""
