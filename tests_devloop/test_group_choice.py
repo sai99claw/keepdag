@@ -181,14 +181,16 @@ class T119Acceptance(LoopCase):
         self.group("g3", "landed", ["3"])
         self.open_with()
         self.assertEqual(self.groups_section(self.prompt(1)), [
-            "The chain, oldest first; a new group goes at the end.",
+            "The chain of groups, in order: one straight chain that only dependencies decide "
+                         "(ticket dependencies and group_after edges); a new group goes at the end.",
             "- g1 (open, takes new tickets): #1 [ready] ticket 1",
             "- g2 (pr, takes no new tickets): #2 [merged] ticket 2"])
 
     def test_prompt_on_an_empty_pool_says_every_ticket_goes_into_a_new_group(self):
         self.open_with()
         self.assertEqual(self.groups_section(self.prompt(1)), [
-            "The chain, oldest first; a new group goes at the end.",
+            "The chain of groups, in order: one straight chain that only dependencies decide "
+                         "(ticket dependencies and group_after edges); a new group goes at the end.",
             "- none: every ticket goes into a new group"])
 
     # ------------------------------------------------------------ acceptance 6

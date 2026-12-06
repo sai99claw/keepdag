@@ -354,11 +354,30 @@ def placeholders(result):
     return out
 
 
+def chain_order(result):
+    """D-144: the hand-in's new-group placeholders in the order they join the end of the chain: by
+    the dependencies among their own tickets (a new group whose ticket depends on another new
+    group's ticket comes after it), else in placeholders() order (a cycle among them keeps that
+    order where it breaks; group_problems refuses it)."""
+    news = placeholders(result)
+    groups = {g: {"id": g, "state": "open", "created": "~%06d" % k, "members": []} for k, g in enumerate(news)}
+    tickets, dag = {}, {}
+    for t in result["tickets"]:
+        key = str(t["key"])
+        node = result["dag"].get(key) or {}
+        if isinstance(node.get("group"), str) and node["group"] in groups:
+            tickets[key] = {"id": key, "state": "ready", "group": node["group"]}
+            dag[key] = {"depends_on": [str(d) for d in node.get("depends_on") or []]}
+    return chainmod.order(Snapshot({"dag": {"tickets": dag}, "tickets": tickets, "groups": groups}))
+
+
 def group_problems(result, snap):
     """The 'group' of every new ticket, as refusal sentences: an open group's id or a 'new-g<n>'
     placeholder, and no placement that makes the group order (core/chain.py, ordered by the DAG)
     a cycle. The check runs on a copy of the snapshot holding the pool's tickets plus the new
-    tickets in their groups, the new groups made last in creation order."""
+    tickets in their groups, the new groups at the end of the chain in chain_order(), each after the
+    one before it by a group_after edge (D-144, as core/pool.new_group writes them): a ticket of an
+    existing group that depends on a new group's ticket is a cycle."""
     dag = result["dag"]
     news = placeholders(result)
     groups = snap.groups
@@ -378,8 +397,12 @@ def group_problems(result, snap):
         else:
             valid[key] = g
     trial = Snapshot(copy.deepcopy(snap.raw))
-    for k, g in enumerate(news):
-        trial.groups[g] = {"id": g, "state": "open", "created": "~%06d" % k}
+    last = chainmod.tail(trial)
+    for g in chain_order(result):
+        trial.groups[g] = {"id": g, "state": "open", "created": "~%06d" % news.index(g)}
+        if last is not None:
+            trial.raw["dag"].setdefault("group_after", {})[g] = [last]
+        last = g
     for g in set(valid.values()) - set(news):
         if dagedit.takes_fix_ticket(trial.groups[g]):
             set_group_state(trial.groups[g], "open")
@@ -478,7 +501,7 @@ def write_new(pool, result, request, fields=EDITABLE, by=None, cost=None, origin
                 node.pop("verify", None)
                 node.pop("why_alone", None)
         tx.put_dag(dict(tx.data.raw["dag"], tickets=dag))
-        for ph in placeholders(result):
+        for ph in chain_order(result):
             members = [mapping[str(t["key"])] for t in result["tickets"]
                        if result["dag"][str(t["key"])]["group"] == ph]
             new_group(tx, members, "opened by the opener for " + ", ".join("#" + i for i in members))
@@ -514,7 +537,8 @@ def open_tickets(cfg, pool, request, via="main", by=None, origin=None):
 
 def groups_section(snap):
     """The chain the opener chooses a group from: every group not landed or cancelled, in chain order."""
-    lines = ["## Groups", "", "The chain, oldest first; a new group goes at the end."]
+    lines = ["## Groups", "", "The chain of groups, in order: one straight chain that only dependencies decide "
+             "(ticket dependencies and group_after edges); a new group goes at the end."]
     gids = chainmod.order(snap)
     for gid in gids:
         g = snap.groups[gid]

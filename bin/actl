@@ -35,7 +35,7 @@ TABLE='actl [-C <project dir>] <command> [args…]
   run [--forever]                    devloop/ticket_controller.py (drives tickets to landed)
   tickets init|list|show|inbox|wait|ack|lessons|ready|cancel|rerun|release|login-ok|approve|handoff|usage …
                                      devloop/tickets.py (the pool)
-  dag dep|move|after …               devloop/dag_edit.py (the main session reorders a ready ticket: depends_on, group; or groups)
+  dag dep|move|after|chain …         devloop/dag_edit.py (the main session reorders a ready ticket: depends_on, group; or groups; chain [--set])
   release pause|resume [--reason R] [--by NAME]   devloop/release_switch.py (pause holds releases; resume releases the newest held landing once)
   phase [show] | phase set explore|iterate|stable --reason R [--by NAME]
                                      devloop/phase_switch.py (the project phase, D-114; the controller follows it at its next tick)

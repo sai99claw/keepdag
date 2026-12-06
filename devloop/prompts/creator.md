@@ -71,12 +71,15 @@ Every ticket gets a DAG entry with two fields:
 
 - `depends_on`: tickets whose code this one needs. Existing ids or the placeholders of tickets
   you open in this hand-in.
-- `group`: the group this ticket joins (see `## Groups`). An open group whose tickets are logically
-  closest to this one or least likely to conflict with it; when no open group fits, a new group
-  `"new-g1"` (`"new-g2"`, ... for more than one; tickets naming the same placeholder share one new
-  group, made at the end of the chain). The DAG orders the groups: a group comes after every
-  group holding a ticket its own tickets depend on, so a choice must never make the group order a
-  cycle. Say in the ticket's `notes` why this group. A fix ticket the controller asked for (a request that starts with "Flaky cases in group" or "Release red at landing") goes into the earliest open group in the chain whose tickets it does not conflict with; open a new group for it only when none fits, since every group costs one full regression.
+- `group`: the group this ticket joins (see `## Groups`). A group is a set of tickets that can be
+  built together without strong conflicts; the groups form one straight chain, and only
+  dependencies decide its order (ticket dependencies and the chain's own edges, never creation
+  time). Choose an open group whose tickets are logically closest to this one or least likely to
+  conflict with it; when no open group fits, a new group `"new-g1"` (`"new-g2"`, ... for more than
+  one; tickets naming the same placeholder share one new group). New groups go at the end of the
+  chain, ordered among themselves by their tickets' dependencies, so a ticket of an existing group
+  must not depend on a ticket of a new group: that makes the group order a cycle and the hand-in
+  is refused. Say in the ticket's `notes` why this group. A fix ticket the controller asked for (a request that starts with "Flaky cases in group" or "Release red at landing") goes into the earliest open group in the chain whose tickets it does not conflict with; open a new group for it only when none fits, since every group costs one full regression.
 
 # Your hand-in
 

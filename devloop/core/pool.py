@@ -30,7 +30,7 @@ import random
 import re
 import time
 
-from . import osx, pages
+from . import chain, osx, pages
 from .gitx import Git, GitError
 
 BUSY = object()   # Pool.peek(): a write holds the pool lock
@@ -58,9 +58,8 @@ GC_EVERY = 200          # the pool runs `git gc --auto` after about this many of
 
 
 class Pool:
-    def __init__(self, path, branch="main", remote="origin", tries=8, notify=None, root=None, sequential=False):
+    def __init__(self, path, branch="main", remote="origin", tries=8, notify=None, root=None):
         self.path = os.path.abspath(path)
-        self.sequential = sequential  # Snapshot's `sequential` for every snapshot this pool reads (#81)
         self.branch = branch
         self.remote_name = remote
         self.tries = tries
@@ -166,7 +165,7 @@ class Pool:
                 self._sync_locked()
                 if self._tick_synced is False:
                     self._tick_synced = True
-            return Snapshot(self._read_cached(), sequential=self.sequential)
+            return Snapshot(self._read_cached())
         finally:
             fh.close()
 
@@ -415,7 +414,7 @@ class Tx:
 
     def __init__(self, pool):
         self.pool = pool
-        self.data = Snapshot(pool._read_cached(), sequential=pool.sequential)
+        self.data = Snapshot(pool._read_cached())
         self.touched = False
         self.paged = []
 
@@ -474,19 +473,10 @@ def _copy(obj):
 
 
 class Snapshot:
-    """Plain pool data. `sequential` (#81) says whether devloop.groups_in_parallel is false for the
-    project that reads it (core/chain.place_key orders the groups by it): a bool, or a function
-    called once, on first use; a snapshot built by hand is not sequential."""
+    """Plain pool data."""
 
-    def __init__(self, raw, sequential=False):
+    def __init__(self, raw):
         self.raw = raw
-        self._sequential = sequential
-
-    @property
-    def sequential(self):
-        if callable(self._sequential):
-            self._sequential = bool(self._sequential())
-        return bool(self._sequential)
 
     @property
     def dag(self):
@@ -535,14 +525,10 @@ FROZEN_STATES = ("merged", "landed")
 
 def set_group_state(g, state):
     """The one write of group `g`'s state (F8): refuses (ValueError) a state GROUP_STATES does not
-    name, so a typo never puts a group in a state nothing handles. Returns g. A group that leaves
-    open for pr, fixing or verified the first time gets `queued` (now): with groups not in parallel
-    the chain places finished groups in the order they left open (#81, core/chain.place_key); it is
-    kept after that, also when the group opens again (#51)."""
+    name, so a typo never puts a group in a state nothing handles. Returns g. (A `queued` field that
+    #81 wrote on groups is no longer written or read, D-146.)"""
     if state not in GROUP_STATES:
         raise ValueError("group %s: unknown state %r" % (g.get("id"), state))
-    if g.get("state") == "open" and state in ("pr", "fixing", "verified") and not g.get("queued"):
-        g["queued"] = osx.now()
     g["state"] = state
     return g
 
@@ -627,10 +613,17 @@ def close_pages(tx, ref, by, names=None, note=None):
 
 
 def new_group(tx, ids, why):
-    """Write the next group (at the end of the chain) with `ids` as its members and set each of
-    those tickets' 'group' to it; one group event `why`. No git: the controller makes the branch
-    from main right before the first start. Returns the group id."""
+    """Write the next group with `ids` as its members and set each of those tickets' 'group' to it;
+    one group event `why`. D-144: the group goes at the end of the chain by an edge, not by its
+    creation time: dag.json's group_after gets {gid: [tail]}, tail being the last group of
+    core/chain.order among the groups not landed or cancelled (no edge when there is none). No git:
+    the controller makes the branch from main right before the first start. Returns the group id."""
+    last = chain.tail(tx.data)
     gid = tx.data.next_group_id()
+    if last is not None:
+        dag = tx.data.raw.setdefault("dag", {})
+        dag.setdefault("group_after", {})[gid] = [last]
+        tx.put_dag(dag)
     g = {"id": gid, "branch": "int/" + gid, "state": "open", "members": list(ids), "fix_round": 0,
          "job": None, "created": osx.now()}
     event(g, why)

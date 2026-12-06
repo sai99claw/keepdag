@@ -60,7 +60,7 @@ group complete (= one PR, a local mark) -> regression.py (preflight + quick, if 
 | `actl release resume [--by NAME]` | end the release pause (`devloop/release_switch.py`): one pool write to `release.json` with a `resumed` event; of the groups held, plus those of this pause whose release was run on purpose, the newest (by git ancestry of `landed_sha`) is released once by the controller at its next tick (start one with `actl run` when none runs); older held groups become `superseded` and are never released; nothing to release when the newest was released on purpose (`actl tickets release gN`). Not paused: exit 2, one stderr line, nothing written |
 | `actl phase` / `actl phase set explore\|iterate\|stable --reason R [--by NAME]` | show or switch the project phase (`devloop/phase_switch.py`, see **Project phase**): one pool write to `phase.json`, one `phase` page "phase changed from X to Y: R", and a last stdout line to record in docs/DECISIONS.md; the controller follows it at its next tick. Unknown phase, no reason or the phase already in force: exit 2, one stderr line, nothing written |
 | `python3 devloop/tickets.py rerun gN [--why …] [--by NAME] [--page P]` | the environment of a paused group (regression env or unmeasured, or its fixer's worktree setup failed) is fixed: the paused mark is removed, an 'environment fixed: verify again' event is written and `--page` is acked, in one write; a `--forever` controller picks the group up at its next tick; without `--forever`, run the controller again. Refused (exit 2, nothing written) unless the group is pr or fixing without a job |
-| `actl dag dep N --add M` / `--drop M` / `actl dag move N --to gK|new` (`--reason R` required, `[--by NAME]`, default main-session) | the main session reorders a ready ticket (`devloop/dag_edit.py`, checks in `devloop/core/dagedit.py`): `dep` adds or drops one entry of N's `depends_on`, `move` puts N in another open group or a new one (an old group left empty is cancelled); one pool write with `dag:` events on the ticket and the groups involved; `actl dag after gA --add gB` / `--drop gB` puts group gA after group gB (or drops that edge) in dag.json's `group_after`, also when gA's tickets are merged, with a `dag:` event on both groups; the last stdout line is `chain: ` and the group order after the change. Refused (exit 2, one stderr line, nothing written) as the paragraph after 'Groups form one chain' lists |
+| `actl dag dep N --add M` / `--drop M` / `actl dag move N --to gK|new` (`--reason R` required, `[--by NAME]`, default main-session) | the main session reorders a ready ticket (`devloop/dag_edit.py`, checks in `devloop/core/dagedit.py`): `dep` adds or drops one entry of N's `depends_on`, `move` puts N in another open group or a new one (an old group left empty is cancelled); one pool write with `dag:` events on the ticket and the groups involved; `actl dag after gA --add gB` / `--drop gB` puts group gA after group gB (or drops that edge) in dag.json's `group_after`, also when gA's tickets are merged, with a `dag:` event on both groups; `actl dag chain` prints the chain and its gaps, `actl dag chain --set gA,gB,... --reason R` rewrites the whole chain (D-144); the last stdout line is `chain: ` and the group order after the change. Refused (exit 2, one stderr line, nothing written) as the paragraph after 'Groups form one chain' lists |
 | `python3 devloop/board.py serve [--port 8765] [--key-file F]` | the dashboard (or `board.py html --out F [--query Q]`); read-only JSON at `api/status`, `api/inbox`, `api/accounts`, `api/usage` (see Dashboard) |
 | `actl accounts list` / `actl accounts add <cli> <name> --kind login|api_key [--priority P]` | the accounts registry (`devloop/accounts.py`, see Accounts and keys): `list` prints `registry: <folder>` and one line per account (kind, priority, enabled, logged in or key usable, cooldown state), never a key; `add` creates the account folder and says which key file to write or which login command to run. Works outside a project. Refused (exit 2, one `accounts: ` line, nothing created) for a bad CLI, name, kind or priority, an existing account, or a registry inside a git work tree |
 
@@ -160,15 +160,13 @@ one, `actl doctor: no findings` when there is none, and exits 1 when any row is 
 - The project phase (`info: devloop.phase: ...`, see Project phase), then
   `info: devloop.groups_in_parallel: true (...)` or `... false (...)` (#66, see "Groups in parallel"
   below), as board/config.json has it now.
-- When the pool has groups not landed or cancelled (#81): `info: chain (groups in sequence: finished
-  groups first, #81): g158 (pr), g156 (open), ...` (or `(groups in parallel: creation order)`), the
-  order `core/chain.order` gives under that setting (the first 12, then `and N more`). With groups
-  not in parallel, one row per pr or fixing group that an open group comes before:
-  `<gid> (<state>) waits for <gA> (open): <gid> waits for <gB> (<why>), ...; no regression runs for
-  it until <gA> lands`, `<why>` being `#N depends on #M` or `group_after: actl dag after <b> --add <a>`.
-  It is a warning ending `(the group_after edge <b> after <a> is why)` with the fix `actl dag after
-  <b> --drop <a> ...` when a group_after edge is on the path, else info; a group that waits for no
-  open group but comes after one (chain.order should never do that) is a warning.
+- When the pool has groups not landed or cancelled (D-144): `info: chain: g156 (open), g158 (pr), ...`,
+  the order `core/chain.order` gives (the one the controller, the board and the idle page use; the
+  first 12, then `and N more`); a warning `chain gaps: no edge decides gA -> gB, ...` naming the
+  neighbours in it that no ticket dependency or `group_after` edge links (`core/chain.linear`: only
+  the creation time orders them, as in a pool written before D-144), with the fix `actl dag chain
+  --set <the chain as shown> --reason "..."`; and a warning `the group order is a cycle: ...` when
+  hand edits made one.
 - When `devloop.availability` is set (#53), doctor runs the probe once, uncached:
   `info: devloop.availability (<command>): <n> row(s), <k> usable`, or
   `warning: devloop.availability (<command>) failed: <why>; dispatch goes on with the stored cooldown records`.
@@ -697,26 +695,24 @@ group order would be a cycle) it stays without a group, the command prints `#N h
 place it with actl dag move N --to gK|new`, and `tickets list` shows it as `no group` with that hint. The group-size setting and the DAG's `verify` are
 gone; a config or `dag.json` that still has them is accepted.
 
-Groups form one chain (issue #6), ordered by the DAG (issue #13), so a group id is only a name.
-Group B waits for group A when a ticket of B depends directly on a ticket of A, neither ticket nor
-group landed or cancelled. Group B also waits for group A when dag.json's `group_after` lists A
-under B (D-099: `{"B": ["A"]}`), while neither group is landed or cancelled; such an edge to a
-landed or cancelled group stays in dag.json but orders nothing. Taking the groups by creation key (`created`, then the id in natural
-order: g2 < g10, g62 < g62a < g63), each group comes after every group it waits for that is not
-placed yet (pulled ahead, recursively), so a dependency moves its group ahead (g75 before g63); a
-cycle (only hand edits make one) is broken without an error. With `devloop.groups_in_parallel`
-false (#81) the groups with merged work to verify or land (pr, fixing, verified, stuck with a
-merged ticket, or open again for a fix ticket, #51) that wait for no open group, directly or
-through other groups, are taken first, in the order they left
-open (the group's `queued`, written when it first goes to pr, fixing or verified; a group without
-it left open before #81 and comes first, by creation key), then the rest by creation key as above: a
-finished group takes its regression before the open groups it does not wait for, and one that
-finishes later never passes one already in its regression. A ticket dependency or a `group_after`
-edge on an open group keeps a finished group behind it; `actl doctor` names that edge (a warning
-for a `group_after` edge, with the `actl dag after gB --drop gA` that lets it go first; an info
-row for ticket dependencies), and prints the chain as the controller, the board and the idle page
-use it. With groups in parallel every open group is being built, so the creation key alone orders
-them, and a group done first waits for an earlier one (#117). A group in pr or fixing
+Groups form one chain (issue #6, D-144): a group is a set of tickets that can be built together
+without strong conflicts (the opener decides), and the groups form one straight chain whose order
+comes only from edges, so a group id is only a name and its creation time is no rule. Group B
+waits for group A when a ticket of B depends directly on a ticket of A, neither ticket nor group
+landed or cancelled. Group B also waits for group A when dag.json's `group_after` lists A under B
+(D-099: `{"B": ["A"]}`). A `group_after` edge passes through a landed or cancelled group (B after
+cancelled C, C after A: B waits for A), so cancelling a group in the middle does not break the
+chain. Every new group gets such an edge to the chain's tail when it is made (`core/pool.new_group`:
+the opener's new groups, `actl dag move N --to new`, a ticket put back to ready with no open group,
+adoption), the last group of the chain among the groups not landed or cancelled; the opener's new
+groups of one hand-in join in the order of the dependencies among their tickets. Each group comes
+after every group it waits for that is not placed yet (pulled ahead, recursively), so a dependency
+moves its group ahead (g75 before g63); the creation key (`created`, then the id in natural order:
+g2 < g10, g62 < g62a < g63) only breaks ties no edge decides (a pool written before D-144) and
+orders the finished groups for `core/chain.sequence`; a cycle (only hand edits make one) is broken
+without an error. `actl dag chain` prints the chain and the neighbours in it no edge links;
+`actl dag chain --set` rewrites the whole chain (below); `actl doctor` prints both. A group's `queued`
+field (written by #81, D-143, which D-146 removed) is ignored. A group in pr or fixing
 starts its regression, a main-moved fix round or a retried fix round only when
 every earlier group is landed or cancelled, so a group that waited merges main once and runs its regression once;
 following main goes on while it waits, and landing a verified group is not gated. A stuck group
@@ -735,9 +731,7 @@ regressions and landings; ticket starts are a separate choice:
 - `false`: a group's tickets start only once every group before it in the chain
   (`core/chain.sequence`, so the DAG and dag.json's `group_after` order it) is landed or cancelled;
   only the first group of `core/chain.order` starts tickets (`core/chain.start_wait`), and every
-  `max_parallel` place goes to it. Finished groups come first in that chain (#81, above), so a
-  group whose tickets were built earlier (in parallel, before the switch) lands before an open
-  group starts. Its `int/gN` is then made from a main that already holds the
+  `max_parallel` place goes to it. Its `int/gN` is then made from a main that already holds the
   earlier groups, so groups never conflict with each other. It is slower: nothing starts while the
   first group runs its regression, its fix rounds or its landing. Here a stuck group counts even
   without a merged ticket (its tickets may still merge after the decision): decide or cancel it
@@ -765,11 +759,22 @@ stuck one is readied first); M unknown, M == N, a dependency N already has, a ca
 wait forever), dropping one N does not have or one N's text mentions (`#M`: that is ticket content,
 so the route for a mentioned dependency is `actl new --revise N`, whose opener judges it and may change
 depends_on and group through its hand-in's `dag`); a group that does not exist, is not open (a stuck group whose fixer handed in a decision takes N and opens again, #51) or already holds N; and a change
-that makes the ticket DAG or the group order a cycle. `actl dag after gA --add|--drop gB --reason R`
-(D-099) refuses the same way: a blank `--reason`; gA or gB not a group; gA == gB; gA with a regression
-running, verified, landed or cancelled (a group in pr, fixing or stuck may still be reordered); for
-`--add`, an edge already set, a landed or cancelled gB, or a group order that would be a cycle; for
-`--drop`, an edge that is not set.
+that makes the ticket DAG or the group order a cycle (`move N --to new` puts the new group at the
+end of the chain, so a ticket of an earlier group that depends on N makes one). `actl dag after gA --add|--drop gB --reason R`
+(D-099) refuses the same way: a blank `--reason`; gA or gB not a group; gA == gB; gA landed or
+cancelled; for `--add`, an edge already set or a landed or cancelled gB; for `--drop`, an edge that
+is not set; a group order that would be a cycle; and, for gA with a regression running or
+verified, an edge that changes the chain's order (`... its order no longer changes (the chain would
+be ... instead of ...)`; one that only states the order as it is goes on, D-144).
+`actl dag chain --set gA,gB,... --reason R` (D-144) writes the chain as listed: each listed group
+gets one `group_after` edge to the one before it and no other (an edge the chain implies is
+redundant, one it contradicts is replaced; edges of landed or cancelled groups stay), with a
+`dag: chain set: ...` event on each. It refuses: a blank `--reason`; a group that does not exist,
+or is landed or cancelled; a group listed twice; a list that leaves out a group not landed or
+cancelled; any group with a job; an order that puts a group before one its tickets depend on
+(naming `#N depends on #M`); and a controller that runs (its `controller.lock` is held): stop it
+first. `actl dag chain` alone writes nothing: `chain: gA (state), ...` and `gaps: gA -> gB, ...`
+(or `gaps: none`).
 
 Every round starts from the latest verified point (D-098; the target takes in main whenever main moves). Before each round's agents, ticket_issuer.py (`rebase_round`) puts both t/<N>-cases (when it exists) and t/<N> on the target's current head T and replays only the ticket's own commits on top: the commits on the branch's first-parent line that are not merge commits (so nothing a merge of the target or of the cases branch brought in) and are not reachable from T, from the target sha the branch was last put on, or from any existing branch the ticket's history names as an issuer's target (for t/<N> also not from the old t/<N>-cases head). t/<N>-cases goes first, onto T; t/<N> goes onto the replayed cases head when it held the old one, else onto T. Authors are kept, the committer is devloop; a commit whose change is already in T is dropped; a branch that already is its start plus its own commits stays as it is. Tracked changes left uncommitted in either worktree are first committed as devloop (`devloop: uncommitted changes in <branch> at the start of round <r>`), so nothing is lost. The ticket records `branch_base` ({branch: T's sha}, written by the issuer only) and one `rebased` event (branch, onto, base, replayed) per branch whose head changed. So a ticket moved to another group, or readied after stuck, carries no commit of an earlier group: commits of its own that already reached an earlier target are that group's unverified work and are not replayed. A replay that stops on a conflict (unmerged paths, or untracked files it would overwrite) ends the round before any agent starts, as a free `merge` round like a step-6 conflict: the conflicting branch's head before the replay is kept under `refs/devloop/before-rebase/t<N>-r<r>` (or `t<N>-cases-r<r>`; `-2`, `-3`, ... when the name is taken; never pushed) and the branch restarts at its start point (T, or for t/<N> the replayed cases head when it held the cases), with `branch_base` set to T and one `rebase conflict` event (branch, onto, kept) per such branch. A conflict on t/<N>-cases throws the cases out (cases null): only the verifier writes them, so it writes them again from the target. The feedback for t/<N> names the start point, the kept ref and `git cherry-pick <own commits>`: the next round's worker replays its kept commits and resolves the conflicts. Any other replay failure (a signer that fails, an environment failure) puts the branches back on their old heads and the ticket goes stuck with reason `env` and git's last line. A fix round already starts from the latest main: auto_fixer's merge step merges main into the group branch before the fixer agent starts.
 

@@ -82,6 +82,12 @@ All notable changes to KeepDAG are recorded here. The format follows
   `devloop.groups_in_parallel` false, why a finished group (pr or fixing) waits for an open one:
   a warning naming the `group_after` edge when one is on the way (with the `actl dag after ...
   --drop` that lets it go first), an info row naming the ticket dependencies otherwise (#81).
+- `actl dag chain` prints the chain of groups and its gaps (neighbours no edge links); `actl dag
+  chain --set gA,gB,... --reason R` rewrites the whole chain as `group_after` edges, refused unless it
+  lists every group not landed or cancelled, while the controller runs or a group has a job, and
+  when it contradicts a ticket dependency (named) (D-144). `actl doctor`'s chain row is now
+  `chain: ...` with a warning for gaps (and the `--set` that fixes them) and for a cycle; the #81
+  rows about why a finished group waits are gone.
 
 ### Fixed
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
@@ -130,6 +136,14 @@ All notable changes to KeepDAG are recorded here. The format follows
   its regression and lands before the next open group starts. Ticket dependencies and
   `actl dag after` edges still order whatever they link. With groups in parallel the order is
   unchanged (creation order).
+- The chain of groups is decided by edges only (D-144, D-146): every new group gets a `group_after`
+  edge to the chain's tail when it is made (the opener's new groups in the order of their tickets'
+  dependencies, `actl dag move N --to new`, a ticket back to ready, adoption), and a `group_after`
+  edge passes through a landed or cancelled group, so cancelling a group in the middle no longer
+  breaks the chain. The creation time only breaks ties no edge decides. #81's finished-groups-first
+  order (D-143) and the group field `queued` are removed (an existing `queued` is ignored). `actl dag
+  after` on a group with its regression running or verified now takes an edge that leaves the
+  chain's order as it is.
 
 ## [0.1.0] - 2026-12-05
 

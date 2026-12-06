@@ -41,10 +41,8 @@ Each tick, in this order:
                     With devloop.groups_in_parallel false (#66, board/config.json read again
                     each pass) only the first group of core/chain.order starts tickets: a group
                     starts once every group before it is landed or cancelled, so its branch is
-                    made from a main that holds them; tickets already running elsewhere go on.
-                    There the chain puts the groups that left open first (#81), so finished
-                    work lands before an open group it does not wait for starts; every
-                    snapshot of the controller's pool orders by the same reading of the key
+                    made from a main that holds them; tickets already running elsewhere go on
+                    (the chain's order comes from its edges only, D-144)
   4. memory       - one memory_keeper at a time for a memory file whose lessons are due
 
 The project phase (D-114, core/phase.rules, read from the pool every tick, so `actl phase set`
@@ -127,8 +125,6 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
         self.hold_since = None      # #145: when the current memory hold began
         self._chains_now = None     # chains_now(): board/config.json read this tick
         self._parallel_now = None   # parallel_now(): devloop.groups_in_parallel read this tick
-        # #81: the chain order of every snapshot this controller reads follows the same reading
-        pool.sequential = lambda: not self.parallel_now()
 
     def memory_short(self):
         """#145: the available bytes when they are below devloop.min_free_memory_gib, else None.

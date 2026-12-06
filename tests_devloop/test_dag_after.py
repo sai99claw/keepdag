@@ -39,11 +39,16 @@ class AfterCheckUnits(unittest.TestCase):
         self.assertIsNone(dagedit.after_check(d, "g1", "g3", "r", True))
 
     def test_job_and_state(self):
+        # D-144: refused only when the edge changes the chain's order
         d = data({"g1": "verified", "g2": "open"}, jobs={"g1": {"kind": "regression", "stamp": "x"}})
         self.assertEqual(dagedit.after_check(d, "g1", "g2", "r", True),
-                         "group g1 has a regression running: its order no longer changes")
+                         "group g1 has a regression running: its order no longer changes "
+                         "(the chain would be g2, g1 instead of g1, g2)")
         d = data({"g1": "verified", "g2": "open"})
-        self.assertEqual(dagedit.after_check(d, "g1", "g2", "r", True), "group g1 is verified: its order no longer changes")
+        self.assertEqual(dagedit.after_check(d, "g1", "g2", "r", True),
+                         "group g1 is verified: its order no longer changes (the chain would be g2, g1 instead of g1, g2)")
+        d = data({"g1": "open", "g2": "verified"}, jobs={"g2": {"kind": "regression", "stamp": "x"}})
+        self.assertIsNone(dagedit.after_check(d, "g2", "g1", "r", True), "the order stays g1, g2")
         for state in ("pr", "fixing", "stuck"):
             d = data({"g1": state, "g2": "open"}, jobs={"g1": {"kind": "fixer", "stamp": "x"}})
             self.assertIsNone(dagedit.after_check(d, "g1", "g2", "r", True), state)
