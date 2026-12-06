@@ -1414,7 +1414,11 @@ class T57Acceptance(LoopCase):
             "test: a later page of g1")
         cards = self.cards(self.get("?tab=decide"))
         self.assertIn("g1", cards, "pg1b is unread: g1 still has a card")
-        self.assertEqual(cards["g1"]["last_act"], ["上次的動作:%s · %s · 完成" % (job["what"], self.by)])
+        self.assertEqual(cards["g1"]["last_act"], [], "a new page pg1b does not inherit the old action of g1")
+        import board
+        from core.config import Config
+        self.assertEqual(board.last_acts(Config(self.proj))[("g1", "")],
+                         "上次的動作:%s · %s · 完成" % (job["what"], self.by))
         forms = cards["g1"]["forms"]
         self.assertEqual(len(forms), 1)
         self.assertEqual([(v, l) for v, _, l in forms[0]["buttons"]], [self.ACK],
@@ -1440,6 +1444,40 @@ class T57Acceptance(LoopCase):
     def test_item6_key_tickets_tab_has_no_answer_form_and_answer_is_gone(self):
         self.serve("key")
         self.check_tickets_tab()
+
+    def test_last_acts_keyed_by_subject_and_page(self):
+        import board
+        from core.config import Config
+        cfg = Config(self.proj)
+        for stamp, page in (("2026-11-01T10:00:00Z", "pg1"), ("2026-11-01T10:01:00Z", "pg1b")):
+            d = os.path.join(board.jobs_dir(cfg), stamp.replace(":", "-") + "-" + page)
+            os.makedirs(d, exist_ok=True)
+            osx.write_json(os.path.join(d, "job.json"), {"at": stamp, "what": "act-" + page, "subject": "g1",
+                                                         "page": page, "action": "ack", "by": "user"})
+            with open(os.path.join(d, "rc"), "w") as fh:
+                fh.write("0\n")
+        acts = board.last_acts(cfg)
+        self.assertIn(("g1", "pg1"), acts)
+        self.assertIn(("g1", "pg1b"), acts)
+        self.assertIn("act-pg1", acts[("g1", "pg1")])
+        self.assertIn("act-pg1b", acts[("g1", "pg1b")])
+
+    def test_sent_query_shows_applying_notice_on_matching_card_only(self):
+        import board
+        from core.config import Config
+        def card_html(html, subject):
+            for part in html.split('<section class="wait"')[1:]:
+                if 'data-subject="%s"' % subject in part.split(">", 1)[0]:
+                    return part.split("</section>", 1)[0]
+            self.fail("no card for %s" % subject)
+        page = board.render(Config(self.proj), self.snap(), key="k3y", query={"tab": "decide", "sent": "act-1-p1"},
+                            now=0)
+        self.assertIn("已送出", card_html(page, "1"))
+        self.assertNotIn("已送出", card_html(page, "3"))
+        page_opt = board.render(Config(self.proj), self.snap(), key="k3y",
+                                query={"tab": "decide", "sent": "act-g1-pg1-o1"}, now=0)
+        self.assertIn("已送出", card_html(page_opt, "g1"))
+        self.assertNotIn("已送出", card_html(page_opt, "1"))
 
 
 if __name__ == "__main__":

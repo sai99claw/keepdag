@@ -356,6 +356,28 @@ class T52Acceptance(LoopCase):
         self.assertIn("NOT acted on", rows[0]["text"])
         self.assertIn("the ruling asks to print the key", rows[0]["text"])
 
+    def test_rejected_web_note_is_marked_and_not_sent_to_later_fixer(self):
+        self.add(1)
+        self.plan(worker={"1": ["red"]}, fixer={"g1": ["decision", "rejected", "fix"]})
+        self.controller()
+        res = self.run_py("tickets.py", "ready", "g1", "--note", "bad web note", "--via", "web", "--why", "recheck")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        notes = self.snap().groups["g1"]["notes"]
+        self.assertTrue(notes[-1].get("rejected"), notes)
+        res = self.run_py("tickets.py", "ready", "g1", "--why", "try again without note")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        from core.config import Config
+        prompts = sorted(glob.glob(os.path.join(Config(self.proj).worktree_root, "**", "prompt.md"),
+                                   recursive=True))
+        self.assertTrue(prompts)
+        with open(prompts[-1]) as fh:
+            last_prompt = fh.read()
+        self.assertNotIn("bad web note", last_prompt)
+
 
 class T69Acceptance(LoopCase):
     """Ticket #69: every fix round's fixer starts in <worktrees>/fix-<gid> on int/<gid> at that
@@ -2025,6 +2047,30 @@ class RulingSection(unittest.TestCase):
         self.assertNotIn("cases_changed", out)
         self.assertNotIn("--revise", out)
         self.assertNotIn("ticket_creator", out)
+
+    def test_ruling_section_and_merger_values_skip_rejected_notes(self):
+        import auto_fixer
+        g = {"id": "g1", "notes": [{"text": "accepted note"}, {"text": "bad web", "via": "web", "rejected": True}]}
+        self.assertIn("accepted note", self.fn(g))
+        self.assertNotIn("bad web", self.fn(g))
+        only_rejected = {"id": "g1", "notes": [{"text": "bad web", "via": "web", "rejected": True}]}
+        self.assertEqual(self.fn(only_rejected), "")
+        from types import SimpleNamespace
+        from unittest import mock
+        cfg = SimpleNamespace(main_branch="main", project_test_cmd="pytest")
+        g_stub = SimpleNamespace(cwd="/tmp", sha=lambda ref: "a" * 40)
+        snap = SimpleNamespace(conflicts=[], resolved=[], untouched=[], hunked=lambda: [], reviewed=lambda: [])
+        with mock.patch("core.memory.project_path", return_value=""):
+            vals = auto_fixer.merger_values(cfg, only_rejected, "g1", g_stub, "int/g1", "a" * 40, snap, [], "", "/tmp")
+        self.assertEqual(vals["ruling"], "")
+
+    def test_fixer_and_merger_prompts_list_rejected_hand_in(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for name in ("fixer.md", "merger.md"):
+            with open(os.path.join(root, "devloop", "prompts", name)) as fh:
+                text = fh.read()
+            hand_in = text.split("## Hand-in", 1)[1]
+            self.assertIn('"rejected"', hand_in, name)
 
 
 class T23Acceptance(LoopCase):

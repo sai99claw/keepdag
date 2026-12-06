@@ -500,6 +500,19 @@ class LiveQueueUnits(BoardLiveTab):
             ("ticket-5", "deps", "等 #3(%s)、#9(不存在) 落地" % board.STATE_TEXT["merged"], "#5 ticket 5")])
         self.assertTrue(all(r["rec"] == {} and r["started"] is None for r in rows))
 
+    def test_sequential_group_ready_ticket_shows_start_wait(self):
+        import board
+        self.add(1, state="merged", group="g1")
+        self.add(2, group="g2")
+        self.pool.update(lambda tx: (tx.put_group({"id": "g1", "branch": "int/g1", "state": "pr", "members": ["1"]}),
+                                     tx.put_group({"id": "g2", "branch": "int/g2", "state": "open", "members": ["2"]})),
+                         "test: sequential groups")
+        rows = board.live_ticket_rows(self.snap(), self.cfg())
+        self.assertEqual([(r["name"], r["state"], r["text"]) for r in rows], [("ticket-2", "deps", "等 g1 落地")])
+        self.config(aggressive_parallel=True)
+        rows = board.live_ticket_rows(self.snap(), self.cfg())
+        self.assertEqual([(r["name"], r["state"], r["text"]) for r in rows], [("ticket-2", "ready", "待派")])
+
     def test_decision_rows_follow_the_cards(self):
         import board
         snap = self.snap()
@@ -566,6 +579,15 @@ class LiveIdleReasonUnits(BoardLiveTab):
         self.pool.update(lambda tx: tx.put_group({"id": "g1", "branch": "int/g1", "state": "pr", "members": ["1"]}),
                          "test: group")
         self.assertEqual(self.reason(), ("deps", "沒有可派的票;下一張 #2 在等 #1 落地。"))
+
+    def test_sequential_group_wait_names_earlier_group(self):
+        self.lock(json.dumps(osx.stamp()))
+        self.add(1, state="stuck", group="g1")
+        self.add(2, group="g2")
+        self.pool.update(lambda tx: (tx.put_group({"id": "g1", "branch": "int/g1", "state": "stuck", "members": ["1"]}),
+                                     tx.put_group({"id": "g2", "branch": "int/g2", "state": "open", "members": ["2"]})),
+                         "test: sequential groups")
+        self.assertEqual(self.reason(), ("deps", "沒有可派的票;下一張 #2 在等 g1 落地。"))
 
 
 # a model key left out of an agent record (T83Acceptance)
@@ -860,7 +882,7 @@ class T84Acceptance(BoardLiveTab):
     the moving or stuck source. Expected strings come from the ticket and fixture F, never from the code."""
 
     NS = "{http://www.w3.org/2000/svg}"
-    WAIT_KINDS = ("deps", "controller", "parallel", "next")
+    WAIT_KINDS = ("deps", "group", "controller", "parallel", "next")
 
     # BoardLiveTab's own cases are not #84's acceptance: inherit only its helpers, not its tests.
     test_live_clock_and_elapsed = None
@@ -877,6 +899,7 @@ class T84Acceptance(BoardLiveTab):
             fh.write(content)
 
     def fixture_f(self, lock=True):
+        self.config(aggressive_parallel=True)
         if lock:
             self.lock(json.dumps(osx.stamp()))
         self.pool.update(lambda tx: (
@@ -1022,8 +1045,8 @@ class T84Acceptance(BoardLiveTab):
         self.expect_waits(self.root(), {"4": ("next", "下一輪派出", None)})
 
     def test_f_with_max_parallel_one(self):
-        self.config(max_parallel=1)
         self.fixture_f()
+        self.config(max_parallel=1, aggressive_parallel=True)
         root = self.root()
         expected = dict(self.F_WAITS)
         expected.update({"4": ("parallel", "等空位(同時最多 1 張在做)", None),
@@ -1843,7 +1866,8 @@ class DagTabUnit(LoopCase):
                           "g22": {"id": "g22", "state": "open", "members": ["3", "4", "8"]}})
         rows = [{"kind": "regression", "state": "running", "started": None, "attrs": {}, "text": "full",
                  "rec": {"group": "g21", "stage": "full"}}]
-        cfg = SimpleNamespace(worktree_root=root, max_parallel=max_parallel, max_rounds=3, max_group_size=10)
+        cfg = SimpleNamespace(worktree_root=root, max_parallel=max_parallel, max_rounds=3, max_group_size=10,
+                            values={"aggressive_parallel": True})
         return cfg, snap, rows
 
     def test_dag_waits_name_what_each_ready_ticket_waits_for(self):
@@ -1954,6 +1978,15 @@ class DagTabUnit(LoopCase):
         self.assertEqual(paths[("lane:g21", "2")], ["lanewait"])
         self.assertEqual(len([k for k in paths if k[0].startswith("lane:")]), 1)
         self.assertIn("等待路徑", board.render_dag_legend())
+
+    def test_dag_waits_sequential_group_shows_start_wait(self):
+        import board
+        cfg, snap, rows = self.wait_fixture()
+        cfg.values = {"aggressive_parallel": False}
+        snap.tickets["20"] = {"id": "20", "state": "ready", "group": "g22"}
+        snap.groups["g22"]["members"].append("20")
+        waits = board.dag_waits(cfg, snap, set(snap.tickets), rows)
+        self.assertEqual(waits["20"], ("group", "等 g21 落地", [], "g22"))
 
     def test_opener_pages_rules_and_order(self):
         import board

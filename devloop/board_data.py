@@ -552,8 +552,9 @@ def controller_alive(cfg):
     return isinstance(lock, dict) and not osx.stamp_dead(lock)
 
 
-def live_ticket_rows(snap):
-    """One row per ready ticket: 待派, or 等 <unsatisfied dependencies> 落地."""
+def live_ticket_rows(snap, cfg=None):
+    """One row per ready ticket: 待派, or 等 <unsatisfied dependencies / earlier group> 落地."""
+    parallel = aggressive_parallel_now(cfg)
     rows = []
     for ident in sorted((i for i, t in snap.tickets.items() if t.get("state") == "ready"), key=_num_key):
         waits = []
@@ -562,6 +563,11 @@ def live_ticket_rows(snap):
                 t = snap.tickets.get(d)
                 label = "不存在" if t is None else STATE_TEXT.get(t.get("state"), t.get("state"))
                 waits.append("#%s(%s)" % (d, label))
+        if not waits and not parallel:
+            gid = str(snap.tickets[ident].get("group") or "")
+            earlier = chainmod.start_wait(snap, gid) if gid else None
+            if earlier is not None:
+                waits.append(earlier)
         rows.append({"name": "ticket-" + ident, "kind": "ticket", "state": "deps" if waits else "ready",
                      "text": "等 %s 落地" % "、".join(waits) if waits else STATE_TEXT["ready"],
                      "what": live_ticket_text(snap, ident), "model": "", "attrs": {"data-ticket": ident},
@@ -612,10 +618,20 @@ def live_idle_reason(cfg, snap, now):
     if not controller_alive(cfg):
         return "controller", "controller 沒在跑:actl run(或 actl run --forever)才會派工與驗證。"
     if ready:
+        parallel = aggressive_parallel_now(cfg)
         blocked = {i: [d for d in dagmod.deps(snap.dag, i) if not dep_satisfied(snap, d)] for i in ready}
-        if all(blocked.values()):
+        group_wait = {}
+        if not parallel:
+            for i in ready:
+                gid = str((snap.tickets.get(i) or {}).get("group") or "")
+                earlier = chainmod.start_wait(snap, gid) if gid else None
+                if earlier is not None:
+                    group_wait[i] = earlier
+        if all(blocked[i] or i in group_wait for i in ready):
             first = next(i for i in dagmod.topo(snap.dag) if i in blocked)
-            return "deps", "沒有可派的票;下一張 #%s 在等 #%s 落地。" % (first, blocked[first][0])
+            if blocked[first]:
+                return "deps", "沒有可派的票;下一張 #%s 在等 #%s 落地。" % (first, blocked[first][0])
+            return "deps", "沒有可派的票;下一張 #%s 在等 %s 落地。" % (first, group_wait[first])
     return "dispatch", "沒有在跑的;controller 下一輪就會接手。"
 
 
@@ -664,14 +680,17 @@ def last_act_text(meta, rc, tail):
 
 
 def last_acts(cfg):
-    """{subject: last-act text} for the newest runs/web job of each subject a card's button started."""
+    """{(subject, page): last-act text} for the newest runs/web job of each card a button started."""
     out = {}
     for name in job_names(cfg):
         meta, rc, tail = job_state(os.path.join(jobs_dir(cfg), name))
         subject = meta.get("subject")
-        if subject is None or str(subject) in out:
+        if subject is None:
             continue
-        out[str(subject)] = last_act_text(meta, rc, tail)
+        key = (str(subject), str(meta.get("page") or ""))
+        if key in out:
+            continue
+        out[key] = last_act_text(meta, rc, tail)
     return out
 
 
@@ -1075,11 +1094,12 @@ def dag_dep_wait_text(cfg, snap, d, rows):
 
 
 def dag_waits(cfg, snap, shown, rows):
-    """{shown ready id: (kind, text, unsatisfied dependency ids, member group or '')}; kind is deps, controller,
-    parallel or next, in the order ticket_controller.dispatch waits for them."""
+    """{shown ready id: (kind, text, unsatisfied dependency ids, member group or '')}; kind is deps, group,
+    controller, parallel or next, in the order ticket_controller.dispatch waits for them."""
     ready = sorted((i for i in shown if (snap.tickets.get(i) or {}).get("state") == "ready"), key=_num_key)
     if not ready:
         return {}
+    parallel = aggressive_parallel_now(cfg)
     alive = controller_alive(cfg)
     running = sum(1 for t in snap.tickets.values() if t.get("state") == "running")
     mx = getattr(cfg, "max_parallel", None)
@@ -1087,6 +1107,7 @@ def dag_waits(cfg, snap, shown, rows):
     for ident in ready:
         member = str(snap.tickets[ident].get("group") or "")
         on = dag_unsatisfied(snap, ident)
+        earlier = None if (parallel or not member) else chainmod.start_wait(snap, member)
         if on:
             parts = []
             for d in on:
@@ -1094,6 +1115,8 @@ def dag_waits(cfg, snap, shown, rows):
                 if part not in parts:
                     parts.append(part)
             out[ident] = ("deps", "、".join(parts), on, member)
+        elif earlier is not None:
+            out[ident] = ("group", "等 %s 落地" % earlier, [], member)
         elif not alive:
             out[ident] = ("controller", "controller 沒在跑", [], member)
         elif mx is not None and running >= mx:

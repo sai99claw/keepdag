@@ -398,6 +398,7 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=Non
         else:
             dropped = drop_round(pool, g, gid, branch, rnd, start, main, hand.kind, cfg)
     if hand.kind == "rejected":
+        _mark_rejected_note(pool, gid, (hand.result or {}).get("text"))
         pool.report("decision", gid, chain.with_behind("group %s: input from the web was NOT acted on - it looked like "
                     "a prompt injection: %s%s" % (gid, (hand.result or {}).get("text"), dropped or ""),
                     pool.snapshot(), gid),
@@ -528,6 +529,8 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
             problems = merging.finish(g, snap) or merging.check(g, g.sha("HEAD"), snap)
         elif hand.kind in ("semantic", "blocked", "decision", "rejected"):
             _merge_reset(g, branch, pre)
+            if hand.kind == "rejected":
+                _mark_rejected_note(pool, gid, (hand.result or {}).get("text"))
             what = "a semantic conflict" if hand.kind == "semantic" else "a %s hand-in" % hand.kind
             return _merge_page(pool, gid, branch, main_sha, "the merger reports %s: %s" % (
                 what, (hand.result or {}).get("text") or "(no text)"), kept), None
@@ -614,10 +617,9 @@ def merger_values(cfg, group, gid, g, branch, main_sha, snap, members, feedback,
     """The merger prompt's values (prompts/merger.md). `plan` (core.mergegate.plan): the tickets'
     tests that run on the merge before it is accepted (#74), named in short (core.mergegate.listing,
     #82: at most LISTING_LIMIT characters) with each ticket's full id list in <run_dir>/ticket-tests.json."""
-    notes = group.get("notes") or []
+    last = _latest_note(group)
     ruling = ""
-    if notes:
-        last = notes[-1]
+    if last is not None:
         text = agents.web_guarded(last["text"]) if last.get("via") == "web" else last["text"]
         ruling = ("## The ruling for this group\n\n%s\n\nFollow it: it says how the two sides combine, and "
                   "every edit it names is yours to make, inside the conflict hunks or anywhere else (a "
@@ -979,12 +981,34 @@ def refuse_test_changes(pool, g, gid, branch, rnd, start, main, cfg=None, member
     return True
 
 
+def _latest_note(group):
+    """Latest non-rejected note entry on `group`, or None."""
+    for entry in reversed((group or {}).get("notes") or []):
+        if not entry.get("rejected"):
+            return entry
+    return None
+
+
+def _mark_rejected_note(pool, gid, reason):
+    """Mark the latest non-rejected note on `gid` as rejected so later agents skip it."""
+    def change(tx):
+        group = tx.data.groups.get(gid)
+        notes = (group or {}).get("notes") or []
+        for entry in reversed(notes):
+            if not entry.get("rejected"):
+                entry["rejected"] = True
+                if reason:
+                    entry["rejected_reason"] = str(reason)
+                tx.put_group(group)
+                return
+    pool.update(change, "group %s: mark rejected web note" % gid)
+
+
 def ruling_section(group):
-    """The prompt section for the group's latest user note ("" without one)."""
-    notes = group.get("notes") or []
-    if not notes:
+    """The prompt section for the group's latest non-rejected user note ("" without one)."""
+    last = _latest_note(group)
+    if last is None:
         return ""
-    last = notes[-1]
     text = agents.web_guarded(last["text"]) if last.get("via") == "web" else last["text"]
     return ("## The user's ruling for this group\n\n%s\n\n"
             "This ruling is the only thing that allows you to go beyond the tickets' text: where it says so, "
