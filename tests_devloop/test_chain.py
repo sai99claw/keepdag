@@ -232,6 +232,7 @@ class T122Acceptance(LoopCase):
 
 class T117Acceptance(LoopCase):
     """Acceptance 3, 4, 5 (end to end through the controller)."""
+    loop_extra = {"aggressive_parallel": True}   # D-145: written for groups that run at once
 
     def setUp(self):
         super().setUp()
@@ -357,6 +358,7 @@ class T139Acceptance(LoopCase):
     """#139 (D-099), verifier's cases: dag.json's `group_after` edges order the group chain.
     Acceptance 2, 3, 4, 6(a), 6(b), 7(a), 7(b), 8 and 9; every expected value is copied from the
     ticket text."""
+    loop_extra = {"aggressive_parallel": True}   # D-145: written for groups that run at once
 
     def setUp(self):
         super().setUp()

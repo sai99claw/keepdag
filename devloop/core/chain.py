@@ -37,7 +37,7 @@ Pure functions of a core.pool Snapshot:
                        (a stuck group with no merged ticket has nothing to verify or land)
   waits_for(snap, gid) the nearest earlier group that holds the chain, or None
   behind(snap, gid)    when gid holds the chain, the ids after it in order(snap), else []
-  start_wait(snap, gid)  #66, devloop.groups_in_parallel false: the nearest earlier group in
+  start_wait(snap, gid)  #66, devloop.aggressive_parallel false: the nearest earlier group in
                        order(snap) (any state but landed or cancelled, a stuck group with no merged
                        ticket included), or None when gid is first in it or not in it (its tickets
                        may start)

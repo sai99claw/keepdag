@@ -1527,7 +1527,10 @@ class T42OneKeyList(unittest.TestCase):
 
     def test_devloop_rows_are_exactly_the_keys(self):
         rows = [(k[len("devloop."):], kind) for k, kind, _ in self.pc.SCHEMA if k.startswith("devloop.")]
-        self.assertEqual(rows, [(k, kind) for k, kind, _ in self.config.KEYS])
+        kinds = {k: kind for k, kind, _ in self.config.KEYS}
+        # D-145: then each old key name, typed like the key it names
+        self.assertEqual(rows, [(k, kind) for k, kind, _ in self.config.KEYS]
+                         + [(old, kinds[new]) for old, new in sorted(self.config.KEY_ALIASES.items())])
         self.assertEqual(self.config.DEFAULTS, {k: d for k, _, d in self.config.KEYS})
 
     def test_every_default_has_its_type(self):

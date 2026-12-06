@@ -38,7 +38,7 @@ Each tick, in this order:
                     (core/cooldown.blocking); the start that follows drops the mark.
                     Ready tickets are taken by their group's place in the chain (core/chain.order;
                     tickets of groups outside the chain last), then in DAG order inside a group.
-                    With devloop.groups_in_parallel false (#66, board/config.json read again
+                    With devloop.aggressive_parallel false (#66, board/config.json read again
                     each pass) only the first group of core/chain.order starts tickets: a group
                     starts once every group before it is landed or cancelled, so its branch is
                     made from a main that holds them; tickets already running elsewhere go on
@@ -70,8 +70,15 @@ regressions, fixers and release jobs run detached and are adopted by the next co
     python3 devloop/ticket_controller.py            # run until nothing is left to do
     python3 devloop/ticket_controller.py --forever  # keep watching the pool for new tickets
 
+D-146: at the start of steps 2 and 3 the project must be runnable (core/runnable.py: the chain has
+no cycle or gap; with devloop.aggressive_parallel false the started groups come first in it; a group
+with running or merged tickets has its branch). While it is not, nothing new starts (running work
+finishes), one env page for the main session lists each violation with its fix, and the controller
+resumes by itself once the check passes (controller/runnable.py).
+
 Exit: 0 idle (when tickets or groups are left undone, one idle page and the same lines on stderr
-say what each waits for) · 3 stopped for the user (environment / could not measure; a page was written) ·
+say what each waits for) · 3 stopped for the user (environment / could not measure / the project
+is not runnable; a page was written) ·
 2 could not start (another controller, config, pool).
 """
 
@@ -100,12 +107,13 @@ from controller.landing import (LandingMixin, MANUAL_STAT_LINES, PREVIEW_MAX, PR
                                 only_no_reverify, under_paths)
 from controller.regression import RegressionMixin, flaky_entries, flaky_line, red_stage, with_flaky  # noqa: E402,F401
 from controller.release import ReleaseMixin, release_ask  # noqa: E402,F401
+from controller.runnable import RunnableMixin  # noqa: E402
 
 HOLD = "hold-memory"   # #145: the live record kept while memory is short
 RESTART = "restart"    # #227: run()'s result when KeepDAG moved and this controller's jobs ended
 
 
-class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, DispatchMixin):
+class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, DispatchMixin, RunnableMixin):
     """The loop's driver: run() ticks until nothing is left (or forever). Tick steps 1 (jobs) and
     the loop live here; steps 2-4 come from the mixins in devloop/controller/."""
 
@@ -124,7 +132,7 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
         self.forever = False        # run(forever) sets it: an env result pauses the group instead of Stop(3)
         self.hold_since = None      # #145: when the current memory hold began
         self._chains_now = None     # chains_now(): board/config.json read this tick
-        self._parallel_now = None   # parallel_now(): devloop.groups_in_parallel read this tick
+        self._parallel_now = None   # parallel_now(): devloop.aggressive_parallel read this tick
 
     def memory_short(self):
         """#145: the available bytes when they are below devloop.min_free_memory_gib, else None.
@@ -198,6 +206,11 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
                 if not self.children and not self.stopping:
                     return RESTART             # #227: main() releases the lock and runs the new code
             elif not busy and not forever:
+                if self.blocked_by:
+                    print("ticket_controller: stopped: the project is not runnable (D-146); repair it as its "
+                          "env page (ref runnable) says, until actl doctor shows no error, then run again",
+                          file=sys.stderr)
+                    return 3
                 self.report_idle()
                 return 0
             time.sleep(self.cfg.poll_seconds)
@@ -234,7 +247,7 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
 
     def tick(self):
         self._chains_now = None
-        self._parallel_now = None   # #66: devloop.groups_in_parallel is read again in this tick
+        self._parallel_now = None   # #66: devloop.aggressive_parallel is read again in this tick
         self.pool.begin_tick()   # #40: one remote sync for this pass's reads
         self.check_home()
         self.keep_hold_record()
@@ -248,6 +261,8 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
         snap = self.pool.snapshot()
         keeping = self.consolidate(snap)
         running = [t for t in snap.tickets.values() if t.get("state") == "running"]
+        if self.blocked_by:                    # D-146: only what already runs is work
+            return bool(keeping or running or self.children or any(g.get("job") for g in snap.groups.values()))
         short = self.memory_short() is not None   # work that only waits for memory is not busy
         active = [g for g in snap.groups.values()
                   if g.get("state") == "verified" or g.get("job")

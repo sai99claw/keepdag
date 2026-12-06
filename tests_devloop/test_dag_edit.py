@@ -18,6 +18,7 @@ SCRIPT = os.path.join(LOOP, "dag_edit.py")
 
 class T125Acceptance(LoopCase):
     """Acceptance items 3-7 of #125, each case on a fresh pool with groups written raw."""
+    auto_chain = False   # D-146: these cases edit the chain themselves
 
     # ------------------------------------------------------------ helpers
 
@@ -330,6 +331,7 @@ class T125Acceptance(LoopCase):
 class T141Acceptance(LoopCase):
     """#141 (D-099): `actl dag after gA --add|--drop gB` puts a group after another. Items 4-9;
     expected values come from the ticket text, not from the implementation."""
+    auto_chain = False   # D-146: these cases edit the chain themselves
 
     # ------------------------------------------------------------ helpers (copied from T125Acceptance)
 

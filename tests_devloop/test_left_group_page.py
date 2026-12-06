@@ -11,6 +11,7 @@ from loop_harness import LoopCase, git  # noqa: E402
 
 class T195Acceptance(LoopCase):
     """#195: close_open writes one decision page per ready member it takes out of its group."""
+    loop_extra = {"aggressive_parallel": True}   # D-145: the g27 shape is an open group that follows main (#75 merges first otherwise)
 
     def setUp(self):
         super().setUp()
@@ -86,7 +87,7 @@ class T195Acceptance(LoopCase):
     def missing_dep(self):
         self.add(1, state="merged", group="g1")
         self.add(2, deps=[9], group="g1", target="int/g1")
-        self.group("g1", ["1", "2"])
+        self.group("g1", ["1", "2"], branch=True)   # D-146 R3: #1 is merged in g1
         c = self.ctl()
         return c, self.step(lambda: c.advance_groups(self.snap()))
 

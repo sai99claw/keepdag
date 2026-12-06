@@ -42,7 +42,7 @@ group complete (= one PR, a local mark) -> regression.py (preflight + quick, if 
 | `python3 devloop/tickets.py init` | once per project: create the pool |
 | `python3 devloop/tickets.py lessons --layer L --name N --file F` | queue every bullet line of F as a lesson for that memory file (a project's own older memory) |
 | `python3 devloop/ticket_creator.py --request "..."` | the user wants something; `--revise N --from user --decision D [--page P] [--by NAME]` is the user's answer (`--from main` is the main session answering for the user, D-094: same `--decision` effects, `by` defaults to `main-session`; `--decision` anywhere else is refused with exit 2), recorded first as a 'user answer' event (decision, text, by, page) and refused for a running ticket |
-| `python3 devloop/ticket_controller.py` | run until nothing is left (`--forever` keeps watching); a run that ends idle with tickets or groups left undone writes one idle page (ref `controller`, the same lines on stderr) saying what each waits for; an open group held by stuck members gets `<gid> waits for the decision on #<N>[, #<M>]` (D-097); after a group's own line, each group that waits on an earlier one gets `<gid> waits for <gM> to land (place <k> in the chain)`; a ready ticket whose `parked` mark (`{"role", "since", "until", "text"}`) names a role every command of which is parked in the cooldown file is not started and takes no `max_parallel` place until one command of that chain (board/config.json, read again each tick) is free, the start dropping the mark; its line is `#<N> ready, held until a <role> command is free: <part>; <part>` (one part per command: `<cooldown key> until <stamp>`, `<basename> needs a login (actl tickets login-ok <basename>)`, or `<command> has no credit, re-checked after <stamp> (actl tickets login-ok <command>)`), and it keeps a run without `--forever` going only while one of its quota or no_credit records cools to a reset or re-check; a ready ticket with a landed dependency whose open group's branch lacks main after a conflict gets `#<N> ready, waits for: ..., <branch> to contain <main> <sha12> (<main> conflicts with it)`; with `devloop.groups_in_parallel` false (#66), a ready ticket of an open group that is not first in the chain gets `#<N> ready, waits for <gM> to land before <gK> starts its tickets (devloop.groups_in_parallel is false)`, then `; also waits for: ...` when it waits for more (gM is the nearest earlier group not landed or cancelled), and such a group keeps no run without `--forever` going; a controller started without devloop.notify prints one stderr line at start (`devloop.notify is not set`) |
+| `python3 devloop/ticket_controller.py` | run until nothing is left (`--forever` keeps watching); a run that ends idle with tickets or groups left undone writes one idle page (ref `controller`, the same lines on stderr) saying what each waits for; an open group held by stuck members gets `<gid> waits for the decision on #<N>[, #<M>]` (D-097); after a group's own line, each group that waits on an earlier one gets `<gid> waits for <gM> to land (place <k> in the chain)`; a ready ticket whose `parked` mark (`{"role", "since", "until", "text"}`) names a role every command of which is parked in the cooldown file is not started and takes no `max_parallel` place until one command of that chain (board/config.json, read again each tick) is free, the start dropping the mark; its line is `#<N> ready, held until a <role> command is free: <part>; <part>` (one part per command: `<cooldown key> until <stamp>`, `<basename> needs a login (actl tickets login-ok <basename>)`, or `<command> has no credit, re-checked after <stamp> (actl tickets login-ok <command>)`), and it keeps a run without `--forever` going only while one of its quota or no_credit records cools to a reset or re-check; a ready ticket with a landed dependency whose open group's branch lacks main after a conflict gets `#<N> ready, waits for: ..., <branch> to contain <main> <sha12> (<main> conflicts with it)`; with `devloop.aggressive_parallel` false (#66), a ready ticket of an open group that is not first in the chain gets `#<N> ready, waits for <gM> to land before <gK> starts its tickets (devloop.aggressive_parallel is false)`, then `; also waits for: ...` when it waits for more (gM is the nearest earlier group not landed or cancelled), and such a group keeps no run without `--forever` going; a controller started without devloop.notify prints one stderr line at start (`devloop.notify is not set`) |
 | `python3 devloop/tickets.py inbox` / `ack P [--by NAME]` | pages: created, landed, decision, env, cancelled, idle, phase; `--by` sets acked_by and, for a page whose ref is a ticket or group, writes a 'page acknowledged' event on it (`ack --all --by NAME` only sets acked_by); a page with options also prints its question, each option with the command it runs, and the recommendation |
 | `python3 devloop/tickets.py wait [--timeout S] [--kind K,...]` | block until a page arrives that was not in the inbox at its start (new = not there then, not acked, kind listed in `--kind`), print it as inbox does, exit 0; exit 1 after `--timeout S` with no new page; exit 2 for a bad kind, a timeout <= 0 or no pool |
 | `python3 devloop/tickets.py login-ok <command> [--by NAME]` | after logging in again: remove the machine-wide needs_login record of `<command>` (matched by basename; every other record stays) and ack this project's unread env pages with ref `login-<command>` (acked_by `--by`, default `tickets login-ok`); prints `<command>: login marked ok`. Runs waiting on that record start again within `poll_seconds` + 5 s. It also removes every no_credit record whose key, wrapper member (e.g. `claude-api:opus`) or command is `<command>` or whose command has its basename, and acks the pages with ref `credit-<name>` of each record it removed (and old `human-<command>` pages). Exit 2 with nothing written when `<command>` has neither record. An account id `<cli>/<name>` (`<cli>` one of agy, claude, codex) is taken whole: it removes only the needs_login and no_credit records under exactly that id and acks `login-<cli>/<name>` and `credit-<cli>/<name>` |
@@ -97,7 +97,7 @@ In explore:
 Switching back to iterate leaves earlier explore landings unreleased: the next landing releases
 its own (newer) sha as usual and marks the held ones `superseded`. Tickets merged before a switch
 are not given cases afterwards. `actl doctor` prints the phase as an info row, `api/status` has
-`phase`, and the board shows it under the four numbers. `devloop.groups_in_parallel` (#66) is not a
+`phase`, and the board shows it under the four numbers. `devloop.aggressive_parallel` (#66) is not a
 phase switch: no phase changes it. Not relaxed in any phase: hard_block,
 main only moving through the controller, web text being data.
 
@@ -158,15 +158,26 @@ one, `actl doctor: no findings` when there is none, and exits 1 when any row is 
   `"model"` nor the account's registry `"model"`), is one error row with devloop's text, naming the
   role's chain place, the command or account and the fix; the same text refuses that chain at start.
 - The project phase (`info: devloop.phase: ...`, see Project phase), then
-  `info: devloop.groups_in_parallel: true (...)` or `... false (...)` (#66, see "Groups in parallel"
-  below), as board/config.json has it now.
+  `info: devloop.aggressive_parallel: true (...)` or `... false (...)` (#66, D-145, see "Groups in
+  parallel" below), as board/config.json has it now; before it a warning
+  `devloop.groups_in_parallel is the old name of devloop.aggressive_parallel (D-145); it is still read`
+  while the file uses the old name (fix: rename it).
 - When the pool has groups not landed or cancelled (D-144): `info: chain: g156 (open), g158 (pr), ...`,
   the order `core/chain.order` gives (the one the controller, the board and the idle page use; the
-  first 12, then `and N more`); a warning `chain gaps: no edge decides gA -> gB, ...` naming the
-  neighbours in it that no ticket dependency or `group_after` edge links (`core/chain.linear`: only
-  the creation time orders them, as in a pool written before D-144), with the fix `actl dag chain
-  --set <the chain as shown> --reason "..."`; and a warning `the group order is a cycle: ...` when
-  hand edits made one.
+  first 12, then `and N more`).
+- Whether devloop can run the project (D-146, `core/runnable.py`, the same check the controller
+  makes; see "Repairing a project"): one `error: not runnable (<rule>): <text>  -> fix: <repair>` row
+  per violation, which makes doctor exit 1 - R1 `the group chain is a cycle: ...` or `chain gap: no
+  edge decides that gB comes after gA` (fix: `actl dag chain --set <an order that respects the ticket
+  dependencies> --reason "..."`), R2 with `aggressive_parallel` false `gK has started (...) but gJ
+  before it in the chain has not` (fix: the `chain --set` that puts the started groups first, or
+  moving or cancelling tickets when dependencies forbid it), R3 `gN has #M merged but its integration
+  branch int/gN is missing` (fix: restore the branch, or cancel the group); then one warning row per
+  warning (an unstarted later group whose existing branch lacks main: `git branch -D int/gN`; an
+  unread page about a landed or cancelled ticket or group: `actl tickets ack <page>`; a ready ticket
+  with no open group: `actl dag move` or `actl tickets cancel`; a running ticket or group job whose
+  process is gone: the controller's next tick takes it back). With no violation one
+  `info: runnable: ...` row.
 - When `devloop.availability` is set (#53), doctor runs the probe once, uncached:
   `info: devloop.availability (<command>): <n> row(s), <k> usable`, or
   `warning: devloop.availability (<command>) failed: <why>; dispatch goes on with the stored cooldown records`.
@@ -637,7 +648,7 @@ fixer's own audit (below) never sees a merge the merger made, nor an edit the me
 the hunks; the fixer prompt tells it not to merge main. The merge step runs only where a fixer runs
 (phase `explore` runs neither, and there the controller commits git's clean merge ungated).
 
-**Merge before start** (#75). With `devloop.groups_in_parallel` false the chain's head group is the
+**Merge before start** (#75). With `devloop.aggressive_parallel` false the chain's head group is the
 only open group that starts tickets. When its turn comes and its integration branch lacks main (it
 was made long ago, or holds tickets merged before an earlier group landed), the controller starts a
 group job of kind `merge` (`auto_fixer.py --group gN --merge-main <sha>`, runs under
@@ -669,7 +680,7 @@ group through the hand-in's `dag` (`{"depends_on": [ids], "group": "gK"|"new"}`,
 in the same pool write and under the refusals of `actl dag` except 'mentions #M'. A ready ticket starts only in its own group
 while that group is open, once each dependency is landed or merged in the same group and, with a
 landed one, the group's branch contains main or does not exist yet; the controller makes the branch
-from main's current sha right before the first start and records that sha as the group's `base`. When more tickets can start than there are free slots, they are taken by their group's place in the chain (`core/chain.order`; tickets of groups outside the chain last) and then in DAG order inside a group. With `devloop.groups_in_parallel` false only the first group in the chain starts tickets (see "Groups in parallel" below).
+from main's current sha right before the first start and records that sha as the group's `base`. When more tickets can start than there are free slots, they are taken by their group's place in the chain (`core/chain.order`; tickets of groups outside the chain last) and then in DAG order inside a group. With `devloop.aggressive_parallel` false only the first group in the chain starts tickets (see "Groups in parallel" below).
 A stuck member holds its open group (D-097): while a ticket not cancelled depends on it directly,
 or another member is neither merged nor cancelled, the group waits for the decision on it - it is
 not closed, no member is moved out, and a ready ticket that depends on it can still start once it
@@ -720,35 +731,80 @@ with no merged ticket holds no one (it has nothing to verify or land); a stuck g
 ticket, or a paused one, holds every later group until it lands or is cancelled. A group that
 only waits does not keep a controller without `--forever` running: it ends with the idle page.
 
-**Groups in parallel** (`devloop.groups_in_parallel`, #66, default `true`). The chain above orders
-regressions and landings; ticket starts are a separate choice:
+**Groups in parallel** (`devloop.aggressive_parallel`, #66, D-145, default `false`; the old name
+`devloop.groups_in_parallel` is still read when the new key is absent, both set with different values
+is a config error, and `actl doctor` warns to rename it). The chain above orders regressions and
+landings; ticket starts are a separate choice:
 
-- `true` (the default, and the behaviour before the key existed): a ready ticket of any open group
-  may start, and the `devloop.max_parallel` places are shared by every open group (taken in chain
+- `false` (the default since D-145; a file that sets neither name is sequential): a group's tickets
+  start only once every group before it in the chain (`core/chain.sequence`, so the DAG and
+  dag.json's `group_after` order it) is landed or cancelled, that is finished, its regression green
+  and landed; only the first group of `core/chain.order` starts tickets (`core/chain.start_wait`),
+  and every `max_parallel` place goes to it. Its `int/gN` is then made from a main that already holds
+  the earlier groups, so groups never conflict with each other. It is slower: nothing starts while
+  the first group runs its regression, its fix rounds or its landing (D-145: less parallelism is
+  accepted for stability). Here a stuck group counts even without a merged ticket (its tickets may
+  still merge after the decision): decide or cancel it to let the next group start.
+- `true` (aggressive parallel, the behaviour before D-145): a ready ticket of any open group may
+  start early, and the `devloop.max_parallel` places are shared by every open group (taken in chain
   order). Each `int/gN` is made from main at its group's first start, so two groups that change the
   same lines both start from the same main and the later one must merge main after the earlier
-  lands (a conflict there sends it to the fixer).
-- `false`: a group's tickets start only once every group before it in the chain
-  (`core/chain.sequence`, so the DAG and dag.json's `group_after` order it) is landed or cancelled;
-  only the first group of `core/chain.order` starts tickets (`core/chain.start_wait`), and every
-  `max_parallel` place goes to it. Its `int/gN` is then made from a main that already holds the
-  earlier groups, so groups never conflict with each other. It is slower: nothing starts while the
-  first group runs its regression, its fix rounds or its landing. Here a stuck group counts even
-  without a merged ticket (its tickets may still merge after the decision): decide or cancel it
-  to let the next group start.
+  lands (a conflict there sends it to the fixer). Regression and landing still follow the chain.
 
 Grouping is unchanged either way: the opener still places tickets in open groups, adoption and
 `actl dag move N --to new` still make groups at the end of the chain, and a group that waits for
 its turn stays open with its members (it is not closed, and no member is moved out). The
 controller reads the key from board/config.json again at every scheduling pass, so a change takes
 effect at the next tick without a restart (a value that is not true or false is ignored until the
-next start, which refuses it). Turning it off does not stop anything: tickets already running in a
-later group keep running and merge into their group's branch, and only the group's ready tickets
-wait; that group's regression still waits for the chain as above. The idle page names what a
-waiting ticket waits for (`#<N> ready, waits for <gM> to land before <gK> starts its tickets
-(devloop.groups_in_parallel is false)`), and a group that only waits for its turn does not keep a
-controller without `--forever` running. `actl doctor` prints the setting as an info row, `api/status`
-has `groups_in_parallel`, and the board shows it beside the phase. No phase changes it.
+next start, which refuses it). Switching from `true` back to `false` while a later group has
+already started (it is not open, or has a running or merged ticket, behind a group that has not)
+blocks the controller (D-146, rule R2 of "Repairing a project" below; the user's words: 「2 擋 先整理好
+再開工」): nothing new starts, running work finishes, and the env page and `actl doctor` say how to
+put the started groups first in the chain; once repaired the controller goes on by itself. The
+idle page names what a waiting ticket waits for (`#<N> ready, waits for <gM> to land before <gK>
+starts its tickets (devloop.aggressive_parallel is false)`), and a group that only waits for its
+turn does not keep a controller without `--forever` running. `actl doctor` prints the setting as an
+info row, `api/status` has `aggressive_parallel`, and the board shows it beside the phase. No phase
+changes it.
+
+**Repairing a project** (D-146). devloop runs a project only in a runnable state, and `actl doctor`
+and the controller decide it with the same check (`core/runnable.py`):
+
+- R1: the group chain has no cycle and no gap: every two neighbours of `core/chain.order` are linked
+  by an edge (a ticket dependency or a `group_after` edge), so no order is left to creation time.
+- R2 (only with `devloop.aggressive_parallel` false): the started groups (not open, or with a
+  running or merged ticket) come first in the chain: no started group behind one that has not.
+- R3: a group with a running or merged ticket has its integration branch `int/gN`.
+
+Stuck groups and a group waiting on `merge_wait` are legal waits, not violations. While a violation
+holds, the controller starts no ticket, no regression and no fix round, closes or lands no group and
+merges main into no branch (ended jobs are still collected; running work finishes). It writes one
+`env` page with audience `main` (ref `runnable`), listing each violation and its fix, once per
+distinct set of violations (a set already paged, read or not, is not paged again; a new set closes
+the unread page and writes a new one), and the page closes itself once the check passes, at which
+tick work resumes. A run without `--forever` that has nothing left running ends with exit 3. The
+warnings of the check (doctor rows only) do not block.
+
+The main session repairs the project with Claude Code's own tools (git, `actl dag`, `actl tickets`),
+not by asking devloop to work around it, until `actl doctor` shows no error, then runs it (D-146:
+the time this takes is not counted). The checklist:
+
+1. Stop only the controller, not its regression or fixer jobs ("Running the controller and the board as
+   a service": `launchctl kill TERM gui/$(id -u)/<label>`, `systemctl --user stop <unit>` with
+   `KillMode=process`, or SIGTERM to the pid in `<worktrees>/controller.lock`).
+2. Look: `actl tickets list`, `actl doctor`, `actl dag chain`.
+3. Set the chain with `actl dag chain --set gA,gB,... --reason "..."` (refused while the controller
+   runs or a group has a job): the groups already finished or started first, ordered by their
+   dependencies and then by how far along they are; the doctor row's fix proposes such an order.
+4. Delete the integration branches of groups that have not started and have no merged ticket
+   (`git branch -D int/gN`): dispatch makes the branch again from main right before the group's first
+   ticket starts, and only when it is absent.
+5. Resolve stuck groups: answer their pages (`actl tickets ready|cancel ...`, `actl dag move N --to
+   gK|new --reason "..."` for a ready ticket with no open group).
+6. Ack stale pages (`actl tickets ack <page>`) and clear logins that work again
+   (`actl tickets login-ok <command>`).
+7. `actl doctor` shows no error.
+8. `actl run --forever`.
 
 Only the main session changes the DAG by hand, from the CLI, never on the board (D-096: the DAG is
 scheduling, not ticket content): `actl dag dep N --add M|--drop M --reason R` and `actl dag move N
@@ -2328,7 +2384,7 @@ routed by the last two path segments, so it works under a prefix as well):
 
 | endpoint | holds |
 |---|---|
-| `api/status` | project, `phase`, `groups_in_parallel` (#66, board/config.json now), the four numbers, tickets (`total`, `by_state`, one row each: id, title, state, round, group, deps, stuck category, quota `waiting` with `left_seconds`), groups (id, state, branch, members, fix round, release, paused, last regression, category, `waiting`), how many cards wait |
+| `api/status` | project, `phase`, `aggressive_parallel` (#66, D-145, board/config.json now), the four numbers, tickets (`total`, `by_state`, one row each: id, title, state, round, group, deps, stuck category, quota `waiting` with `left_seconds`), groups (id, state, branch, members, fix round, release, paused, last regression, category, `waiting`), how many cards wait |
 | `api/inbox` | the unread pages, newest name first: name, kind, ref, at, text, and question / options / recommendation when valid |
 | `api/accounts` | every registry account (id, cli, name, kind, priority, enabled, model, key_env, problem, `files_present`, `state` one of broken / disabled / needs_login / no_credit / quota / ok, its cooldown records) and every cooldown record that still holds (command, model, state, since, until, `left_seconds`, project, role) |
 | `api/usage` | the windows (`5h`, `24h`, `7d`), cost rows summed per window in `total`, per account (with its cooldown records), per role and per model: runs, tokens, each token kind, subagent, usd (`null` when unknown), unknown_rows; and `breakdown` (#73, every row, what `actl tickets usage --json` prints): `requests` (per request: tickets, landed, the sums), `landed` (count, tokens and usd in total and per ticket, the most expensive), `roles` and `runs` (the sums plus runs, measured_runs, turns_total / turns_mean / turns_max, peak_context_mean / peak_context_max), `largest_tool_results`, `outside_requests` |
@@ -2483,7 +2539,8 @@ The release runs in a checkout of the landing commit and should leave its tracke
   exit 3 and the controller keeps running other groups until `tickets.py rerun gN`; a verified group
   whose main checkout will not fast-forward (local changes) stays verified with one decision page and is
   tried again every tick, and an issuer that cannot be spawned leaves its ticket ready with one env page
-  (ref `controller`), instead of exit 3 / exit 2) · 4 interrupted (left to be picked up again) · 86 environment (regression).
+  (ref `controller`), instead of exit 3 / exit 2; a controller without `--forever` blocked by a project that
+  is not runnable, D-146, ends with exit 3 once nothing it started runs) · 4 interrupted (left to be picked up again) · 86 environment (regression).
 - **OS failures** (missing program, permission, disk full, broken JSON, git errors, timeouts) are
   caught in one place (`core/osx.py`, `core/gitx.py`) and end as a page or an exit code with one
   sentence, never a silent hang. Timed-out commands are stopped with their whole process group.

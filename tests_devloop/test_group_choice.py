@@ -17,6 +17,7 @@ def events(obj):
 
 
 class T119Acceptance(LoopCase):
+    auto_chain = False   # D-146: a pool written before D-144 tail edges (the opener orders the groups)
 
     def setUp(self):
         super().setUp()

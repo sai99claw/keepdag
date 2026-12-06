@@ -22,6 +22,7 @@ HOME = os.path.dirname(HERE)
 LOOP = os.path.join(HOME, "devloop")
 sys.path.insert(0, LOOP)
 
+from core import chain  # noqa: E402
 from core import dag as dagmod  # noqa: E402
 from core import osx, pages, userdir  # noqa: E402
 from core import pool as pool_mod  # noqa: E402
@@ -83,10 +84,34 @@ class GitIsolatedCase(unittest.TestCase):
         self.addCleanup(stay.stop)
 
 
+def link_chain(tx):
+    """D-144/D-146 for groups a test writes by hand: each gap of the chain (core/chain.linear, two
+    neighbours of chain.order that no edge links) gets the group_after edge that keeps the order as
+    it is, so the chain is decided by edges as core/pool.new_group leaves it (the controller refuses
+    a chain with gaps). Nothing is written when there is no gap."""
+    gaps = chain.linear(tx.data)
+    if not gaps:
+        return
+    dag = tx.data.raw.setdefault("dag", {})
+    edges = dag.setdefault("group_after", {})
+    for a, b in gaps:
+        edges[b] = list(edges.get(b) or []) + [a]
+    tx.put_dag(dag)
+
+
+def chained_put_group(tx, group, _put=pool_mod.Tx.put_group):
+    """Tx.put_group in a LoopCase with auto_chain: the write, then link_chain."""
+    _put(tx, group)
+    link_chain(tx)
+
+
 class LoopCase(GitIsolatedCase):
     release = None
     loop_extra = {}
     fill_models = True      # config(agents=...) gives model-less fixture commands a --model (D-113)
+    # D-146: groups the test writes with tx.put_group are linked into one chain of edges in the order
+    # they take (link_chain); a case about gaps sets it False
+    auto_chain = True
 
     def config(self, **devloop):
         path = os.path.join(self.proj, "board", "config.json")
@@ -100,6 +125,10 @@ class LoopCase(GitIsolatedCase):
 
     def setUp(self):
         super().setUp()
+        if self.auto_chain:
+            linked = mock.patch.object(pool_mod.Tx, "put_group", chained_put_group)
+            linked.start()
+            self.addCleanup(linked.stop)
         self.tmp = tempfile.mkdtemp(prefix="loop-test-")
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.proj = os.path.join(self.tmp, "proj")

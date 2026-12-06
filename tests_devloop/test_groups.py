@@ -126,6 +126,7 @@ class T34Acceptance(LoopCase):
 class GroupFollowUnits(LoopCase):
     """#118 (the implementer's): the start condition, can-still-start, adoption order, the open
     group's in-update decision, and a group with no members left."""
+    loop_extra = {"aggressive_parallel": True}   # D-145: these cases are about groups that run at once
 
     def setUp(self):
         super().setUp()
@@ -283,7 +284,7 @@ class GroupFollowUnits(LoopCase):
     def test_an_open_group_goes_on_after_its_ready_members_leave(self):
         self.add(1, state="merged", group="g1")
         self.add(2, deps=[9], group="g1", target="int/g1")
-        self.group("g1", ["1", "2"])
+        self.group("g1", ["1", "2"], branch=True)
         c = self.ctl()
         c.advance_groups(self.snap())
         snap = self.snap()
@@ -295,7 +296,7 @@ class GroupFollowUnits(LoopCase):
     def test_a_ready_member_that_leaves_gets_one_decision_page(self):
         self.add(1, state="merged", group="g1")
         self.add(2, deps=[9], group="g1", target="int/g1")
-        self.group("g1", ["1", "2"])
+        self.group("g1", ["1", "2"], branch=True)
         c = self.ctl()
         before = set(self.snap().inbox)
         c.advance_groups(self.snap())
@@ -406,6 +407,7 @@ class StuckHoldsUnits(LoopCase):
 class T104Acceptance(LoopCase):
     """#104 acceptance 4-5: a ready ticket with a landed dependency does not join an open group
     whose branch lacks main. Helpers copied from FollowMainUnits (not subclassed)."""
+    loop_extra = {"aggressive_parallel": True}   # D-145: written for groups that run at once (#75 merges first otherwise)
 
     def setUp(self):
         super().setUp()
@@ -1036,6 +1038,7 @@ class MemberLeavesUnit(LoopCase):
 
 class DispatchOrderUnits(LoopCase):
     """Start order when ready tickets outnumber free slots: chain place, then DAG order."""
+    loop_extra = {"aggressive_parallel": True}   # D-145: these cases are about groups that run at once
 
     def setUp(self):
         super().setUp()
@@ -1083,6 +1086,7 @@ class DispatchOrderUnits(LoopCase):
         self.add(1, group="g1")
         self.group("g2", ["5", "3"])
         self.group("g1", ["1"])
+        git(self.proj, "branch", "int/g2", "main")    # D-146 R3: #5 runs in g2
         self.edge()
         c = self.ctl()
         c.dispatch(self.snap())
@@ -1252,6 +1256,7 @@ class T162Acceptance(LoopCase):
 class DagEditUnits(LoopCase):
     """#125 (the implementer's): core/dagedit.py checks and writes, and the docs and test map
     (acceptance 8 and 9)."""
+    auto_chain = False   # D-146: these cases edit the chain themselves
 
     def setUp(self):
         super().setUp()

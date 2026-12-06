@@ -7,7 +7,7 @@ import time
 
 from core import availability, chain, cooldown, memory, osx, ticketlock
 from core import dag as dagmod
-from core.config import Config, groups_in_parallel_now
+from core.config import Config, aggressive_parallel_now
 from core.pool import close_pages, event, leave_group, new_group, page_in
 
 from .common import LOOP, Stop
@@ -57,6 +57,8 @@ class DispatchMixin:
         self.pool.update(change, "memory: keeper %s" % ("started" if job else "done"))
 
     def dispatch(self, snap):
+        if self.runnable_blocked(snap):
+            return 0                            # D-146: no ticket starts until the project is repaired
         if self.adopt(snap):
             snap = self.pool.snapshot()
         if self.restart_to is not None:
@@ -66,7 +68,7 @@ class DispatchMixin:
         started = 0
         chain_order = chain.order(snap)
         rank = {gid: n for n, gid in enumerate(chain_order)}
-        # #66: with devloop.groups_in_parallel false (read again at this pass) only the chain's first
+        # #66: with devloop.aggressive_parallel false (read again at this pass) only the chain's first
         # group starts tickets; starting one does not change the chain's order. #75: and only once
         # its integration branch carries main (merge_first)
         head = None if self.parallel_now(fresh=True) else (chain_order[0] if chain_order else None)
@@ -100,7 +102,7 @@ class DispatchMixin:
         return started
 
     def merge_first(self, snap, gid):
-        """#75 (devloop.groups_in_parallel false): True when the tickets of open group `gid`, whose
+        """#75 (devloop.aggressive_parallel false): True when the tickets of open group `gid`, whose
         turn has come, must not start now because its integration branch exists and lacks main.
         Then main is merged into it first, by the merge step (auto_fixer --merge-main, a group job
         of kind "merge", the merger and its gate on a conflict, #74), started here once nothing of
@@ -171,14 +173,14 @@ class DispatchMixin:
                        drop=("merging_main",), merge_wait=main_sha, page=page)
 
     def parallel_now(self, fresh=False):
-        """#66: devloop.groups_in_parallel as board/config.json has it now (core.config.
-        groups_in_parallel_now), read at most once per tick (tick() clears it) unless `fresh`."""
+        """#66: devloop.aggressive_parallel as board/config.json has it now (core.config.
+        aggressive_parallel_now), read at most once per tick (tick() clears it) unless `fresh`."""
         if fresh or getattr(self, "_parallel_now", None) is None:
-            self._parallel_now = groups_in_parallel_now(self.cfg)
+            self._parallel_now = aggressive_parallel_now(self.cfg)
         return self._parallel_now
 
     def may_start_in(self, snap, gid):
-        """#66: tickets of group gid may start now as far as devloop.groups_in_parallel goes: it is
+        """#66: tickets of group gid may start now as far as devloop.aggressive_parallel goes: it is
         true, or no earlier group in the chain is left that is not landed or cancelled."""
         return self.parallel_now() or chain.start_wait(snap, gid) is None
 
@@ -265,7 +267,7 @@ class DispatchMixin:
         return not landed or self.main_ok(group) or self.main_merged_first()
 
     def main_merged_first(self):
-        """#75: devloop.groups_in_parallel is false in a phase with a fixer, so a group's branch
+        """#75: devloop.aggressive_parallel is false in a phase with a fixer, so a group's branch
         that lacks main gets it by the merge step before its tickets start (merge_first)."""
         return self.rules.fixer and not self.parallel_now()
 

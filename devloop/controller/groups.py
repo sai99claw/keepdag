@@ -17,6 +17,9 @@ class GroupsMixin:
     """Controller step 2, groups; mixed into ticket_controller.Controller."""
 
     def advance_groups(self, snap):
+        """D-146: while the project is not runnable (runnable_blocked), only groups with nothing left
+        (every ticket cancelled, or no member) are closed; nothing else moves."""
+        blocked = self.runnable_blocked(snap)
         for g in [snap.groups[gid] for gid in chain.sequence(snap)]:
             state = g.get("state")
             if state not in ("landed", "cancelled") and not g.get("job") and self.all_cancelled(snap, g):
@@ -25,6 +28,8 @@ class GroupsMixin:
             if state not in ("landed", "cancelled", "open") and not g.get("job") and not g.get("members"):
                 self.set_group(g["id"], "cancelled", "no tickets left: group closed")
                 continue
+            if blocked:
+                continue                       # D-146: repaired first, then run
             behind = self.follow_main(g)
             if state == "open":
                 if self.open_stays(snap, g):

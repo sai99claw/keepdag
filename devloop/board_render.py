@@ -18,7 +18,7 @@ from core import chain as chainmod  # noqa: E402
 from core import dag as dagmod  # noqa: E402
 from core import memory, osx, phase, release_pause  # noqa: E402
 from core import pages as pagemod  # noqa: E402
-from core.config import groups_in_parallel_now  # noqa: E402
+from core.config import aggressive_parallel_now  # noqa: E402
 from board_data import (USAGE_WINDOWS, usage_breakdown, account_usage, cooldown_text, cooldowns, countdown, row_until,
     BLOCKED_TEXT, BLOCKER_TEXT, CATEGORY_TEXT, FILTER_STATES, HOST_CHARTS,
     HOST_WINDOWS, JOB_DIED, MEMBER_TEXT, NOTE_ACTIONS, RELEASE_TEXT, STATE_TEXT, TABLE_MEASURES, TOKEN_MEASURES, UNKNOWN,
@@ -74,10 +74,10 @@ def render_phase(cfg, snap):
 
 
 def render_groups_mode(cfg):
-    """One small label beside the phase: devloop.groups_in_parallel (#66) as board/config.json has it
+    """One small label beside the phase: devloop.aggressive_parallel (#66, D-145) as board/config.json has it
     now (the controller reads it again every pass)."""
-    if groups_in_parallel_now(cfg):
-        return '<p id="groups-parallel" class="why" data-parallel="true">群組:並行(各組的票同時開工)</p>'
+    if aggressive_parallel_now(cfg):
+        return '<p id="groups-parallel" class="why" data-parallel="true">群組:積極平行(後面的群組可先開工;regression 與落地仍照鏈)</p>'
     return ('<p id="groups-parallel" class="why" data-parallel="false">群組:依序(前面的群組落地或取消後,'
             '下一組才開工)</p>')
 

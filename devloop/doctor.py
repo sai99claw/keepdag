@@ -7,8 +7,11 @@
 Prints the rows of `scripts/project_config.py doctor`, then one row per devloop.agents command
 that cannot start on this machine (checked against this shell's PATH), the devloop.sandbox
 setting with whether its program is on PATH (an error when it is on and missing, #44), the project
-phase in force (D-114), devloop.groups_in_parallel (#66), the chain of groups with its gaps (neighbours no
-edge links) and a cycle (D-144), devloop.large_read_bytes and
+phase in force (D-114), devloop.aggressive_parallel (#66, D-145; a warning while the old name
+devloop.groups_in_parallel is used), the chain of groups (D-144), whether devloop can run the
+project (D-146, core/runnable.py: an error row per violation with its repair - a cycle or gap in the
+chain, a started group behind one not started when sequential, a group with running or merged
+tickets and no branch - and a warning row per warning), devloop.large_read_bytes and
 devloop.bash_max_output with what each agent CLI gets (#71), the devloop.availability probe run once (#53: its row count, or a warning
 with why it failed), how a login failure is re-probed (#79: one info row, probe or retry per chain
 command, or off), an info row per open group whose integration branch's board/config.json differs
@@ -33,7 +36,7 @@ sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "scripts")]
 
 import project_config  # noqa: E402
 import testiface  # noqa: E402  the operational tests keys (#76)
-from core import accounts, agents, availability, cases, codemap, config, cooldown, home_version, osx, phase, rehearse, sandbox  # noqa: E402
+from core import accounts, agents, availability, cases, codemap, config, cooldown, home_version, osx, phase, rehearse, runnable, sandbox  # noqa: E402
 from core.gitx import Git  # noqa: E402
 from core import chain  # noqa: E402
 from core.pool import Pool  # noqa: E402
@@ -257,57 +260,85 @@ def phase_rows(root):
 
 
 def groups_rows(root):
-    """One info row: devloop.groups_in_parallel (#66) and what it does; none when the config cannot
-    be read."""
+    """A warning per old key name board/config.json still uses (D-145: devloop.groups_in_parallel,
+    read as devloop.aggressive_parallel), then one info row: devloop.aggressive_parallel (#66, D-145)
+    and what it does; no info row when the config cannot be read."""
+    rows = []
+    try:
+        raw = osx.read_json(os.path.join(root, "board", "config.json"), {}) or {}
+    except osx.OSFailure:
+        raw = {}
+    loop = raw.get("devloop") if isinstance(raw, dict) else None
+    for old, new in sorted(config.KEY_ALIASES.items()):
+        if isinstance(loop, dict) and old in loop:
+            rows.append(("warning", "devloop.%s is the old name of devloop.%s (D-145); it is still read" % (old, new),
+                         "rename it to devloop.%s in board/config.json (keep only one of the two)" % new))
     try:
         cfg = config.Config(root)
     except osx.OSFailure:
-        return []
-    if config.groups_in_parallel_now(cfg):
-        return [("info", "devloop.groups_in_parallel: true (tickets of every open group start at once and "
-                 "share devloop.max_parallel)", None)]
-    return [("info", "devloop.groups_in_parallel: false (a group's tickets start only once every group before "
-             "it in the chain is landed or cancelled; every devloop.max_parallel place goes to the first group)",
-             None)]
+        return rows
+    if config.aggressive_parallel_now(cfg):
+        return rows + [("info", "devloop.aggressive_parallel: true (later groups start their tickets early: every "
+                        "open group at once, sharing devloop.max_parallel; regression and landing follow the chain)",
+                        None)]
+    return rows + [("info", "devloop.aggressive_parallel: false (sequential: a group's tickets start only once every "
+                    "group before it in the chain is landed or cancelled; every devloop.max_parallel place goes to "
+                    "the first group)", None)]
 
 
 SHOWN_GROUPS = 12   # groups named in the chain row before "and N more"
 
 
+def _pool_snap(cfg):
+    """The pool's snapshot, or None when it has no checkout or cannot be read."""
+    if not os.path.isdir(os.path.join(cfg.pool_path, ".git")):
+        return None
+    try:
+        return Pool(cfg.pool_path, branch=cfg.pool_branch, remote=cfg.pool_remote).snapshot()
+    except osx.OSFailure:
+        return None
+
+
 def chain_rows(root):
     """D-144: one info row with the chain of groups (core/chain.order on the pool: the order the
-    controller, the board and the idle page use), a warning naming each pair of neighbours in it
-    that no edge links (core/chain.linear: there only the creation time orders them) with the
-    `actl dag chain --set` that writes the chain as it is, and a warning naming a cycle of the
-    group order. None when the config or the pool cannot be read, or no group is in the chain."""
+    controller, the board and the idle page use); its cycle and gaps are runnable_rows' errors.
+    None when the config or the pool cannot be read, or no group is in the chain."""
     try:
         cfg = config.Config(root)
     except osx.OSFailure:
         return []
-    if not os.path.isdir(os.path.join(cfg.pool_path, ".git")):
-        return []
-    try:
-        snap = Pool(cfg.pool_path, branch=cfg.pool_branch, remote=cfg.pool_remote).snapshot()
-    except osx.OSFailure:
-        return []
-    order = chain.order(snap)
+    snap = _pool_snap(cfg)
+    order = chain.order(snap) if snap is not None else []
     if not order:
         return []
     named = ", ".join("%s (%s)" % (gid, snap.groups[gid].get("state")) for gid in order[:SHOWN_GROUPS])
     more = " and %d more" % (len(order) - SHOWN_GROUPS) if len(order) > SHOWN_GROUPS else ""
-    rows = [("info", "chain: %s%s" % (named, more), None)]
-    loop = chain.cycle(snap)
-    if loop:
-        rows.append(("warning", "the group order is a cycle: %s (the chain above breaks it at an arbitrary place)"
-                     % " -> ".join(loop),
-                     "actl dag after <a> --drop <b> --reason \"...\" on one edge of it, or actl dag chain --set "
-                     "<every unfinished group in order> --reason \"...\""))
-    gaps = chain.linear(snap)
-    if gaps:
-        rows.append(("warning", "chain gaps: no edge decides %s (only the creation time orders %s)"
-                     % (", ".join("%s -> %s" % pair for pair in gaps), "them" if len(gaps) > 1 else "it"),
-                     "actl dag chain --set %s --reason \"...\" writes the chain as shown (or list the groups in "
-                     "the order they should take)" % ",".join(order)))
+    return [("info", "chain: %s%s" % (named, more), None)]
+
+
+def runnable_rows(root):
+    """D-146: whether devloop can run the project (core/runnable.py, the check the controller makes
+    before it starts anything): an error row per violation (the chain's cycle and gaps; with
+    devloop.aggressive_parallel false, a started group behind one not started; a group with running
+    or merged tickets and no integration branch) and a warning row per warning, each with its
+    repair; one info row when none. None when the config or the pool cannot be read."""
+    try:
+        cfg = config.Config(root)
+    except osx.OSFailure:
+        return []
+    snap = _pool_snap(cfg)
+    if snap is None:
+        return []
+    repo = Git(root)
+    found = runnable.violations(snap, repo, cfg.main_branch, config.aggressive_parallel_now(cfg))
+    warned = runnable.warnings(snap, repo, cfg.main_branch)
+    rows = [("error", "not runnable (%s): %s" % (f.code, f.text), f.fix) for f in found]
+    rows += [("warning", f.text, f.fix) for f in warned]
+    if not found:
+        rows.insert(0, ("info", "runnable: the chain has no cycle or gap, %severy group with running or merged "
+                        "tickets has its branch (D-146)" % (
+                            "" if config.aggressive_parallel_now(cfg) else "the started groups come first in it, "),
+                        None))
     return rows
 
 
@@ -543,7 +574,8 @@ def main(argv):
     probed = probe_once(root)
     code = project_config.print_rows(rows + agent_rows(root, rows, os.environ.get("PATH", ""))
                                      + sandbox_rows(root, os.environ.get("PATH", "")) + phase_rows(root)
-                                     + groups_rows(root) + chain_rows(root) + context_rows(root)
+                                     + groups_rows(root) + chain_rows(root) + runnable_rows(root)
+                                     + context_rows(root)
                                      + (availability_rows(root, probed) if probed else [])
                                      + (login_probe_rows(root, probed) if probed else [])
                                      + branch_config_rows(root)

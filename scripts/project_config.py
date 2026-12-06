@@ -47,6 +47,9 @@ from core import config as devloop_config  # noqa: E402
 
 DEVLOOP_ROWS = [("devloop." + key, kind, NO_DEFAULT if key in devloop_config.REQUIRED else default)
                 for key, kind, default in devloop_config.KEYS]
+# D-145: an old key name is typed like the key it names (devloop/core/config.py KEY_ALIASES).
+DEVLOOP_ROWS += [("devloop." + old, dict((k, t) for k, t, _ in devloop_config.KEYS)[new], NO_DEFAULT)
+                 for old, new in sorted(devloop_config.KEY_ALIASES.items())]
 type_ok = devloop_config.type_ok
 
 # (dotted key, type, default). Types: int (not bool), number (int or float, not bool), bool, string,

@@ -87,7 +87,7 @@ session (core/promptsize.py) was written; the controller neither counts the roun
 again, it pauses the group until `actl tickets rerun gK`.
 
 auto_fixer --group gK --merge-main SHA (#75): not a fix round. Before the tickets of an open group
-start (devloop.groups_in_parallel false, the group's turn has come), merge main SHA into its
+start (devloop.aggressive_parallel false, the group's turn has come), merge main SHA into its
 integration branch by the same merge step (label "start": runs under runs/fix/<gid>/start, kept
 refs refs/devloop/refused/<gid>-start-merge<n>); no round is marked or counted. Exit 0 main is in,
 3 the main session's page was written, 5 another fixer of the group holds its lock, 86 the
