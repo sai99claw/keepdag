@@ -214,7 +214,7 @@ class T56Acceptance(LoopCase):
                 "#1 卡住了:照你的話改、再試一次或取消",
                 "#2 卡住了:照你的話改、再試一次或取消",
                 "#3 有一頁要你看",
-                "開題者開票前要你決定:到「票」分頁交代新的事時一起回答"]
+                "開題者有一頁要你看"]
         cat = [["額度用完"], [], ["環境"], ["紅燈"], ["紅燈"], ["環境"], [], []]
         feedback = [["usage limit reached"], [], ["preflight: screen locked"], ["1 failing"],
                     ["round 3: verifier cases: 1 failed"], ["screen locked"], [], []]
@@ -1440,6 +1440,35 @@ class T57Acceptance(LoopCase):
     def test_item6_key_tickets_tab_has_no_answer_form_and_answer_is_gone(self):
         self.serve("key")
         self.check_tickets_tab()
+
+    def test_request_question_card_renders_answer_form_and_ack_while_other_causes_do_not(self):
+        import types
+        import board
+        for cause, should_have_form in (("question", True), ("quota", False), ("login", False),
+                                        ("credit", False), ("prompt", False), ("invalid", False),
+                                        ("rejected", False)):
+            snap = types.SimpleNamespace(
+                inbox={"preq": {"kind": "decision", "ref": "request", "text": "details",
+                                "at": "2026-01-01T00:00:00Z", "acked": False, "cause": cause}},
+                tickets={}, groups={}, dag={})
+            cards = board.waiting_cards(snap, 0)
+            self.assertEqual(len(cards), 1)
+            c = cards[0]
+            self.assertNotIn("到「票」分頁", c["want"], cause)
+            html = board.render_card(c, board.card_actions(snap, c), may_submit=True)
+            self.assertIn('name="action" value="ack"', html, cause)
+            if should_have_form:
+                self.assertIn('action="request"', html, cause)
+                self.assertIn('name="page" value="preq"', html, cause)
+                self.assertIn("回答並交代", html, cause)
+            else:
+                self.assertNotIn('action="request"', html, cause)
+        old_snap = types.SimpleNamespace(
+            inbox={"pold": {"kind": "decision", "ref": "request", "text": "old",
+                            "at": "2026-01-01T00:00:00Z", "acked": False}},
+            tickets={}, groups={}, dag={})
+        old_card = board.waiting_cards(old_snap, 0)[0]
+        self.assertNotIn("到「票」分頁", old_card["want"])
 
 
 if __name__ == "__main__":

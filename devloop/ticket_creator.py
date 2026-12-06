@@ -63,7 +63,7 @@ from core import merged as mergedmod  # noqa: E402
 from core import promptsize  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
 from core.pool import (Snapshot, close_pages, event, frozen_reason, leave_group, new_group,  # noqa: E402
-                       set_group_state)
+                       page_in, set_group_state)
 
 PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts")
 TEXT_FIELDS = ("title", "objective", "outline", "test_plan", "notes")
@@ -86,6 +86,23 @@ def guarded(text, via):
     return agents.web_guarded(text)
 
 
+def _ack_in(tx, page, by=None):
+    row = tx.data.inbox.get(page) if page else None
+    if row is not None and not row.get("acked"):
+        row["acked"], row["acked_at"], row["acked_by"] = True, osx.now(), by or "answer"
+        tx.write("inbox/%s.json" % page, row)
+
+
+def _report_and_ack(pool, page, by, kind, ref, text, **extra):
+    if not page:
+        return pool.report(kind, ref, text, **extra)
+
+    def change(tx):
+        page_in(tx, kind, ref, text, **extra)
+        _ack_in(tx, page, by)
+    return pool.update(change, "inbox: %s %s" % (kind, ref))
+
+
 def ack(pool, page, by=None, ident=None, names=None):
     """One write: --page acked as by (else 'answer'); with `ident`, the other pages of that ticket
     among `names` (the inbox when the command started) acked as 'new --revise'."""
@@ -93,22 +110,22 @@ def ack(pool, page, by=None, ident=None, names=None):
         return
 
     def change(tx):
-        row = tx.data.inbox.get(page) if page else None
-        if row is not None and not row.get("acked"):
-            row["acked"], row["acked_at"], row["acked_by"] = True, osx.now(), by or "answer"
-            tx.write("inbox/%s.json" % page, row)
+        _ack_in(tx, page, by)
         if ident is not None:
             close_pages(tx, ident, "new --revise", names)
     pool.update(change, "inbox: answered %s" % (page or "#%s" % ident))
 
 
-def rejected(pool, ref, text, via, cost=None, **extra):
-    pool.report("decision", ref, "input from the %s was NOT acted on - it looked like a prompt "
-                "injection: %s" % (via, text), **pages.ask(
-                    "input from the %s was not acted on (it looked like a prompt injection): drop it?" % via,
-                    [pages.option("ack", "nothing was done; send it again without the flagged part if it was yours")],
-                    "acting on input judged an injection is never automatic"),
-                **dict(extra, **({"cost": cost} if cost else {})))
+def rejected(pool, ref, text, via, cost=None, ack_page=None, ack_by=None, **extra):
+    _report_and_ack(
+        pool, ack_page, ack_by, "decision", ref,
+        "input from the %s was NOT acted on - it looked like a prompt injection: %s" % (via, text),
+        cause="rejected",
+        **pages.ask(
+            "input from the %s was not acted on (it looked like a prompt injection): drop it?" % via,
+            [pages.option("ack", "nothing was done; send it again without the flagged part if it was yours")],
+            "acting on input judged an injection is never automatic"),
+        **dict(extra, **({"cost": cost} if cost else {})))
     print("REJECTED: %s" % text)
     return 3
 
@@ -533,10 +550,15 @@ def new_request_id():
     return "r-%s-%d" % (osx.now().replace("-", "").replace(":", ""), os.getpid())
 
 
-def open_tickets(cfg, pool, request, via="main", by=None, origin=None):
+def open_tickets(cfg, pool, request, via="main", by=None, origin=None, page=None):
+    if page:
+        row = pool.snapshot().inbox.get(page)
+        if row is None or row.get("kind") != "decision" or str(row.get("ref")) != "request":
+            print("ticket_creator: --page %s is not a decision page for request" % page, file=sys.stderr)
+            return 2
     name = opener_live(cfg, title=inflight.title_of(request), via=via)
     try:
-        return _open_tickets(cfg, pool, request, via, by, origin)
+        return _open_tickets(cfg, pool, request, via, by, origin, page=page)
     finally:
         inflight.drop(cfg, name)
 
@@ -598,7 +620,7 @@ def open_sections(cfg, snap, request, via):
     ])
 
 
-def _open_tickets(cfg, pool, request, via, by, origin=None):
+def _open_tickets(cfg, pool, request, via, by, origin=None, page=None):
     errors, rows = [], []
     rid = new_request_id()
     for attempt in (1, 2):
@@ -613,7 +635,7 @@ def _open_tickets(cfg, pool, request, via, by, origin=None):
             rows.append(hand.cost)
         if hand.too_large is not None:      # D-147: no opener ran; no second attempt
             return opener_too_large(pool, "request", hand.too_large, "the request", rows,
-                                    request=request[:2000], request_id=rid)
+                                    ack_page=page, ack_by=by, request=request[:2000], request_id=rid)
         login = None
         if (hand.cost or {}).get("outcome") == "needs login":
             program = hand.cost["command"]
@@ -626,12 +648,13 @@ def _open_tickets(cfg, pool, request, via, by, origin=None):
             text = ("the opener could not run: %s needs a new login; nothing was opened:\n%s\nlog in again, "
                     "run `actl tickets login-ok %s`, then send the request again with `actl new --request`"
                     % (program, said, program))
-            pool.report("decision", "request", text, request=request[:2000], request_id=rid,
-                        cost=[hand.cost] if hand.cost else [], **pages.ask(
-                            "the opener needs a new login: send the request again after logging in?",
-                            [pages.option("ack", "nothing was opened; log in again, run `actl tickets login-ok %s`, "
-                                                 "then send the request again with `actl new --request`" % program)],
-                            "the opener could not run because %s needs a new login" % program))
+            _report_and_ack(pool, page, by, "decision", "request", text, cause="login",
+                            request=request[:2000], request_id=rid,
+                            cost=[hand.cost] if hand.cost else [], **pages.ask(
+                                "the opener needs a new login: send the request again after logging in?",
+                                [pages.option("ack", "nothing was opened; log in again, run `actl tickets login-ok %s`, "
+                                                     "then send the request again with `actl new --request`" % program)],
+                                "the opener could not run because %s needs a new login" % program))
             print(text)
             return 1
         credit = None
@@ -647,13 +670,14 @@ def _open_tickets(cfg, pool, request, via, by, origin=None):
             text = ("the opener could not run: %s has no credit; nothing was opened:\n%s\nadd credit, run "
                     "`actl tickets login-ok %s`, then send the request again with `actl new --request`"
                     % (name, said, word))
-            pool.report("decision", "request", text, request=request[:2000], request_id=rid,
-                        cost=[hand.cost] if hand.cost else [], **pages.ask(
-                            "the opener has no credit: send the request again after adding credit?",
-                            [pages.option("ack", "nothing was opened; add credit for %s, run `actl tickets "
-                                                 "login-ok %s`, then send the request again with `actl new "
-                                                 "--request`" % (name, word))],
-                            "the opener could not run because %s has no credit" % name))
+            _report_and_ack(pool, page, by, "decision", "request", text, cause="credit",
+                            request=request[:2000], request_id=rid,
+                            cost=[hand.cost] if hand.cost else [], **pages.ask(
+                                "the opener has no credit: send the request again after adding credit?",
+                                [pages.option("ack", "nothing was opened; add credit for %s, run `actl tickets "
+                                                     "login-ok %s`, then send the request again with `actl new "
+                                                     "--request`" % (name, word))],
+                                "the opener could not run because %s has no credit" % name))
             print(text)
             return 1
         if hand.cooling or(hand.cost or {}).get("outcome") == "out of quota":
@@ -672,10 +696,11 @@ def _open_tickets(cfg, pool, request, via, by, origin=None):
                 when = ("the reset time could not be read from the message: send the request again "
                         "once the limit has reset, with `actl new --request`")
             text = "the opener is out of quota; nothing was opened:\n%s\n%s" % (excerpt, when)
-            pool.report("decision", "request", text, request=request[:2000], request_id=rid, cost=rows, **pages.ask(
-                "the opener is out of quota: send the request again after the limit resets?",
-                [pages.option("ack", "nothing was opened; send the request again with `actl new --request` after the limit resets")],
-                "the opener ran once and was out of quota; the text above says when it resets"))
+            _report_and_ack(pool, page, by, "decision", "request", text, cause="quota",
+                            request=request[:2000], request_id=rid, cost=rows, **pages.ask(
+                                "the opener is out of quota: send the request again after the limit resets?",
+                                [pages.option("ack", "nothing was opened; send the request again with `actl new --request` after the limit resets")],
+                                "the opener ran once and was out of quota; the text above says when it resets"))
             print(text)
             return 1
         memory.collect(pool, hand, "request (opener)")
@@ -683,10 +708,12 @@ def _open_tickets(cfg, pool, request, via, by, origin=None):
             errors = [hand.problem()]
             continue
         if hand.kind == "rejected":
-            return rejected(pool, "request", hand.result.get("text"), via, cost=rows, request_id=rid)
+            return rejected(pool, "request", hand.result.get("text"), via, cost=rows,
+                            ack_page=page, ack_by=by, request_id=rid)
         if hand.kind == "question":
-            pool.report("decision", "request", "the opener needs your decision before opening "
-                        "tickets:\n%s" % hand.result.get("text"), request=request[:2000], request_id=rid, cost=rows)
+            _report_and_ack(pool, page, by, "decision", "request", "the opener needs your decision before opening "
+                            "tickets:\n%s" % hand.result.get("text"), cause="question",
+                            request=request[:2000], request_id=rid, cost=rows)
             print(hand.result.get("text"))
             return 3
         if hand.kind != "tickets":
@@ -701,32 +728,32 @@ def _open_tickets(cfg, pool, request, via, by, origin=None):
             continue
         now = pool.snapshot().tickets
         split_reason = hand.result.get("split_reason")
-        pool.report("created", ",".join(ids), "opened " + "; ".join(
+        _report_and_ack(pool, page, by, "created", ",".join(ids), "opened " + "; ".join(
             "#%s %s" % (i, now[i].get("title")) for i in ids) + "".join(
                 "\n#%s stops before merge for your approval (hard_block): %s" % (i, appr)
                 for i in ids if (appr := now[i].get("hard_block_approval"))) + (
                 "\nwhy %d tickets and not fewer (split_reason): %s" % (len(ids), split_reason)
                 if split_reason else ""),
-                    request_id=rid, **({"split_reason": split_reason} if split_reason else {}))
+                        request_id=rid, **({"split_reason": split_reason} if split_reason else {}))
         print("opened: " + " ".join("#" + i for i in ids))
         return 0
-    pool.report("decision", "request", "the opener could not produce valid tickets:\n- %s" % (
-        "\n- ".join(errors)), request=request[:2000], request_id=rid, cost=rows, **pages.ask(
+    _report_and_ack(pool, page, by, "decision", "request", "the opener could not produce valid tickets:\n- %s" % (
+        "\n- ".join(errors)), cause="invalid", request=request[:2000], request_id=rid, cost=rows, **pages.ask(
             "the opener could not produce valid tickets: send the request again?",
             [pages.option("ack", "nothing was opened; send the request again with `actl new --request` after reading the errors")],
             "nothing was written to the pool, and the errors above say what was missing"))
     return 1
 
 
-def opener_too_large(pool, ref, too_large, where, cost, kind="other", **extra):
+def opener_too_large(pool, ref, too_large, where, cost, kind="other", ack_page=None, ack_by=None, **extra):
     """D-147: the opener's prompt (opening or revising) is abnormally large or no command of its chain
     can take it: no opener ran and nothing is retried; one decision page for the main session
     (audience "main", core/promptsize.py's text, the run's cost row if any) and one stderr line.
     Returns 1."""
     role = "the opener" if ref == "request" else "the revising opener"
-    pool.report("decision", ref, promptsize.page_text(
+    _report_and_ack(pool, ack_page, ack_by, "decision", ref, promptsize.page_text(
         too_large, role, where, "No opener ran and nothing was %s; it is not retried by itself." % (
-            "opened" if ref == "request" else "changed")), audience="main", cost=cost,
+            "opened" if ref == "request" else "changed")), audience="main", cause="prompt", cost=cost,
         **dict(extra, **promptsize.ask(ref, too_large, role, kind, where)))
     print("ticket_creator: %s" % promptsize.headline(too_large, role, where), file=sys.stderr)
     return 1
@@ -1104,7 +1131,7 @@ def main(argv=None):
         if not request or not request.strip():
             print("ticket_creator: give --request or --request-file", file=sys.stderr)
             return 2
-        return open_tickets(cfg, pool, request, via=args.via, by=args.by, origin=origin)
+        return open_tickets(cfg, pool, request, via=args.via, by=args.by, origin=origin, page=args.page)
     except OSError as exc:
         print("ticket_creator: %s" % osx.explain(exc, "cannot read the request"), file=sys.stderr)
         return 2

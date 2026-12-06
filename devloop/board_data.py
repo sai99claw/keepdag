@@ -204,7 +204,18 @@ def page_subject(snap, p):
     return "other", ref
 
 
-def card_want(snap, kind, subject, ref=None):
+REQUEST_CAUSE_WANT = {
+    "question": "開題者開票前有問題要你回答:在下面寫下回答送出,或按 知道了 關閉",
+    "quota": "開題者額度用完,沒有開票:等額度重置後重送,按 知道了 關閉",
+    "login": "開題者需要重新登入,沒有開票:登入並執行 login-ok 後重送,按 知道了 關閉",
+    "credit": "開題者沒有儲值額度,沒有開票:儲值並執行 login-ok 後重送,按 知道了 關閉",
+    "prompt": "開題者的 prompt 太大,沒有開票(給主線處理):按 知道了 關閉",
+    "invalid": "開題者沒開出可用的票:看下面的原因,按 知道了 關閉",
+    "rejected": "送來的需求被擋下(疑似注入),沒有開票:按 知道了 關閉",
+}
+
+
+def card_want(snap, kind, subject, ref=None, cause=None):
     """The one line a card asks of the user."""
     if kind == "ticket":
         if (snap.tickets[subject] or {}).get("state") == "stuck":
@@ -220,7 +231,7 @@ def card_want(snap, kind, subject, ref=None):
             return "%s 的 regression 沒跑成:環境修好後重跑" % subject
         return "%s 有一頁要你看" % subject
     if ref == "request":
-        return "開題者開票前要你決定:到「票」分頁交代新的事時一起回答"
+        return REQUEST_CAUSE_WANT.get(cause, "開題者有一頁要你看")
     return "有一頁要你看(%s)" % ref
 
 
@@ -254,8 +265,11 @@ def waiting_cards(snap, now):
         about.add((kind, subject))
         cat, feedback = card_details(snap, kind, subject)
         card = {"kind": kind, "subject": subject, "page": name, "at": p.get("at"),
-                "want": card_want(snap, kind, subject, subject), "cat": cat, "feedback": feedback,
+                "want": card_want(snap, kind, subject, subject, cause=p.get("cause")),
+                "cat": cat, "feedback": feedback,
                 "text": "" if p.get("text") is None else str(p.get("text"))}
+        if p.get("cause"):
+            card["cause"] = str(p.get("cause"))
         if p.get("audience"):          # issue #67: "main", a page for the main session
             card["audience"] = str(p.get("audience"))
         if p.get("options") and not pagemod.problems(p.get("ref"), p):

@@ -616,6 +616,19 @@ class RemindUnits(LoopCase):
         with mock.patch("core.osx.spawn"):
             self.assertEqual(pool.remind(2, 3), ["c-ready", "e-group-open", "f-unknown"])
 
+    def test_request_pages_stop_reminding_when_handled_or_superseded(self):
+        pool = self.pool_with({
+            "a-opened": self.page(ref="request", age=7200, request_id="r-1"),
+            "b-older": self.page(ref="request", age=10800, request_id="r-2"),
+            "c-newer": self.page(ref="request", age=7200, request_id="r-2"),
+            "d-waiting": self.page(ref="request", age=7200, request_id="r-3"),
+            "e-legacy": self.page(ref="request", age=7200),
+        })
+        pool.update(lambda tx: tx.put_ticket({"id": "1", "state": "ready", "request_id": "r-1", "history": []}),
+                    "test: opened ticket for r-1")
+        with mock.patch("core.osx.spawn"):
+            self.assertEqual(pool.remind(2, 3), ["c-newer", "d-waiting", "e-legacy"])
+
     def test_no_notify_or_no_hours_writes_nothing(self):
         pool = self.pool_with({"a": self.page()})
         with mock.patch.object(pool, "update") as update:

@@ -1522,6 +1522,58 @@ class OpenerGroupChoice(LoopCase):
                          "(ticket dependencies and group_after edges); a new group goes at the end.",
                           "- g1 (stuck, takes no new tickets): #1 [ready] ticket 1"])
 
+    def test_request_page_acks_on_outcome_and_refuses_bad_page(self):
+        import ticket_creator
+        from core.config import Config
+        self.pool.report("created", "1", "opened #1")
+        created_name = next(iter(self.snap().inbox))
+        self.pool.report("decision", "1", "ticket question")
+        ticket_page = [n for n in self.snap().inbox if n != created_name][0]
+        for bad in ("no-such-page", created_name, ticket_page):
+            res = self.run_py("ticket_creator.py", "--request", "answer", "--page", bad)
+            self.assertEqual(res.returncode, 2, (bad, res.stdout, res.stderr))
+
+        p1 = self.pool.report("decision", "request", "which color?")
+        self.plan(creator={"-": ["question"]})
+        res = self.run_py("ticket_creator.py", "--request", "blue", "--page", p1)
+        self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+        snap = self.snap()
+        self.assertTrue(snap.inbox[p1].get("acked"), "p1 acked when opener reports a new question")
+        p2 = [n for n, r in snap.inbox.items() if not r.get("acked") and r.get("ref") == "request"][0]
+
+        self.plan(creator={"-": ["tickets"]})
+        res = self.run_py("ticket_creator.py", "--request", "go ahead", "--page", p2)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(self.snap().inbox[p2].get("acked"), "p2 acked when tickets are opened")
+
+        p3 = self.pool.report("decision", "request", "another?")
+        with mock.patch("core.agents.start", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                ticket_creator.open_tickets(Config(self.proj), self.pool, "x", page=p3)
+        self.assertFalse(self.snap().inbox[p3].get("acked"), "exception before outcome leaves p3 unread")
+
+    def test_request_decision_pages_record_cause(self):
+        import ticket_creator
+        self.plan(creator={"-": ["question"]})
+        self.assertEqual(self.run_py("ticket_creator.py", "--request", "q").returncode, 3)
+        q_page = [p for p in self.snap().inbox.values() if p.get("ref") == "request"][0]
+        self.assertEqual(q_page.get("cause"), "question")
+
+        self.plan(creator={"-": ["nothing", "nothing"]})
+        self.assertEqual(self.run_py("ticket_creator.py", "--request", "bad").returncode, 1)
+        causes = {p.get("cause") for p in self.snap().inbox.values() if p.get("ref") == "request"}
+        self.assertIn("invalid", causes)
+
+        self.plan(creator={"-": ["rejected"]})
+        self.assertEqual(self.run_py("ticket_creator.py", "--request", "inj", "--via", "web").returncode, 3)
+        causes = {p.get("cause") for p in self.snap().inbox.values() if p.get("ref") == "request"}
+        self.assertIn("rejected", causes)
+
+        ticket_creator.opener_too_large(self.pool, "request", {"kind": "limit", "bytes": 9, "limit": 5},
+                                      "the request", [], request_id="r-big")
+        causes = {p.get("cause") for p in self.snap().inbox.values() if p.get("ref") == "request"}
+        self.assertIn("prompt", causes)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -340,17 +340,31 @@ class T37Acceptance(LoopCase):
         self.assertEqual(folders(), [], "a form key alone hands nothing to the opener")
         status, headers, _ = self.post("/request", {"text": "x"}, cookie)
         self.assertEqual(status, 303)
-        self.assertEqual(self.header(headers, "Location"), ["./?sent=request"])
+        self.assertEqual(self.header(headers, "Location"), ["./?tab=tickets&sent=request"])
         self.assertEqual(len(folders()), 1, "the text went to the opener")
         status, headers, _ = self.post("/request", {"text": "x"}, {"X-Board-Key": self.KEY})
         self.assertEqual(status, 303)
-        self.assertEqual(self.header(headers, "Location"), ["./?sent=request"])
+        self.assertEqual(self.header(headers, "Location"), ["./?tab=tickets&sent=request"])
         self.assertEqual(len(folders()), 2)
         status, headers, _ = self.post("/act", {"subject": "1", "page": "p1", "action": "retry",
                                                 "text": ""}, cookie)
         self.assertEqual(status, 303)
         self.assertEqual(self.header(headers, "Location"), ["./?tab=decide&sent=act-1-p1"])
         self.assertEqual(len(folders()), 3)
+
+    def test_post_request_with_page_validates_redirects_and_acks(self):
+        preq = self.pool.report("decision", "request", "which color?")
+        self.start()
+        runs = os.path.join(self.tmp, "wt", "runs", "web")
+        self.addCleanup(self.wait_jobs, runs)
+        hdr = {"X-Board-Key": self.KEY}
+        self.assertEqual(self.post("/request", {"text": "blue", "page": "../evil"}, hdr)[0], 400)
+        self.plan(creator={"-": ["tickets"]})
+        status, headers, _ = self.post("/request", {"text": "blue", "page": preq}, hdr)
+        self.assertEqual(status, 303)
+        self.assertEqual(self.header(headers, "Location"), ["./?tab=decide&sent=act-request-" + preq])
+        self.wait_jobs(runs)
+        self.assertTrue(self.snap().inbox[preq].get("acked"), "answering via POST /request acked preq")
 
     def stuck(self, ident):
         WebInput.stuck(self, ident)
@@ -924,7 +938,7 @@ class T46Acceptance(LoopCase):
         self.assertTrue(re.search(self.FORM, page), "the request form (交給開題者)")
         before = self.web_jobs()
         status, location, body = self.call(port, "POST", "/request", own_origin(port, {self.HEADER: "a@x.com"}), "text=x")
-        self.assertEqual((status, location), (303, "./?sent=request"), body[:300])
+        self.assertEqual((status, location), (303, "./?tab=tickets&sent=request"), body[:300])
         self.assertGreater(len(self.web_jobs()), len(before), "a new folder under <worktrees>/runs/web/")
 
     def test_item2_unlisted_user_is_refused(self):
@@ -1185,7 +1199,7 @@ class T76Acceptance(LoopCase):
     def assert_submitted(self, result):
         before = len(self.web_jobs())
         status, location, body = result()
-        self.assertEqual((status, location), (303, "./?sent=request"), body[:300])
+        self.assertEqual((status, location), (303, "./?tab=tickets&sent=request"), body[:300])
         self.assertEqual(len(self.web_jobs()), before + 1, "one new folder under <worktrees>/runs/web/")
 
     # ------------------------------------------------------------ item 1
