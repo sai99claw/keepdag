@@ -288,7 +288,7 @@ before it is out of quota or parked. In depth:
 | `devloop.groups_in_parallel` | bool | `true` | `true`: tickets of every open group start at once and share `max_parallel`. `false`: a group's tickets start only once every group before it in the chain is landed or cancelled, so its integration branch starts from a main that holds them (no conflicts between groups; slower). Read again every controller tick; tickets already running keep running. No phase changes it. |
 | `devloop.max_rounds` | int | `3` | Worker rounds per ticket, and fix rounds per group. |
 | `devloop.agent_timeout_seconds` | number | `3600` | One agent run. |
-| `devloop.issuer_timeout_seconds` | number | `10800` | One ticket, from claim to merge or stuck. |
+| `devloop.issuer_timeout_seconds` | number | `10800` | One ticket, from claim to merge or stuck (slot and quota waits, and the test runs of free `unfinished` rounds a test limit cut, do not count). |
 | `devloop.regression_timeout_seconds` | number | `10800` | One regression, and its wait for a slot. |
 | `devloop.poll_seconds` | number | `10` | Controller tick (> 0). |
 | `devloop.machine_slots` | int? | null = no limit | At most this many agent and test runs at once on the machine (shared by every project). |
@@ -298,6 +298,7 @@ before it is out of quota or parked. In depth:
 | `devloop.host_sample_seconds` | int? | `60` | Machine samples for the dashboard every N seconds; null = off. |
 | `devloop.max_unmeasured_red_checks` | int | `2` | Red checks in a row that could not run before the ticket stops as `env`. |
 | `devloop.max_same_red_checks` | int | `2` | Same red-check rejection this many rounds in a row sends the ticket to the opener. |
+| `devloop.max_unfinished_rounds` | int? | `2` | A case or unit run cut by the same test limit this many rounds in a row stops the ticket with one page suggesting a larger `tests.timeout_seconds.run`; null = free rounds go on to the round cap. |
 | `devloop.affected_tests` | int | `10` | Existing test files that name changed code, run before merging; `0` = off. |
 | `devloop.affected_tests_seconds` | int | `300` | Time limit of that run. |
 

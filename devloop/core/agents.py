@@ -531,6 +531,7 @@ class Pending:
         self.popped = 0
         self.started = time.time()
         self.began = self.started   # when start() was called; self.started restarts after a quota wait
+        self.ended = None           # when finish() collected the run or stop() stopped it (#78: where time went)
         self.limit_name = limit_name
         self.proc = self.argv = self.log = self.slot = None
         self.chain_argv = None   # the running command as the chain gave it (before with_delegate)
@@ -713,6 +714,7 @@ class Pending:
         started (launch got no machine slot)."""
         if self.proc is not None:
             osx.kill_tree(self.proc.pid)
+        self.ended = self.ended or time.time()
         self._release()
         self._unlive()
         if self.hand is not None or self.sleeping or (self.proc is None and self.cooling is not None):
@@ -728,6 +730,7 @@ class Pending:
         try:
             self.hand = self._finish(watch, interval)
         finally:
+            self.ended = self.ended or time.time()
             self._unlive()
         return self.hand
 

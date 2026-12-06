@@ -381,13 +381,16 @@ class T213Acceptance(LoopCase):
     """#213: agent, issuer and test-run timeout texts name the limit that fired, its value, and the
     seconds run and waited. Expected texts come from the ticket."""
 
-    AGENT_TEXT = (r"(?P<role>\w+) ran out of time and was stopped: its limit was (?P<L>\d+) s \((?P<src>[^)]*)\); "
+    AGENT_TEXT = (r"(?P<role>\w+) ran out of time and was stopped: its limit was (?P<L>\d+) s \((?P<src>.*)\); "
                   r"(?P<W>\d+) s passed since it started, of which (?P<S>\d+) s waiting for a slot "
                   r"\(devloop\.machine_slots\) and (?P<Q>\d+) s waiting for a quota reset or a parked "
                   r"command, which do not count")
     ISSUER_TEXT = (r"issuer ran longer than (?P<L>\d+) s \(devloop\.issuer_timeout_seconds\): (?P<W>\d+) s "
                    r"passed since it started, of which (?P<S>\d+) s waiting for a slot \(devloop\.machine_slots\) "
-                   r"and (?P<Q>\d+) s waiting for a quota reset or a parked command, which do not count")
+                   r"and (?P<Q>\d+) s waiting for a quota reset or a parked command, which do not count"
+                   # #78: where the counted time went
+                   r"; the time that counts went to agent runs \d+ s( \(.*\))?, the issuer's own test runs "
+                   r"\d+ s \(\d+ run\(s\)\) and other work \d+ s \(the opener's revisions, git, worktrees\)")
     NO_WORDS = "machine" + " slot"
 
     def _round1_feedback(self, ident="1"):
@@ -429,10 +432,13 @@ class T213Acceptance(LoopCase):
         t = self.snap().ticket("1")
         self.assertEqual((t["state"], t["stuck"]["reason"]), ("stuck", "timeout"))
         fb = self._round1_feedback()
-        self.assertIn("(the issuer's time left under devloop.issuer_timeout_seconds)", fb)
+        # #78: the source also says where the issuer's time went, so the worker does not read as slow
+        self.assertIn("(the issuer's time left under devloop.issuer_timeout_seconds (6 s): ", fb)
         m = self._agent_match(fb)
-        self.assertEqual((m["role"], m["src"]),
-                         ("worker", "the issuer's time left under devloop.issuer_timeout_seconds"))
+        self.assertEqual(m["role"], "worker")
+        self.assertTrue(m["src"].startswith("the issuer's time left under devloop.issuer_timeout_seconds (6 s): "),
+                        m["src"])
+        self.assertTrue(m["src"].endswith("; this run got only what was left"), m["src"])
         self.assertLessEqual(int(m["L"]), 6)
         self.assertNotIn(self.NO_WORDS, fb)
         stuck = t["stuck"]["text"]
@@ -1831,7 +1837,9 @@ class TimeoutTextIssuerUnits(LoopCase):
         self.assertEqual(cm.exception.text, (
             "issuer ran longer than %d s (devloop.issuer_timeout_seconds): 100 s passed since it started, "
             "of which 6 s waiting for a slot (devloop.machine_slots) and 11 s waiting for a quota reset or "
-            "a parked command, which do not count") % self.cfg.issuer_timeout_seconds)
+            "a parked command, which do not count; the time that counts went to agent runs 0 s, the "
+            "issuer's own test runs 0 s (0 run(s)) and other work 83 s (the opener's revisions, git, "
+            "worktrees)") % self.cfg.issuer_timeout_seconds)
 
     def test_the_board_files_the_issuer_text_under_timeout(self):
         import board
@@ -1853,14 +1861,15 @@ class TimeoutTextIssuerUnits(LoopCase):
             iss.cfg.runs_dir.return_value = "/nowhere/runs/9"
             iss.id, iss.next_worker, iss.pending, iss.started_agents = "9", 0, [], []
             iss.left = lambda left=left: left
+            iss.issuer_left_name.return_value = self.ti.ISSUER_LEFT + " (900 s): 870 s of it went to ..."
             with mock.patch.object(self.ti.agents, "start", return_value=mock.Mock()) as start, \
                     mock.patch.object(self.ti.agents, "render", return_value="p"), \
                     mock.patch.object(self.ti.memory, "for_prompt", return_value=""), \
                     mock.patch.object(self.ti.memory, "project_path", return_value=""):
                 self.ti.Issuer.start(iss, "reviewer", "reviewer.md", {"id": "9"}, 1, "/nowhere")
             names.append((start.call_args[0][5], start.call_args.kwargs["limit_name"]))
-        self.assertEqual(names, [(30.0, "the issuer's time left under devloop.issuer_timeout_seconds"),
-                                 (60, None)])
+        self.assertEqual(names, [(30.0, "the issuer's time left under devloop.issuer_timeout_seconds "
+                                        "(900 s): 870 s of it went to ..."), (60, None)])
 
     def test_testrun_adds_the_callers_limit_only_to_its_own_timeout_line(self):
         from core import testrun

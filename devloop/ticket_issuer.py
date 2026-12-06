@@ -8,8 +8,8 @@ ticket's brief or its cases, made while the round ran), or on a blocked worker w
 passed when devloop ran them, or on a red check that ended unmeasured (the test interface could
 not run the cases), or on a case or unit run whose failing rows only did not run or finish (or
 that its time limit cut: 'unfinished'), or whose only problem was the red check rejecting the verifier's cases is free - and at most 2 x max_rounds rounds in all; whole run at most
-devloop.issuer_timeout_seconds (time waiting for a machine slot or for a usage limit to reset
-not counted)):
+devloop.issuer_timeout_seconds (time waiting for a machine slot or for a usage limit to reset,
+and the test runs of a free 'unfinished' round that a test limit cut, not counted, #78)):
 
   0. t/<N>-cases and t/<N> are put on the target's current head with only the ticket's own
      commits (uncommitted tracked changes committed first; branch_base and 'rebased', D-098);
@@ -39,7 +39,11 @@ not counted)):
      tests that name what the ticket changed (run_cases; each within budget(), keeping time for 6);
      a red unit or affected test is run again on the ticket's base, and one red there before the
      ticket is not held against it (base_failures; a unit test red on the base pages its group
-     once, note_base_red, #64)
+     once, note_base_red, #64). After a free 'unfinished' round the cases and unit tests resume:
+     the ids that passed in it are carried over unless the files changed since cover them, and
+     only the rest run (gate_run, carried_over, #77); the same test limit cutting a gate in
+     devloop.max_unfinished_rounds rounds in a row stops the ticket (timeout) with one page that
+     suggests a larger tests.timeout_seconds.run (stop_unfinished)
   6. the ticket branch takes in the latest target and moves the target forward (compare-and-swap;
      if another ticket moved it first, take it in again)
 
@@ -340,7 +344,10 @@ def history_round_log(t):
 
 def round_log(t):
     """One entry per fed-back round of the ticket's current run (after its round 1 started), oldest
-    first: {"round": R, "free": kind or None, "red_check": record or None}. The ticket's own
+    first: {"round": R, "free": kind or None, "red_check": record or None}, plus "unfinished" (a
+    free 'unfinished' round: the cut gate's record, note_gate; the newest one also keeps "passed",
+    {gate: {id: [round, sha]}}, what the next round carries over, #77) and "carried" (what this
+    round carried over, {gate: [{"round", "sha", "count", "ids"}]}) when they apply. The ticket's own
     'round_log' (written with each 'feedback' event, not capped like the history); a ticket
     without one falls back to history_round_log."""
     log = t.get("round_log")
@@ -398,6 +405,50 @@ def same_red_streak(t, r, red):
         k += 1
 
 
+def unfinished_streak(t, r, rec, most):
+    """[(round, record)] of the rounds r-1, r-2, ... in a row (at most most - 1 of them, oldest
+    first) whose newest round_log entry is free 'unfinished' with the same gate cut by the same
+    limit (name and seconds) as `rec` (a note_gate record of round r, #77)."""
+    frees, recs = _newest_per_round(t, "free"), _newest_per_round(t, "unfinished")
+    want = (rec.get("gate"), rec.get("limit"), rec.get("seconds"))
+    out = []
+    k = r - 1
+    while len(out) < most - 1:
+        old = recs.get(k)
+        if frees.get(k) != "unfinished" or not isinstance(old, dict) or \
+                (old.get("gate"), old.get("limit"), old.get("seconds")) != want:
+            break
+        out.insert(0, (k, old))
+        k -= 1
+    return out
+
+
+# #77: the head of the stuck text when the same test limit cut a gate's runs devloop.max_unfinished_rounds
+# rounds in a row (stuck_ask reads it); SUGGEST_MARGIN and SUGGEST_STEP shape the suggested limit
+TEST_LIMIT_HEAD = "the test time limit is too small for this selection"
+SUGGEST_MARGIN, SUGGEST_STEP = 1.25, 300
+
+
+def suggested_limit(seconds, elapsed, done, selected):
+    """(estimate or None, suggested limit): the seconds the whole selection of `selected` ids needs in
+    one run at the pace of runs that took `elapsed` seconds for `done` passed ids, and a limit for it:
+    that estimate plus a quarter, rounded up to whole 5 minutes, at least 5 minutes over the limit
+    `seconds` that cut them. With no passed id there is no pace: twice the limit (rounded up)."""
+    def up(x):
+        return int(-(-x // SUGGEST_STEP) * SUGGEST_STEP)
+    if done <= 0 or selected <= 0:
+        return None, up(2 * seconds)
+    need = float(elapsed) * selected / done
+    return int(need), max(up(need * SUGGEST_MARGIN), up(seconds + SUGGEST_STEP))
+
+
+def carried_rows(carried):
+    """The `pass` rows a gate's verdict gets for the ids carried over from an earlier round (#77):
+    {id: [round, sha]} -> one row per id, marked `carried`."""
+    return [{"id": i, "status": "pass", "carried": {"round": o[0], "sha": o[1]}}
+            for i, o in carried.items()]
+
+
 ISSUER_LEFT = "the issuer's time left under devloop.issuer_timeout_seconds"   # a limit name
 AFFECTED_LIMIT = "devloop.affected_tests_seconds"                               # a limit name
 MERGE_MARGIN = 180     # #59: seconds every pre-merge test run leaves the issuer for the merge (at most a quarter of its time)
@@ -438,6 +489,18 @@ class Issuer:
     # own test runs waited for a machine slot: neither counts against issuer_timeout_seconds.
     started_agents = ()
     test_waited = 0.0
+    # The issuer's own test runs (gate runs, red check, blocked check): seconds and count, in all
+    # and in the round under way; free_tested / free_runs: those of rounds that ended free
+    # 'unfinished' under a test limit, which do not count against issuer_timeout_seconds (#78)
+    tested = 0.0
+    test_runs = 0
+    free_tested = 0.0
+    free_runs = 0
+    _round_tested = 0.0
+    _round_runs = 0
+    # The round under way (go) and, per pre-merge gate that ran in it, what note_gate recorded
+    _round_no = None
+    _gates = None
     # Chain index the next worker starts at (set by a blocked hand-in whose ids passed; used once)
     next_worker = 0
     # The run stamp claim() wrote; from then on every write checks the ticket still carries it
@@ -535,10 +598,14 @@ class Issuer:
             r = t["round"]
             self._free = None
             self._red = None
+            self._round_no, self._gates, self._unfinished, self._carried = r, {}, None, {}
+            self._round_tested, self._round_runs = 0.0, 0
             self.live(t)
             feedback, costs = self.one_round(t, r)
             if feedback is None:
-                self.save(lambda x: self._merged(x, costs), "merged into %s" % self.target)
+                carried = getattr(self, "_carried", None)
+                self.save(lambda x: self._merged(x, costs, **({"carried": carried} if carried else {})),
+                          "merged into %s" % self.target)
                 self.round_costs = []
                 self.cleanup()
                 return 0
@@ -558,10 +625,21 @@ class Issuer:
         t.setdefault("cost", []).extend(costs)
         free = getattr(self, "_free", None)
         red = getattr(self, "_red", None)
-        log = list(round_log(t))
+        unfinished = getattr(self, "_unfinished", None) if free == "unfinished" else None
+        carried = getattr(self, "_carried", None)
+        log = []
+        for e in round_log(t):     # only the newest unfinished round's passes are carried over (#77)
+            if isinstance(e.get("unfinished"), dict) and "passed" in e["unfinished"]:
+                e = dict(e, unfinished={k: v for k, v in e["unfinished"].items() if k != "passed"})
+            log.append(e)
         event(t, "feedback", round=r, **({"free": free} if free else {}),
               **({"red_check": red} if red else {}))
-        log.append({"round": r, "free": free or None, "red_check": red or None})
+        entry = {"round": r, "free": free or None, "red_check": red or None}
+        if unfinished:
+            entry["unfinished"] = unfinished
+        if carried:
+            entry["carried"] = carried
+        log.append(entry)
         t["round_log"] = log[-ROUND_LOG_MAX:]
 
     # ------------------------------------------------------------ one round
@@ -1004,6 +1082,7 @@ class Issuer:
         try:
             out = testrun.run(self.cfg, self.wt, "run", ids, timeout=self.left(), limit=ISSUER_LEFT,
                               keep_dir=os.path.join(self.cfg.runs_dir(self.id), "blocked-check"))
+            self.ran(out)
         finally:
             slot.release()
         if out.status != testrun.GREEN:
@@ -1195,7 +1274,21 @@ class Issuer:
         under runs/<id>/<kind>; its testrun.classify Verdict, with `.budget` = (seconds, limit name).
         No time for it: a NOT_FINISHED verdict and no run - except for a gate that must run (the
         cases and the unit tests, MUST_RUN): Stuck timeout, since a free round would only time out
-        too (D-126 re-review item 4)."""
+        too (D-126 re-review item 4).
+
+        A gate that must run, on the ticket's worktree, resumes a round that ended free
+        'unfinished' (#77): the ids that passed in the round before are carried over (carried_over)
+        and only the others run; the verdict covers the whole selection (the carried ids as `pass`
+        rows, carried_rows). With every id carried over nothing runs. `.gate` names the gate; what
+        the run gave is kept per gate for the round (note_gate)."""
+        own = kind in MUST_RUN and tree is None
+        carried = self.carried_over(kind, ids) if own else {}
+        todo = [i for i in ids if i not in carried]
+        if not todo:
+            verdict = testrun.classify(testrun.Outcome(testrun.GREEN, rows=carried_rows(carried), elapsed=0.0))
+            verdict.budget, verdict.gate = (None, limit), kind
+            self.note_gate(kind, ids, todo, carried, verdict, [])
+            return verdict
         seconds, limit = self.budget(cap, limit, least)
         if kind in MUST_RUN and seconds is None:      # budget() gives None under `least`
             raise Stuck("timeout", "no time left for the %s run before merging: under %d s of "
@@ -1206,13 +1299,144 @@ class Issuer:
             out = testrun.Outcome(testrun.UNMEASURED, timed_out=True,
                                   detail="no time left for the run (%s)" % limit)
         else:
-            out = testrun.run(self.cfg, tree or self.wt, "run", ids, timeout=seconds, limit=limit,
+            out = testrun.run(self.cfg, tree or self.wt, "run", todo, timeout=seconds, limit=limit,
                               keep_dir=os.path.join(self.cfg.runs_dir(self.id), kind))
+            self.ran(out)
+        rows = list(out.rows)
+        if carried:
+            out.rows = rows + carried_rows(carried)
         verdict = testrun.classify(out, advisory=kind in ADVISORY_RUNS)
-        verdict.budget = (seconds, limit)
+        verdict.budget, verdict.gate = (seconds, limit), kind
         if seconds is not None and out.timeout and out.timeout < seconds:
             verdict.budget = (out.timeout, out.limit or limit)   # tests.timeout_seconds.<command> was less (#65)
+        if own:
+            self.note_gate(kind, ids, todo, carried, verdict, rows)
         return verdict
+
+    def ran(self, out):
+        """Count one of the issuer's own test runs (its Outcome `out`) in self.tested and in the
+        round's share (#78)."""
+        took = out.elapsed if isinstance(out.elapsed, (int, float)) else 0.0
+        self.tested, self.test_runs = self.tested + took, self.test_runs + 1
+        self._round_tested, self._round_runs = self._round_tested + took, self._round_runs + 1
+
+    def note_gate(self, kind, ids, todo, carried, verdict, rows):
+        """Keep for the round what gate `kind` gave (#77): {"gate", "selected" (ids), "ran" (todo),
+        "carried", "done" (todo ids that passed: all on green, testrun.passed_ids of the run's
+        `rows` when it did not finish, none on red), "elapsed", "seconds" and "limit" (the limit
+        that applied), "sha" (the ticket worktree's HEAD), "passed" ({id: [round, sha]}: the
+        carried ids with their origin and the ids passed now)}."""
+        if self._gates is None:
+            self._gates = {}
+        head = Git(self.wt).sha("HEAD") or ""
+        if verdict.kind == testrun.GREEN:
+            new = list(todo)
+        elif verdict.kind == testrun.NOT_FINISHED:
+            new = testrun.passed_ids(todo, rows)
+        else:
+            new = []
+        passed = dict(carried)
+        passed.update((i, [self._round_no, head]) for i in new)
+        seconds, limit = verdict.budget
+        elapsed = verdict.out.elapsed if isinstance(verdict.out.elapsed, (int, float)) else 0.0
+        self._gates[kind] = {"gate": kind, "selected": len(ids), "ran": len(todo), "carried": len(carried),
+                             "done": len(new), "elapsed": int(elapsed), "seconds": seconds, "limit": limit,
+                             "sha": head, "passed": passed}
+
+    def carried_over(self, kind, ids):
+        """{id: [round, sha]} of `ids` the gate `kind` need not run again this round (#77): the ids
+        that passed in that gate in the round before, when that round ended free 'unfinished' (its
+        round_log "unfinished" record keeps them with the round and the commit they passed at),
+        less every id the files changed since that commit cover (covered_since): those run again,
+        and all of a commit's ids when that cannot be told. One `tests carried over` event names
+        what is kept (and from which round and commit) and what runs again and why; the round's
+        `carried` record keeps the same."""
+        r = self._round_no
+        if not r or r < 2:
+            return {}
+        t = self.ticket()
+        rec = _newest_per_round(t, "unfinished").get(r - 1)
+        if _newest_per_round(t, "free").get(r - 1) != "unfinished" or not isinstance(rec, dict):
+            return {}
+        wanted = set(ids)
+        cand = {i: o for i, o in ((rec.get("passed") or {}).get(kind) or {}).items()
+                if i in wanted and isinstance(o, list) and len(o) == 2 and o[1]}
+        if not cand:
+            return {}
+        head = Git(self.wt).sha("HEAD") or ""
+        kept, rerun, whys = {}, [], []
+        for sha in sorted(set(o[1] for o in cand.values())):
+            group = [i for i in ids if i in cand and cand[i][1] == sha]
+            covered, why = self.covered_since(sha, head)
+            if why:
+                rerun += group
+                whys.append("since %s: %s" % (sha[:12], why))
+                continue
+            for i in group:
+                if any(testrun.ids_overlap(i, c) for c in covered):
+                    rerun.append(i)
+                else:
+                    kept[i] = cand[i]
+            changed = [i for i in group if i in rerun]
+            if changed:
+                whys.append("since %s the code they cover changed: %s" % (sha[:12], " ".join(changed[:10])))
+        origins = []
+        for i, (n, sha) in kept.items():
+            found = [o for o in origins if o["round"] == n and o["sha"] == sha]
+            if found:
+                found[0]["count"] += 1
+                if len(found[0]["ids"]) < 20:
+                    found[0]["ids"].append(i)
+            else:
+                origins.append({"round": n, "sha": sha, "count": 1, "ids": [i]})
+        if origins:
+            self._carried = dict(getattr(self, "_carried", None) or {}, **{kind: origins})
+        self.save(lambda x: event(x, "tests carried over", gate=kind, count=len(kept), ids=list(kept)[:20],
+                                  **({"from": [{"round": o["round"], "sha": o["sha"][:12], "count": o["count"]}
+                                               for o in origins]} if origins else {}),
+                                  **({"rerun": rerun[:20], "rerun_count": len(rerun),
+                                      "why": "; ".join(whys)[:500]} if rerun else {})),
+                  "tests carried over")
+        return kept
+
+    def covered_since(self, sha, head):
+        """(test ids, None) the files changed between commit `sha` and `head` (git diff) cover, or
+        (None, why) when that cannot be told (#77): the ids the project's `select` maps the changed
+        files to, and those of the test files that name a function, class or old string the change
+        touched in any file (core.affected over the diff, as the affected tests are found, with no
+        token dropped as too generic). A changed file that select leaves unmapped and that names
+        no such token (a binary, a style sheet, a data file) could touch any test: (None, why)."""
+        if not sha or not head:
+            return None, "no commit to compare with"
+        if sha == head:
+            return [], None
+        g = Git(self.wt)
+        if not g.sha(sha):
+            return None, "commit %s is gone" % sha[:12]
+        res = g.run("-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", sha, head, check=False)
+        diff = self.affected_diff(g, "%s..%s" % (sha, head)) if res.ok else None
+        if diff is None:
+            return None, "git cannot diff %s against %s" % (sha[:12], head[:12])
+        paths = [p for p in res.out.splitlines() if p.strip()]
+        if not paths:
+            return [], None
+        ids, unmapped, why = self.select(paths)
+        if why:
+            return None, "select could not map the changed files: %s" % why
+        silent = [p for p in unmapped
+                  if affected_mod.tokens(diff, keep=lambda q, p=p: q == p) == ([], [])]
+        if silent:
+            return None, ("changed files that select does not map and that name no function or "
+                          "string: %s" % " ".join(silent[:5]))
+        names, texts = affected_mod.tokens(diff)
+        if names or texts:
+            hits, _ = self.affected_paths(g, test_roots(self.cfg), names, texts, skip=(), generic=None)
+            if hits:
+                more, _, why = self.select(sorted(hits))
+                if why:
+                    return None, "select could not map the test files that name the change: %s" % why
+                ids = ids + [i for i in more if i not in ids]
+        return ids, None
 
     def strict(self, label, v):
         """The feedback of a case or unit run that is not green. Environment not usable: Stuck env.
@@ -1231,13 +1455,70 @@ class Issuer:
         if v.kind == testrun.NOT_FINISHED:
             self._free = "unfinished"
             seconds, limit = v.budget
-            within = "%s, %s" % ("%d s" % seconds if seconds else "the time left", limit)
+            rec = (self._gates or {}).get(getattr(v, "gate", None))
+            resume = ""
+            if rec is not None:
+                self._unfinished = dict({k: x for k, x in rec.items() if k != "passed"},
+                                        passed={k: g["passed"] for k, g in self._gates.items()})
+                self.stop_unfinished(label, rec)
+                if limit != ISSUER_LEFT:      # #78: a test limit cut it, not the issuer's own time
+                    self.free_tested += self._round_tested
+                    self.free_runs += self._round_runs
+                    self._round_tested, self._round_runs = 0.0, 0
+                kept = len(rec["passed"])
+                if kept:
+                    resume = ("; the next round runs only the %d id(s) that did not pass: the %d that "
+                              "passed are kept unless the code they cover changes"
+                              % (rec["selected"] - kept, kept))
+            name = self.issuer_left_name() if limit == ISSUER_LEFT else limit
+            within = "%s, %s" % ("%d s" % seconds if seconds else "the time left", name)
             if later:
                 return ("%s: timeout: the run stopped at its time limit (%s), not on a red test; "
-                        "%s; the round is free" % (label, within, later))
+                        "%s; the round is free%s" % (label, within, later, resume))
             return ("%s: timeout: did not finish within its time limit (%s): %s; not counted as red, "
-                    "the round is free" % (label, within, v.out.detail))
+                    "the round is free%s" % (label, within, v.out.detail, resume))
         return "%s: %s" % (label, v.out.summary())
+
+    def stop_unfinished(self, label, rec):
+        """#77: when the gate of `rec` (this round's note_gate record) was cut by the same test
+        limit in devloop.max_unfinished_rounds rounds in a row (this one included; null = never),
+        the ticket stops: Stuck timeout whose text (TEST_LIMIT_HEAD) gives each run's time and how
+        far it got, their sum, and a tests.timeout_seconds value to set (suggested_limit). A run the
+        issuer's own time left cut does not count (its stop is the issuer's timeout)."""
+        most = self.cfg.max_unfinished_rounds
+        if not most or rec.get("limit") == ISSUER_LEFT or not rec.get("seconds"):
+            return
+        r = self._round_no or 0
+        streak = unfinished_streak(self.ticket(), r, rec, most) + [(r, rec)]
+        if len(streak) < most:
+            return
+        seconds, limit = int(rec["seconds"]), rec["limit"]
+        key = limit if str(limit).startswith("tests.timeout_seconds.") else "tests.timeout_seconds.run"
+        lines = ["%s: the %s stopped at its time limit of %d s (%s) in %d round(s) in a row "
+                 "(devloop.max_unfinished_rounds), each time before all %d selected id(s) had run:"
+                 % (TEST_LIMIT_HEAD, label, seconds, limit, len(streak), rec["selected"])]
+        for n, x in streak:
+            lines.append("- round %d: ran %d id(s)%s for %d s; %d of them passed, the rest did not run "
+                         "or did not finish" % (n, x.get("ran", 0), " (%d more carried over as passed)"
+                                                % x["carried"] if x.get("carried") else "",
+                                                x.get("elapsed", 0), x.get("done", 0)))
+        elapsed = sum(int(x.get("elapsed") or 0) for _, x in streak)
+        done = sum(int(x.get("done") or 0) for _, x in streak)
+        need, suggest = suggested_limit(seconds, elapsed, done, rec["selected"])
+        lines.append("these runs took %d s (%d min) in all" % (elapsed, elapsed // 60))
+        if need is None:
+            lines.append("no id passed in them, so one id alone may need more than %d s: set %s to at "
+                         "least %d in board/config.json, or narrow the selection, then retry"
+                         % (seconds, key, suggest))
+        else:
+            lines.append("at their pace (%d s for %d passed id(s)) the whole selection of %d id(s) needs "
+                         "about %d s in one run: set %s to %d (that, plus a quarter, rounded up to whole "
+                         "5 minutes) in board/config.json, or narrow the selection, then retry"
+                         % (elapsed, done, rec["selected"], need, key, suggest))
+        lines.append("the ticket stopped here instead of running the same selection into the same "
+                     "limit until devloop.max_rounds; its rounds were free and the worker was not "
+                     "held to them")
+        raise Stuck("timeout", "\n".join(lines))
 
     def case_run(self, ids):
         v = self.gate_run("cases", ids, least=1)
@@ -1380,7 +1661,7 @@ class Issuer:
         if kind == testrun.GREEN:
             return None
         rest = testrun.Verdict(kind, v.out, [r for r in v.red if r not in before], v.unfinished)
-        rest.budget = v.budget
+        rest.budget, rest.gate = v.budget, getattr(v, "gate", None)
         return self.strict(label, rest) + "\nred on %s before this ticket, not counted: %s" % (
             self.target, " ".join(v.ids(before)[:10]))
 
@@ -1421,27 +1702,34 @@ class Issuer:
                 "ack: the regression of %s meets them anyway" % group))
         self.pool.update(change, "#%s: unit tests red on the base too" % self.id)
 
-    def affected_tokens(self, g, roots):
-        """(names, texts) the ticket branch changed since it left the target, in files that are
-        not test paths (core.affected.tokens over `git diff -U0`; git's diff drivers, set through a
-        temporary attributes file, name the enclosing function in the hunk headers)."""
+    def affected_diff(self, g, revs):
+        """The `git diff -U0` text of `revs` ("A...HEAD", "A..B") with git's diff drivers set
+        through a temporary attributes file (they name the enclosing function in the hunk
+        headers); None when git cannot give it."""
         attrs = os.path.join(self.cfg.runs_dir(self.id), "affected.gitattributes")
         osx.makedirs(os.path.dirname(attrs))
         with open(attrs, "w") as fh:
             fh.write(affected_mod.attributes())
         res = g.run("-c", "core.attributesFile=" + attrs, "-c", "core.quotePath=false", "diff",
                     "--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
-                    "%s...HEAD" % self.target, check=False)
-        if not res.ok:
-            return [], []
-        return affected_mod.tokens(res.out, keep=lambda path: not is_test_path(path, roots))
+                    revs, check=False)
+        return res.out if res.ok else None
 
-    def affected_paths(self, g, roots, names, texts):
+    def affected_tokens(self, g, roots):
+        """(names, texts) the ticket branch changed since it left the target, in files that are
+        not test paths (core.affected.tokens over affected_diff)."""
+        diff = self.affected_diff(g, "%s...HEAD" % self.target)
+        if diff is None:
+            return [], []
+        return affected_mod.tokens(diff, keep=lambda path: not is_test_path(path, roots))
+
+    def affected_paths(self, g, roots, names, texts, skip=None, generic=affected_mod.GENERIC_FILES):
         """({test path: hits}, generic tokens): the test files of the worktree (is_test_path) that
         name a token, hits = how often (a name as a whole word, a text anywhere), without the files
-        the ticket branch changed (the worker's unit tests and the verifier's cases run anyway); a
-        token more than core.affected.GENERIC_FILES of those files name is dropped (#59)."""
-        changed = set(self.changed_files())
+        in `skip` (default: the files the ticket branch changed - the worker's unit tests and the
+        verifier's cases run anyway); a token more than `generic` of those files name is dropped
+        (core.affected.GENERIC_FILES, #59; None = none is dropped)."""
+        changed = set(self.changed_files() if skip is None else skip)
         per_token = {}
         for words, toks in ((True, names), (False, texts)):
             if not toks:
@@ -1456,7 +1744,8 @@ class Issuer:
                 mine = per_token.setdefault(tok, {})
                 for path, n in per.items():
                     mine[path] = mine.get(path, 0) + n
-        return affected_mod.narrow(per_token, keep=lambda p: is_test_path(p, roots) and p not in changed)
+        return affected_mod.narrow(per_token, keep=lambda p: is_test_path(p, roots) and p not in changed,
+                                   generic=float("inf") if generic is None else generic)
 
     def affected_ids(self, case_ids=(), unit_ids=()):
         """The ids of the existing test files that name a function or an old string the ticket
@@ -1621,6 +1910,7 @@ class Issuer:
             try:
                 out = testrun.run(self.cfg, tree, "run", ids, timeout=self.left(), limit=ISSUER_LEFT,
                                   keep_dir=os.path.join(self.cfg.runs_dir(self.id), "red-check"))
+                self.ran(out)
             finally:
                 slot.release()
         finally:
@@ -1768,7 +2058,7 @@ class Issuer:
                          wait_check=self.check_handoff,
                          handoff_after=(self.cfg.handoff_wait_minutes * 60
                                         if self.cfg.handoff_wait_minutes is not None else None),
-                         limit_name=ISSUER_LEFT if left < self.cfg.agent_timeout_seconds else None)
+                         limit_name=self.issuer_left_name() if left < self.cfg.agent_timeout_seconds else None)
         self.pending.append(p)
         self.started_agents.append(p)
         return p
@@ -1813,8 +2103,11 @@ class Issuer:
     @property
     def deadline(self):
         """The deadline set (started + issuer_timeout_seconds) plus every second this issuer's
-        agents and test runs spent waiting for a machine slot."""
-        return self._deadline + self.test_waited + sum(p.waited for p in self.started_agents)
+        agents and test runs spent waiting for a machine slot, its agents waiting for a quota reset
+        or a parked command, and its test runs in rounds that ended free 'unfinished' under a test
+        limit (free_tested, #78: a limit too small for the selection is no reason to starve the
+        next worker; those rounds are bounded by the round cap and devloop.max_unfinished_rounds)."""
+        return self._deadline + self.test_waited + self.free_tested + sum(p.waited for p in self.started_agents)
 
     @deadline.setter
     def deadline(self, value):
@@ -1840,12 +2133,67 @@ class Issuer:
 
     def check_time(self):
         if time.time() >= self.deadline:
-            slot = self.test_waited + sum(p.slot_waited for p in self.started_agents)
-            quota = sum(p.waited - p.slot_waited for p in self.started_agents)
+            use = self.time_use()
+            free = ["%d s waiting for a slot (devloop.machine_slots)" % use["slot"],
+                    "%d s waiting for a quota reset or a parked command" % use["quota"]]
+            if self.free_runs:
+                free.append("%d s in %d test run(s) of free unfinished rounds" % (self.free_tested, self.free_runs))
             raise Stuck("timeout", "issuer ran longer than %d s (devloop.issuer_timeout_seconds): %d s passed "
-                        "since it started, of which %d s waiting for a slot (devloop.machine_slots) and "
-                        "%d s waiting for a quota reset or a parked command, which do not count"
-                        % (self.cfg.issuer_timeout_seconds, time.time() - self.started, slot, quota))
+                        "since it started, of which %s and %s, which do not count; the time that counts "
+                        "went to %s" % (self.cfg.issuer_timeout_seconds, use["passed"], ", ".join(free[:-1]),
+                                        free[-1], self.used_text(use)))
+
+    def time_use(self):
+        """Where this issuer's time went (#78), in seconds: "passed" since it started; not counted
+        against devloop.issuer_timeout_seconds: "slot" (its agents' and test runs' slot waits),
+        "quota" (its agents' quota and parked waits) and self.free_tested; counted: "agents" (each
+        agent run from its start to its end, less its waits; "roles": {role: [runs, seconds]}),
+        "tests" (its own test runs) and "other" (the rest: the opener's revisions, git, worktrees,
+        select)."""
+        now = time.time()
+        num = (int, float)
+        agents, roles = 0.0, {}
+        for p in self.started_agents:
+            began, ended, waited = getattr(p, "began", None), getattr(p, "ended", None), getattr(p, "waited", 0)
+            if not isinstance(began, num) or isinstance(began, bool):
+                continue
+            took = max(0.0, (ended if isinstance(ended, num) else now) - began
+                       - (waited if isinstance(waited, num) else 0))
+            role = getattr(p, "role", None)
+            row = roles.setdefault(role if isinstance(role, str) else "agent", [0, 0.0])
+            row[0] += 1
+            row[1] += took
+            agents += took
+        slot = self.test_waited + sum(p.slot_waited for p in self.started_agents)
+        quota = sum(p.waited - p.slot_waited for p in self.started_agents)
+        tests = max(0.0, self.tested - self.free_tested)
+        passed = now - self.started
+        other = max(0.0, passed - slot - quota - self.free_tested - agents - tests)
+        return {"passed": passed, "slot": slot, "quota": quota, "agents": agents, "roles": roles,
+                "tests": tests, "other": other}
+
+    def used_text(self, use=None):
+        """The counted part of time_use as text: agent runs per role, the issuer's own test runs,
+        other work."""
+        use = use or self.time_use()
+        roles = "; ".join("%s: %d run(s), %d s" % (role, n, s) for role, (n, s) in sorted(use["roles"].items()))
+        return ("agent runs %d s%s, the issuer's own test runs %d s (%d run(s)) and other work %d s "
+                "(the opener's revisions, git, worktrees)"
+                % (use["agents"], " (%s)" % roles if roles else "", use["tests"],
+                   self.test_runs - self.free_runs, use["other"]))
+
+    def issuer_left_name(self):
+        """The limit name of a run the issuer's time left cut (#78): ISSUER_LEFT, its value and
+        where the counted part of it went, so that the run reads as stopped by the issuer's limit
+        and not as slow."""
+        use = self.time_use()
+        counted = use["passed"] - use["slot"] - use["quota"] - self.free_tested
+        text = "%s (%d s): %d s of it went to %s" % (ISSUER_LEFT, self.cfg.issuer_timeout_seconds, counted,
+                                                     self.used_text(use))
+        if self.free_runs:
+            text += "; %d s in %d test run(s) of free unfinished rounds did not count" % (
+                self.free_tested, self.free_runs)
+        return text + "; this run got only what was left"
 
     def stop_agents(self):
         for p in self.pending:
@@ -1923,6 +2271,15 @@ class Issuer:
                 "#%s's change touches hard_block: approve this exact change, change the ticket, or cancel it?" % i,
                 [revise, approve, cancel, retry],
                 "approve only when every listed path and line is what the ticket must do; otherwise revise it so its change avoids hard_block")
+        if reason == "timeout" and str(((t or {}).get("stuck") or {}).get("text") or "").startswith(TEST_LIMIT_HEAD):
+            return pages.ask(
+                "#%s's tests stop at their time limit every round: raise the limit and retry, change the ticket, or cancel it?" % i,
+                [pages.option("retry", "#%s goes back to ready at round 0 as written; raise the test limit named above "
+                                       "in board/config.json first, or it stops the same way" % i),
+                 pages.option("revise", "the opener changes #%s per your words (for example so that its tests select "
+                                        "less); it goes back to ready at round 0" % i),
+                 cancel],
+                "the selection needs more time than its limit gives: raise the limit to the suggested value, then retry")
         why = {"rounds": "a retry keeps the ticket as written; change it only when the last feedback shows the ticket itself is wrong",
                "timeout": "running out of time says nothing about the ticket's text",
                "target": "a retry puts #%s into a new integration branch" % i,
