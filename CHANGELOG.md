@@ -112,6 +112,11 @@ All notable changes to KeepDAG are recorded here. The format follows
   under launchd or narrowed test `PATH`s), `osx.proc_started` / `osx.proc_argv` replace Linux-only
   `/proc` reads in `test_live`, `test_release`, and `test_machine`, and `test_project_config`
   compares `os.path.realpath` paths and builds an isolated `PATH` without Homebrew `codex`.
+- Process-group stopping and shard deadline timing on macOS: `scripts/testiface.py:signal_group`
+  treats `EPERM` from `os.killpg` on Darwin as a dead/zombie group (matching `ESRCH`);
+  `scripts/adapter-unittest.py:wait_child` clamps its poll sleep to the remaining deadline so it
+  does not overshoot by 0.5 s; `tests_devloop/test_regression_fixer.py` `T147Acceptance` falls
+  back to `ps` when `/proc` is absent.
 - Answering opener `request` pages (#84 items 1, 2, 3, 4, 12): `actl new --request --page P`
   validates and acks `P` on outcome; opener `decision` pages record `cause` so the board shows
   specific text and renders an inline answer form only for genuine questions; `POST /request`

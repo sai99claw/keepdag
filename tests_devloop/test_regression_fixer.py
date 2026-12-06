@@ -2403,20 +2403,35 @@ class T147Acceptance(LoopCase):
 
     @staticmethod
     def stat(pid):
-        """(ppid, pgid) of a live pid from /proc/<pid>/stat, or None."""
+        """(ppid, pgid) of a live pid from /proc/<pid>/stat or `ps`, or None."""
+        if os.path.isdir("/proc"):
+            try:
+                with open("/proc/%d/stat" % pid) as fh:
+                    fields = fh.read().rsplit(")", 1)[1].split()
+                return int(fields[1]), int(fields[2])
+            except (OSError, IndexError, ValueError):
+                return None
         try:
-            with open("/proc/%d/stat" % pid) as fh:
-                fields = fh.read().rsplit(")", 1)[1].split()
-            return int(fields[1]), int(fields[2])
-        except (OSError, IndexError, ValueError):
+            res = subprocess.run(["ps", "-o", "ppid=,pgid=", "-p", str(pid)],
+                                 capture_output=True, text=True, timeout=2)
+            parts = res.stdout.split()
+            return (int(parts[0]), int(parts[1])) if len(parts) >= 2 else None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             return None
 
     @staticmethod
     def cmdline(pid):
+        if os.path.isdir("/proc"):
+            try:
+                with open("/proc/%d/cmdline" % pid, "rb") as fh:
+                    return fh.read().replace(b"\0", b" ").decode("utf-8", "replace")
+            except OSError:
+                return ""
         try:
-            with open("/proc/%d/cmdline" % pid, "rb") as fh:
-                return fh.read().replace(b"\0", b" ").decode("utf-8", "replace")
-        except OSError:
+            res = subprocess.run(["ps", "-o", "command=", "-p", str(pid)],
+                                 capture_output=True, text=True, timeout=2)
+            return res.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
             return ""
 
     def slow_full(self, sig_name):
@@ -2650,6 +2665,17 @@ class TimeoutGraceUnits(unittest.TestCase):
         child = subprocess.Popen(["sleep", "30"], start_new_session=True)
         self.addCleanup(osx.kill_tree, child.pid, 1.0)
         self.assertFalse(mod.stop_group(child, 5))
+
+    def test_signal_group_on_zombie_group_returns_false(self):
+        """On macOS, killpg on a group whose members are all zombies raises EPERM."""
+        mod = self.testiface()
+        child = subprocess.Popen(["true"], start_new_session=True)
+        self.addCleanup(child.wait)
+        deadline = time.monotonic() + 2.0
+        while osx.alive(child.pid) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(osx.alive(child.pid))
+        self.assertFalse(mod.signal_group(child.pid, 0))
 
     def test_b6_stop_during_the_grace_is_a_stop(self):
         """A SIGTERM to testiface while a timeout waits out its grace still stops the group
