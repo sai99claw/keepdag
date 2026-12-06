@@ -2116,7 +2116,7 @@ class Issuer:
                          limit_name=self.issuer_left_name() if left < self.cfg.agent_timeout_seconds else None)
         self.pending.append(p)
         self.started_agents.append(p)
-        if p.too_large is not None:     # D-147: known before any command started
+        if isinstance(getattr(p, "too_large", None), dict):     # D-147: known before any command started
             self.prompt_stuck(role, p.too_large)
         return p
 
