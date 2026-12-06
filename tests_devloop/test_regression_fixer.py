@@ -378,6 +378,37 @@ class T52Acceptance(LoopCase):
             last_prompt = fh.read()
         self.assertNotIn("bad web note", last_prompt)
 
+    def test_rejected_hand_in_does_not_mark_cli_note_after_web_note(self):
+        self.add(1)
+        self.plan(worker={"1": ["red"]}, fixer={"g1": ["decision", "decision", "rejected"]})
+        self.controller()
+        res = self.run_py("tickets.py", "ready", "g1", "--note", "earlier web note", "--via", "web", "--why", "web")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = self.run_py("tickets.py", "ready", "g1", "--note", "cli ruling", "--why", "cli")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        group = self.snap().groups["g1"]
+        notes = group["notes"]
+        self.assertEqual(len(notes), 2, notes)
+        self.assertEqual(notes[0].get("via"), "web", notes)
+        self.assertFalse(notes[0].get("rejected"), notes)
+        self.assertNotIn("via", notes[1], notes)
+        self.assertFalse(notes[1].get("rejected"), notes)
+        import auto_fixer
+        self.assertIn("cli ruling", auto_fixer.ruling_section(group))
+        self.assertNotIn("earlier web note", auto_fixer.ruling_section(group))
+        from types import SimpleNamespace
+        from unittest import mock
+        cfg = SimpleNamespace(main_branch="main", project_test_cmd="pytest")
+        g_stub = SimpleNamespace(cwd="/tmp", sha=lambda ref: "a" * 40)
+        snap = SimpleNamespace(conflicts=[], resolved=[], untouched=[], hunked=lambda: [], reviewed=lambda: [])
+        with mock.patch("core.memory.project_path", return_value=""):
+            vals = auto_fixer.merger_values(cfg, group, "g1", g_stub, "int/g1", "a" * 40, snap, [], "", "/tmp")
+        self.assertIn("cli ruling", vals["ruling"])
+
 
 class T69Acceptance(LoopCase):
     """Ticket #69: every fix round's fixer starts in <worktrees>/fix-<gid> on int/<gid> at that

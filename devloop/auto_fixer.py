@@ -990,16 +990,17 @@ def _latest_note(group):
 
 
 def _mark_rejected_note(pool, gid, reason):
-    """Mark the latest non-rejected note on `gid` as rejected so later agents skip it."""
+    """Mark the latest non-rejected note on `gid` as rejected if it came via web."""
     def change(tx):
         group = tx.data.groups.get(gid)
         notes = (group or {}).get("notes") or []
         for entry in reversed(notes):
             if not entry.get("rejected"):
-                entry["rejected"] = True
-                if reason:
-                    entry["rejected_reason"] = str(reason)
-                tx.put_group(group)
+                if entry.get("via") == "web":
+                    entry["rejected"] = True
+                    if reason:
+                        entry["rejected_reason"] = str(reason)
+                    tx.put_group(group)
                 return
     pool.update(change, "group %s: mark rejected web note" % gid)
 
