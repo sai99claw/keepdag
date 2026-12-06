@@ -177,6 +177,13 @@ All notable changes to KeepDAG are recorded here. The format follows
   warns to rename it, and both set with different values is a config error. `api/status` reports
   `aggressive_parallel` instead of `groups_in_parallel`. A project that set neither key now runs
   its groups one after another.
+- `actl dag chain --set` no longer refuses because of a group job whose process ended while the
+  controller was stopped (#83): a job whose stamp is provably dead (this host, another boot or a
+  pid that no longer lives), whose group's fixer lock is free (fixer and merge jobs) and that left
+  no live record in `runs/live` does not block a chain that keeps the same groups before its group.
+  The job stays on the group for the controller to collect. A chain that changes the groups before
+  it is refused with the way out (keep them, or let a controller collect the job first); a running
+  job's refusal now says to wait until its process ends.
 
 ## [0.1.0] - 2026-12-05
 

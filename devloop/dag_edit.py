@@ -14,7 +14,9 @@ chain after the change. A refusal is one stderr line, exit 2, nothing written. C
 `chain` alone writes nothing: it prints `chain: gA (state), ...` and `gaps: gA -> gB, ...` (neighbours
 no edge links, core/chain.linear; `gaps: none` when edges decide the whole chain). `chain --set` must
 list every group not landed or cancelled and is refused while the controller runs (its
-controller.lock is held) or any group has a job.
+controller.lock is held) or any group's job runs. A job whose process is provably gone (ended_jobs)
+does not block a chain that keeps the same groups before its group (#83); the job stays on the group
+for the controller to collect.
 """
 
 import argparse
@@ -23,7 +25,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import chain, dagedit, osx  # noqa: E402
+from core import chain, dagedit, inflight, osx, ticketlock  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
 
 
@@ -34,6 +36,34 @@ def controller_running(cfg):
     except osx.OSFailure:
         return False
     return isinstance(lock, dict) and not osx.stamp_dead(lock)
+
+
+def ended_jobs(cfg, snap):
+    """#83: the groups whose job's process is provably gone, though the controller has not collected
+    the job: its stamp is dead with no grace (another host's stamp never counts as dead here), a fixer
+    or merge job's group fixer lock is free (#70: a fixer holding it lives, whatever the stamp says),
+    no live record of the group's job kind is left in runs/live (a process that ends normally
+    removes its own; a leftover one means it was stopped hard, so we do not guess), and no live
+    record of the group still runs (an agent the job started may outlive a job stopped hard)."""
+    left = set()
+    for _name, rec in inflight.records(cfg):
+        left.add((rec.get("group"), rec.get("kind")))
+        if inflight.status(rec) == "running":
+            left.add((rec.get("group"), None))
+    out = set()
+    for gid, g in snap.groups.items():
+        job = g.get("job")
+        if not isinstance(job, dict):
+            continue
+        stamp = job.get("stamp")
+        if not isinstance(stamp, dict) or not osx.stamp_dead(stamp):
+            continue
+        if job.get("kind") in ("fixer", "merge") and ticketlock.fixer_held(cfg, gid):
+            continue
+        if (gid, job.get("kind")) in left or (gid, None) in left:
+            continue
+        out.add(gid)
+    return out
 
 
 def show_chain(cfg):
@@ -55,7 +85,7 @@ def set_chain(cfg, args):
     out = {}
 
     def write(tx):
-        out["refused"] = dagedit.chain_apply(tx, gids, args.by, args.reason)
+        out["refused"] = dagedit.chain_apply(tx, gids, args.by, args.reason, ended=ended_jobs(cfg, tx.data))
         out["chain"] = chain.order(tx.data)
     pool_for(cfg).update(write, "dag: chain set (%s)" % args.by)
     if out["refused"]:

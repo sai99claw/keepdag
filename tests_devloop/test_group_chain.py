@@ -132,11 +132,33 @@ class ChainSetUnits(unittest.TestCase):
         self.assertEqual(check(d, ["g1", "g3"], "r"),
                          "--set must list every group not landed or cancelled; missing: g2")
         self.assertEqual(check(d, ["g1", "g2", "g3"], "r"),
-                         "a group has a job running: g2 (regression); the chain changes only while no group has one")
+                         "a group has a job running: g2 (regression); the chain changes only while no group's "
+                         "job runs: wait until its process ends, then run --set again")
         d.groups["g2"]["job"] = None
         self.assertEqual(check(d, ["g3", "g2", "g1"], "r"),
                          "the order contradicts ticket dependencies: g3 before g1, but #3 depends on #1")
         self.assertIsNone(check(d, ["g2", "g1", "g3"], "r"))
+
+    def test_an_ended_job_blocks_only_a_chain_that_changes_the_groups_before_it(self):
+        """#83: a job whose process is gone (the caller passes it in `ended`) and that the controller
+        has not collected does not block a chain keeping the same groups before its group; the job
+        stays on the group for the controller."""
+        d = data({"g1": "open", "g2": "fixing", "g3": "open", "g4": "open"},
+                 jobs={"g2": {"kind": "fixer", "out": "r.json"}})
+        check = dagedit.chain_check
+        self.assertEqual(chain.order(d), ["g1", "g2", "g3", "g4"])
+        self.assertIn("a group has a job running: g2 (fixer)", check(d, ["g1", "g2", "g4", "g3"], "r"))
+        self.assertIsNone(check(d, ["g1", "g2", "g4", "g3"], "r", ended={"g2"}))
+        self.assertEqual(check(d, ["g2", "g1", "g3", "g4"], "r", ended={"g2"}),
+                         "g2's fixer job ended but the controller has not collected it yet, and this chain "
+                         "changes the groups before g2 (now: g1; asked: none): keep those groups before it, or "
+                         "start the controller so it collects the job (with doctor errors it starts nothing "
+                         "new), wait until g2 has no job, stop the controller and run --set again")
+        self.assertIn("(now: g1; asked: g1, g3)", check(d, ["g1", "g3", "g2", "g4"], "r", ended={"g2"}))
+        tx = dagedit.Dry(d)
+        self.assertIsNone(dagedit.chain_apply(tx, ["g1", "g2", "g4", "g3"], "me", "r", ended={"g2"}))
+        self.assertEqual(tx.data.groups["g2"]["job"], {"kind": "fixer", "out": "r.json"})
+        self.assertEqual(chain.order(tx.data), ["g1", "g2", "g4", "g3"])
 
     def test_apply_writes_adjacent_edges_and_drops_the_rest(self):
         d = data({"g1": "open", "g2": "pr", "g3": "open", "g4": "cancelled"},
@@ -230,8 +252,8 @@ class OpenerWrite(LoopCase):
         self.assertEqual(chain.linear(snap), [])
 
 
-class ChainCli(LoopCase):
-    """`actl dag chain` (devloop/dag_edit.py chain)."""
+class ChainPool(LoopCase):
+    """Groups g1 (open), g2 (pr, #2 merged), g3 (open) for the `actl dag chain` tests."""
 
     def setUp(self):
         super().setUp()
@@ -247,6 +269,10 @@ class ChainCli(LoopCase):
 
     def dag(self, *args):
         return self.run_py("dag_edit.py", "chain", *args, timeout=120)
+
+
+class ChainCli(ChainPool):
+    """`actl dag chain` (devloop/dag_edit.py chain)."""
 
     def test_show(self):
         res = self.dag()
@@ -275,6 +301,82 @@ class ChainCli(LoopCase):
         self.assertEqual(res.returncode, 2, res.stdout)
         self.assertIn("the controller is running", res.stderr)
         self.assertEqual(git(self.pool_path, "rev-parse", "HEAD"), before)
+
+
+class ChainSetEndedJob(ChainPool):
+    """#83: `actl dag chain --set` with a group job the stopped controller has not collected."""
+
+    JOB = {"kind": "fixer", "out": "report.json", "claim": "c1"}
+
+    def job(self, stamp):
+        def change(tx):
+            g = tx.data.groups["g2"]
+            g["state"], g["job"] = "fixing", dict(self.JOB, stamp=stamp)
+            tx.put_group(g)
+        self.pool.update(change, "test: g2 job")
+
+    def dead(self):
+        from core import osx
+        return {"pid": 999999, "host": osx.host(), "boot": "another-boot", "started": STAMP}
+
+    def test_a_gone_job_does_not_block_and_stays(self):
+        """The repair of #83: a gap before g2 (no edge says g2 comes after g1), g2's fixer gone."""
+        self.job(self.dead())
+        self.pool.update(lambda tx: tx.put_dag(dict(tx.data.raw["dag"], group_after={"g3": ["g2"]})), "test: gap")
+        self.assertEqual(self.dag().stdout.splitlines()[1], "gaps: g1 -> g2")
+        res = self.dag("--set", "g1,g2,g3", "--reason", "g2's fixer ended while the controller was stopped")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.splitlines(), ["chain set", "chain: g1, g2, g3"])
+        g2 = self.snap().groups["g2"]
+        self.assertEqual(g2["job"], dict(self.JOB, stamp=self.dead()), "the controller still collects it")
+        self.assertEqual(g2["state"], "fixing")
+        self.assertEqual(self.snap().raw["dag"]["group_after"], {"g2": ["g1"], "g3": ["g2"]})
+
+    def test_a_gone_job_whose_group_gets_new_groups_before_it_is_refused(self):
+        self.job(self.dead())
+        before = git(self.pool_path, "rev-parse", "HEAD")
+        res = self.dag("--set", "g2,g1,g3", "--reason", "r")
+        self.assertEqual(res.returncode, 2, res.stdout)
+        self.assertIn("dag: g2's fixer job ended but the controller has not collected it yet", res.stderr)
+        self.assertIn("start the controller so it collects the job", res.stderr)
+        self.assertEqual(git(self.pool_path, "rev-parse", "HEAD"), before)
+
+    def test_a_job_not_provably_gone_blocks(self):
+        from core import osx
+        before = git(self.pool_path, "rev-parse", "HEAD")
+        self.job(osx.stamp())                                   # this test's process: alive
+        edges = self.snap().raw["dag"].get("group_after")
+        self.assertIn("a group has a job running: g2 (fixer)",
+                      self.dag("--set", "g1,g2,g3", "--reason", "r").stderr)
+        self.job(dict(self.dead(), host="another-host", boot=osx.boot_id()))   # cannot ask another host
+        self.assertIn("a group has a job running: g2 (fixer)",
+                      self.dag("--set", "g1,g2,g3", "--reason", "r").stderr)
+        self.job(self.dead())
+        live = os.path.join(self.tmp, "wt", "runs", "live")
+        os.makedirs(live, exist_ok=True)
+        with open(os.path.join(live, "fixer-g2.json"), "w") as fh:   # stopped hard: its record is left
+            json.dump({"kind": "fixer", "group": "g2", "stamp": self.dead(), "result": None}, fh)
+        self.assertIn("a group has a job running: g2 (fixer)",
+                      self.dag("--set", "g1,g2,g3", "--reason", "r").stderr)
+        os.unlink(os.path.join(live, "fixer-g2.json"))
+        with open(os.path.join(live, "agent-g2.json"), "w") as fh:   # the fixer's agent still runs
+            json.dump({"kind": "agent", "group": "g2", "stamp": osx.stamp(), "result": None}, fh)
+        self.assertIn("a group has a job running: g2 (fixer)",
+                      self.dag("--set", "g1,g2,g3", "--reason", "r").stderr)
+        with open(os.path.join(live, "agent-g2.json"), "w") as fh:   # ended, left behind: not the job's
+            json.dump({"kind": "agent", "group": "g2", "stamp": self.dead(), "result": None}, fh)
+        import fcntl
+        locks = os.path.join(self.tmp, "wt", "locks")
+        os.makedirs(locks, exist_ok=True)
+        with open(os.path.join(locks, "fixer-g2.lock"), "w") as fh:    # #70: a fixer holds the lock
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertIn("a group has a job running: g2 (fixer)",
+                          self.dag("--set", "g1,g2,g3", "--reason", "r").stderr)
+        self.assertEqual(self.snap().raw["dag"].get("group_after"), edges)
+        self.assertNotEqual(git(self.pool_path, "rev-parse", "HEAD"), before)   # only the test's job writes
+        res = self.dag("--set", "g1,g2,g3", "--reason", "r")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.snap().groups["g2"]["job"], dict(self.JOB, stamp=self.dead()))
 
 
 if __name__ == "__main__":

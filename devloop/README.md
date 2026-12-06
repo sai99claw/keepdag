@@ -794,8 +794,11 @@ the time this takes is not counted). The checklist:
    `KillMode=process`, or SIGTERM to the pid in `<worktrees>/controller.lock`).
 2. Look: `actl tickets list`, `actl doctor`, `actl dag chain`.
 3. Set the chain with `actl dag chain --set gA,gB,... --reason "..."` (refused while the controller
-   runs or a group has a job): the groups already finished or started first, ordered by their
+   runs or a group's job runs): the groups already finished or started first, ordered by their
    dependencies and then by how far along they are; the doctor row's fix proposes such an order.
+   A job still running: wait until its process ends. A job that ended after step 1 does not block
+   as long as the order keeps the same groups before its group (#83); to move groups before it,
+   start the controller until that group's job is gone (it collects the result), then stop it again.
 4. Delete the integration branches of groups that have not started and have no merged ticket
    (`git branch -D int/gN`): dispatch makes the branch again from main right before the group's first
    ticket starts, and only when it is absent.
@@ -827,9 +830,19 @@ gets one `group_after` edge to the one before it and no other (an edge the chain
 redundant, one it contradicts is replaced; edges of landed or cancelled groups stay), with a
 `dag: chain set: ...` event on each. It refuses: a blank `--reason`; a group that does not exist,
 or is landed or cancelled; a group listed twice; a list that leaves out a group not landed or
-cancelled; any group with a job; an order that puts a group before one its tickets depend on
-(naming `#N depends on #M`); and a controller that runs (its `controller.lock` is held): stop it
-first. `actl dag chain` alone writes nothing: `chain: gA (state), ...` and `gaps: gA -> gB, ...`
+cancelled; any group whose job runs (`a group has a job running: gN (kind) ...`); an order that
+puts a group before one its tickets depend on (naming `#N depends on #M`); and a controller that
+runs (its `controller.lock` is held): stop it first. A job whose process ended while the controller
+was stopped stays on its group until a controller collects it; it does not block (#83) when its
+process is provably gone (the job's stamp names this host and either another boot or a pid that no
+longer lives; a fixer or merge job also needs its group's fixer lock free) and no live record of
+it is left in `<worktrees>/runs/live`, as long as the new chain keeps the same groups before its
+group. The job is not touched: the controller collects its result later, in the same place of the
+chain. A chain that changes the groups before such a group is refused with the way out (`gN's
+fixer job ended but the controller has not collected it yet, and this chain changes the groups
+before gN (now: ...; asked: ...): ...`): keep those groups before it, or start the controller so
+it collects the job (with doctor errors it starts nothing new), wait until gN has no job, stop it
+and run `--set` again. `actl dag chain` alone writes nothing: `chain: gA (state), ...` and `gaps: gA -> gB, ...`
 (or `gaps: none`).
 
 Every round starts from the latest verified point (D-098; the target takes in main whenever main moves). Before each round's agents, ticket_issuer.py (`rebase_round`) puts both t/<N>-cases (when it exists) and t/<N> on the target's current head T and replays only the ticket's own commits on top: the commits on the branch's first-parent line that are not merge commits (so nothing a merge of the target or of the cases branch brought in) and are not reachable from T, from the target sha the branch was last put on, or from any existing branch the ticket's history names as an issuer's target (for t/<N> also not from the old t/<N>-cases head). t/<N>-cases goes first, onto T; t/<N> goes onto the replayed cases head when it held the old one, else onto T. Authors are kept, the committer is devloop; a commit whose change is already in T is dropped; a branch that already is its start plus its own commits stays as it is. Tracked changes left uncommitted in either worktree are first committed as devloop (`devloop: uncommitted changes in <branch> at the start of round <r>`), so nothing is lost. The ticket records `branch_base` ({branch: T's sha}, written by the issuer only) and one `rebased` event (branch, onto, base, replayed) per branch whose head changed. So a ticket moved to another group, or readied after stuck, carries no commit of an earlier group: commits of its own that already reached an earlier target are that group's unverified work and are not replayed. A replay that stops on a conflict (unmerged paths, or untracked files it would overwrite) ends the round before any agent starts, as a free `merge` round like a step-6 conflict: the conflicting branch's head before the replay is kept under `refs/devloop/before-rebase/t<N>-r<r>` (or `t<N>-cases-r<r>`; `-2`, `-3`, ... when the name is taken; never pushed) and the branch restarts at its start point (T, or for t/<N> the replayed cases head when it held the cases), with `branch_base` set to T and one `rebase conflict` event (branch, onto, kept) per such branch. A conflict on t/<N>-cases throws the cases out (cases null): only the verifier writes them, so it writes them again from the target. The feedback for t/<N> names the start point, the kept ref and `git cherry-pick <own commits>`: the next round's worker replays its kept commits and resolves the conflicts. Any other replay failure (a signer that fails, an environment failure) puts the branches back on their old heads and the ticket goes stuck with reason `env` and git's last line. A fix round already starts from the latest main: auto_fixer's merge step merges main into the group branch before the fixer agent starts.
