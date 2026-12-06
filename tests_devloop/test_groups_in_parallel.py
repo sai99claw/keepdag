@@ -419,176 +419,56 @@ class MergeBeforeStartLoop(LoopCase):
                                                     "prompt.md")))
 
 
-def issue81_snap(sequential=True, after=None, deps=None, queued=None):
-    """Issue #81's pool: g156 (8 tickets, #1561 merged, the rest ready) and g157 (6 ready) open,
-    g158, g159 and g160 in pr with every ticket merged, all five created at the same moment; g162
-    open, created later. deps {ticket: [tickets]}, queued {gid: stamp}."""
-    at, later = "2026-12-04T06:30:31Z", "2026-12-05T00:00:00Z"
-    groups = {"g156": ("open", at, ["1561"] + ["156%d" % k for k in range(2, 9)]),
-              "g157": ("open", at, ["157%d" % k for k in range(1, 7)]),
-              "g158": ("pr", at, ["1581"]), "g159": ("pr", at, ["1591"]), "g160": ("pr", at, ["1601"]),
-              "g162": ("open", later, ["1621"])}
-    gs, ts = {}, {}
-    for gid, (state, created, members) in groups.items():
-        gs[gid] = {"id": gid, "state": state, "created": created, "members": members}
-        if (queued or {}).get(gid):
-            gs[gid]["queued"] = queued[gid]
-        for ident in members:
-            merged = state != "open" or ident == "1561"
-            ts[ident] = {"id": ident, "state": "merged" if merged else "ready", "group": gid}
-    dag = {"tickets": {i: {"depends_on": list((deps or {}).get(i, []))} for i in ts}}
-    if after:
-        dag["group_after"] = after
-    return Snapshot({"dag": dag, "tickets": ts, "groups": gs, "inbox": {}, "lessons": {}, "memory_state": {}},
-                    sequential=sequential)
+class ChainByEdges(unittest.TestCase):
+    """D-144 / D-146: the chain is decided by edges only; #81's finished-groups-first key and its
+    `queued` mark are gone. A finished group behind an unstarted one waits per the chain."""
 
+    def snap(self, after=None, queued=None):
+        """g1 open (#1 ready), g2 pr (#2 merged), both created at the same moment; queued {gid: stamp}."""
+        snap = hand_snap({"g1": ("open", "2026-12-04T06:30:31Z"), "g2": ("pr", "2026-12-04T06:30:31Z")},
+                         {"1": ("ready", "g1"), "2": ("merged", "g2")}, after=after)
+        for gid, stamp in (queued or {}).items():
+            snap.groups[gid]["queued"] = stamp
+        return snap
 
-class FinishedFirst(unittest.TestCase):
-    """Issue #81: with groups not in parallel, a group that left open (pr, fixing, verified, stuck)
-    comes before an open group it does not wait for, so it takes its regression before work starts
-    on the open one; with groups in parallel the order is the creation order, as before."""
+    def test_a_finished_group_behind_an_unstarted_one_waits(self):
+        snap = self.snap(after={"g2": ["g1"]})
+        self.assertEqual(chain.order(snap), ["g1", "g2"])
+        self.assertEqual(chain.waits_for(snap, "g2"), "g1", "g2's regression waits for g1 to land")
+        self.assertIsNone(chain.start_wait(snap, "g1"), "g1 starts its tickets")
+        self.assertEqual(chain.linear(snap), [])
 
-    ISSUE = ["g158", "g159", "g160", "g156", "g157", "g162"]
+    def test_the_edge_decides_not_the_state(self):
+        """An edge the other way puts the finished group first: the chain is what the edges say."""
+        snap = self.snap(after={"g1": ["g2"]})
+        self.assertEqual(chain.order(snap), ["g2", "g1"])
+        self.assertIsNone(chain.waits_for(snap, "g2"))
+        self.assertEqual(chain.start_wait(snap, "g1"), "g2")
 
-    def test_the_issue_case(self):
-        snap = issue81_snap()
-        self.assertEqual(chain.order(snap), self.ISSUE)
-        self.assertIsNone(chain.waits_for(snap, "g158"), "g158 takes its regression now")
-        self.assertEqual(chain.waits_for(snap, "g159"), "g158")
-        self.assertEqual(chain.start_wait(snap, "g156"), "g160", "g156 starts once g160 landed")
-        self.assertEqual(chain.sequence(snap), self.ISSUE)
+    def test_a_queued_mark_is_ignored(self):
+        snap = self.snap(after={"g2": ["g1"]}, queued={"g2": "2026-12-04T07:00:00Z"})
+        self.assertEqual(chain.order(snap), ["g1", "g2"])
+        self.assertFalse(hasattr(chain, "place_key") or hasattr(chain, "unbuilt"))
+        self.assertFalse(hasattr(Snapshot({"dag": {}, "tickets": {}, "groups": {}}), "sequential"))
 
-    def test_groups_in_parallel_keep_the_creation_order(self):
-        """#117 acceptance 4: with groups in parallel a group done first waits for an earlier one."""
-        snap = issue81_snap(sequential=False)
-        self.assertEqual(chain.order(snap), ["g156", "g157", "g158", "g159", "g160", "g162"])
-        self.assertEqual(chain.waits_for(snap, "g158"), "g157")
-
-    def test_a_ticket_dependency_on_an_open_group_keeps_it_behind(self):
-        """g159's ticket depends on #1562 of open g156: g159 waits for g156 and is placed among the
-        open groups by creation key, as before #81 (g157 has the same 'created' and a smaller id),
-        while g158 and g160, which wait for nothing, go first."""
-        snap = issue81_snap(deps={"1591": ["1562"]})
-        self.assertEqual(chain.order(snap), ["g158", "g160", "g156", "g157", "g159", "g162"])
-        self.assertEqual(chain.waits_for(snap, "g159"), "g157", "the nearest earlier group that holds the chain")
-        self.assertEqual(chain.open_path(snap, "g159"), ["g159", "g156"], "the open group it waits for")
-        self.assertEqual(chain.edge_reasons(snap, "g159", "g156"), ["#1591 depends on #1562"])
-
-    def test_a_transitive_wait_keeps_it_behind(self):
-        """g160 waits for g158 (group_after), g158 for open g157 (a ticket): both stay behind g157."""
-        snap = issue81_snap(deps={"1581": ["1571"]}, after={"g160": ["g158"]})
-        self.assertEqual(chain.order(snap), ["g159", "g156", "g157", "g158", "g160", "g162"])
-        self.assertEqual(chain.open_path(snap, "g160"), ["g160", "g158", "g157"])
-        self.assertEqual(chain.edge_reasons(snap, "g160", "g158"), ["group_after"])
-
-    def test_a_group_after_edge_is_authoritative(self):
-        """`actl dag after g158 --add g156` keeps g158 behind open g156; the issue's workaround
-        (g156 after g158, g157 after g159) gives the same order as the rule."""
-        snap = issue81_snap(after={"g158": ["g156"]})
-        self.assertEqual(chain.order(snap), ["g159", "g160", "g156", "g157", "g158", "g162"])
-        self.assertEqual(chain.waits_for(snap, "g158"), "g157")
-        self.assertEqual(chain.open_path(snap, "g158"), ["g158", "g156"])
-        self.assertEqual(chain.edge_reasons(snap, "g158", "g156"), ["group_after"])
-        self.assertIsNone(chain.open_path(snap, "g159"))
-        snap = issue81_snap(after={"g156": ["g158"], "g157": ["g159"]})
-        self.assertEqual(chain.order(snap), self.ISSUE)
-
-    def test_finished_groups_keep_the_order_they_finished_in(self):
-        """g156 finishes (queued) while g158 runs its regression: it does not pass g158, although it
-        was created at the same moment with a smaller id. Groups without the mark (they left open
-        before it existed) come first, by creation key."""
-        snap = issue81_snap(queued={"g160": "2026-12-05T01:00:00Z", "g159": "2026-12-05T02:00:00Z"})
-        self.assertEqual(chain.order(snap)[:3], ["g158", "g160", "g159"])
-        snap.groups["g158"]["job"] = {"kind": "regression"}
-        snap.groups["g156"].update(state="pr", queued="2026-12-06T00:00:00Z")
-        for ident in snap.groups["g156"]["members"]:
-            snap.tickets[ident]["state"] = "merged"
-        self.assertEqual(chain.order(snap), ["g158", "g160", "g159", "g156", "g157", "g162"])
-        self.assertIsNone(chain.waits_for(snap, "g158"))
-        self.assertEqual(chain.waits_for(snap, "g156"), "g159")
-
-    def test_stuck_and_reopened_groups(self):
-        """A stuck group with a merged member (red after its regression) is past work; one with
-        nothing merged keeps its place among the open groups by creation key (D-131: it holds the
-        starts of the groups behind it, as before); a group open again for a fix ticket (#51) keeps
-        its `queued` mark and its place."""
-        snap = issue81_snap()
-        snap.groups["g162"]["state"] = "stuck"
-        snap.tickets["1621"]["state"] = "stuck"
-        self.assertTrue(chain.unstarted(snap, "g162"))
-        self.assertEqual(chain.order(snap), ["g158", "g159", "g160", "g156", "g157", "g162"])
-        snap.groups["g162"]["members"].append("1622")
-        snap.tickets["1622"] = {"id": "1622", "state": "merged", "group": "g162"}
-        self.assertFalse(chain.unstarted(snap, "g162"))
-        self.assertEqual(chain.order(snap), ["g158", "g159", "g160", "g162", "g156", "g157"])
-        snap.groups["g162"].update(state="open", queued="2026-12-05T03:00:00Z")
-        snap.tickets["1621"]["state"] = "ready"
-        self.assertFalse(chain.unstarted(snap, "g162"))
-        self.assertEqual(chain.order(snap), ["g158", "g159", "g160", "g162", "g156", "g157"])
-        self.assertTrue(chain.unstarted(snap, "g156"))
-
-    def test_a_finished_group_waiting_on_a_stuck_group_with_nothing_merged_goes_first(self):
-        """g158's ticket depends on stuck #1621 of g162 (nothing merged there, it holds no
-        regression): g158 still goes before the open groups, pulling g162 ahead of it."""
-        snap = issue81_snap(deps={"1581": ["1621"]})
-        snap.groups["g162"]["state"] = "stuck"
-        snap.tickets["1621"]["state"] = "stuck"
-        self.assertEqual(chain.order(snap), ["g162", "g158", "g159", "g160", "g156", "g157"])
-        self.assertIsNone(chain.waits_for(snap, "g158"))
-        self.assertIsNone(chain.open_path(snap, "g158"))
-
-    def test_a_hand_built_snapshot_is_not_sequential(self):
-        self.assertFalse(Snapshot({"dag": {}, "tickets": {}, "groups": {}}).sequential)
-        calls = []
-        snap = Snapshot({"dag": {}, "tickets": {}, "groups": {}}, sequential=lambda: calls.append(1) or True)
-        self.assertTrue(snap.sequential)
-        self.assertTrue(snap.sequential)
-        self.assertEqual(calls, [1], "read once, on first use")
-
-
-class QueuedMark(LoopCase):
-    """#81: core/pool.set_group_state marks when a group first leaves open; pool_for's snapshots
-    follow devloop.groups_in_parallel."""
-
-    def test_set_group_state_marks_the_first_leave_of_open(self):
-        from core.dagedit import reopen
+    def test_set_group_state_writes_no_queued_mark(self):
         from core.pool import set_group_state
         g = {"id": "g1", "state": "open"}
-        set_group_state(g, "pr")
-        self.assertTrue(g.get("queued"))
-        g["queued"] = "2026-01-01T00:00:00Z"
-        for state in ("fixing", "pr", "stuck"):
-            set_group_state(g, state)
-        reopen(g, "9")
-        set_group_state(g, "pr")
-        self.assertEqual((g["state"], g["queued"]), ("pr", "2026-01-01T00:00:00Z"), "kept from the first leave")
-        for state in ("open", "stuck", "landed", "cancelled"):
-            g = {"id": "g2", "state": "open"}
+        for state in ("pr", "fixing", "verified", "stuck"):
             set_group_state(g, state)
             self.assertNotIn("queued", g, state)
-        g = {"id": "g3", "state": "stuck"}
-        set_group_state(g, "pr")
-        self.assertNotIn("queued", g, "a group that left open before the mark existed gets none later")
-
-    def test_pool_for_snapshots_follow_the_setting(self):
-        from core.config import pool_for
-        pool = pool_for(Config(self.proj))
-        self.assertFalse(pool.snapshot().sequential)
-        self.config(groups_in_parallel=False)
-        self.assertTrue(pool.snapshot().sequential, "read again for every snapshot")
-        seen = []
-        pool.update(lambda tx: seen.append(tx.data.sequential), "test: read")
-        self.assertEqual(seen, [True])
 
 
-class FinishedFirstDispatch(Dispatch):
-    """#81 in the controller: g1 (open, created first, #1 ready) and g2 (pr, #2 merged)."""
+class ChainDispatch(Dispatch):
+    """D-144 in the controller: g1 (open, #1 ready) and g2 (pr, #2 merged), g2 after g1 by an edge."""
 
     def setup_pair(self):
         self.add(1, group="g1")
         self.add(2, group="g2", state="merged", target="int/g2")
-        self.group("g1", ["1"], created="2026-11-20T00:00:00Z")
-        self.group("g2", ["2"], state="pr", created="2026-11-21T00:00:00Z")
+        self.group("g1", ["1"], created="2026-11-21T00:00:00Z")
+        self.group("g2", ["2"], state="pr", created="2026-11-20T00:00:00Z")
+        self.pool.update(lambda tx: tx.put_dag(dict(tx.data.raw["dag"], group_after={"g2": ["g1"]})),
+                         "test: g2 after g1")
         git(self.proj, "branch", "int/g2", "main")
 
     def ctl(self):
@@ -597,49 +477,25 @@ class FinishedFirstDispatch(Dispatch):
         c._start_job = lambda gid, kind, argv, out, **kw: c.jobs.append((gid, kind))
         return c
 
-    def test_off_the_finished_group_regresses_before_the_open_one_starts(self):
-        self.config(groups_in_parallel=False)
-        self.setup_pair()
-        c = self.ctl()
-        self.assertEqual(chain.order(self.snap()), ["g2", "g1"], "the controller's pool follows the setting")
-        c.dispatch(self.snap())
-        self.assertEqual(c.issued, [], "g1 waits for g2 to land")
-        c.advance_groups(self.snap())
-        self.assertEqual(c.jobs, [("g2", "regression")])
-        self.assertFalse(c.open_has_work(self.snap(), self.snap().groups["g1"]))
-
-    def test_on_the_finished_group_waits_as_before(self):
-        self.config(groups_in_parallel=True)
+    def check_follows_the_edge(self, parallel):
+        """g2 was created first and is finished, yet the edge puts it behind g1: its regression
+        waits for g1, and g1's tickets start."""
+        self.config(groups_in_parallel=parallel)
         self.setup_pair()
         c = self.ctl()
         self.assertEqual(chain.order(self.snap()), ["g1", "g2"])
         c.dispatch(self.snap())
         self.assertEqual(c.issued, [("1", "g1")])
         c.advance_groups(self.snap())
-        self.assertEqual(c.jobs, [], "g2 waits for g1 (#117 acceptance 4)")
+        self.assertEqual(c.jobs, [], "g2 waits for g1 to land")
 
-    def test_off_the_open_group_merges_main_once_its_turn_comes(self):
-        """#75 after #81: no merge for g1 while g2 is ahead; once g2 landed g1 is the head and its
-        branch, which lacks main, gets the merge step first."""
-        self.config(groups_in_parallel=False)
-        self.setup_pair()
-        git(self.proj, "branch", "int/g1", "main")
-        with open(os.path.join(self.proj, "landed.txt"), "w") as fh:
-            fh.write("g2\n")
-        git(self.proj, "add", "-A")
-        git(self.proj, "commit", "-q", "-m", "g2 landed")
-        c = self.ctl()
-        c.dispatch(self.snap())
-        self.assertEqual((c.issued, c.jobs), ([], []))
+    def test_off_follows_the_edge(self):
+        self.check_follows_the_edge(False)
 
-        def landed(tx):
-            tx.put_group(dict(tx.data.groups["g2"], state="landed"))
-            tx.put_ticket(dict(tx.data.tickets["2"], state="landed"))
-        self.pool.update(landed, "test: g2 landed")
-        c.dispatch(self.snap())
-        self.assertEqual((c.issued, c.jobs), ([], [("g1", "merge")]))
+    def test_on_follows_the_edge(self):
+        self.check_follows_the_edge(True)
 
-    def test_off_idle_board_and_doctor_show_one_order(self):
+    def test_idle_board_and_doctor_show_one_order(self):
         import board_render
         import doctor
         import ticket_controller
@@ -647,102 +503,48 @@ class FinishedFirstDispatch(Dispatch):
         self.setup_pair()
         snap = self.ctl().pool.snapshot()
         lines = ticket_controller.idle_lines(snap, parallel=False)
-        self.assertIn("#1 ready, waits for g2 to land before g1 starts its tickets (%s)" % FLAG, lines)
-        self.assertIn("g1 waits for g2 to land (place 2 in the chain)", lines)
+        self.assertIn("g2 waits for g1 to land (place 2 in the chain)", lines)
         html = board_render.render(Config(self.proj), snap, query={"tab": "dag"})
-        self.assertIn('data-waits="g2"', html)
-        self.assertEqual(doctor.chain_rows(self.proj), [
-            ("info", "chain (groups in sequence: finished groups first, #81): g2 (pr), g1 (open)", None)])
+        self.assertIn('data-waits="g1"', html)
+        self.assertEqual(doctor.chain_rows(self.proj), [("info", "chain: g1 (open), g2 (pr)", None)])
         self.config(groups_in_parallel=True)
-        self.assertEqual(doctor.chain_rows(self.proj), [
-            ("info", "chain (groups in parallel: creation order): g1 (open), g2 (pr)", None)])
+        self.assertEqual(doctor.chain_rows(self.proj), [("info", "chain: g1 (open), g2 (pr)", None)])
 
 
-class FinishedFirstLoop(LoopCase):
-    """#81 end to end: g1 (open, #1 ready) was created before g2, whose #2 is merged on int/g2 (pr).
-    With groups not in parallel g2 takes its regression and lands first, then g1's tickets start
-    from a main that holds g2."""
+class DoctorChain(Dispatch):
+    """D-144: actl doctor prints the chain, its gaps (neighbours no edge links) and a cycle."""
 
-    def setUp(self):
-        super().setUp()
-        for key in [k for k in self.env if k.startswith("DEVLOOP_")]:
-            self.env.pop(key)
-        git(self.proj, "checkout", "-q", "-b", "int/g2")
-        with open(os.path.join(self.proj, "impl_2.txt"), "w") as fh:
-            fh.write("ok")
-        git(self.proj, "add", "-A")
-        git(self.proj, "commit", "-q", "-m", "#2")
-        git(self.proj, "checkout", "-q", "main")
+    def setup_three(self, after=None):
         self.add(1, group="g1")
-        self.add(2, group="g2", state="merged", target="int/g2", cases={"run": ["case_2"]})
-        for gid, state, members, created in (("g1", "open", ["1"], "2026-11-20T00:00:00Z"),
-                                             ("g2", "pr", ["2"], "2026-11-21T00:00:00Z")):
-            g = {"id": gid, "branch": "int/" + gid, "state": state, "members": members, "fix_round": 0,
-                 "job": None, "created": created, "history": []}
-            self.pool.update(lambda tx, g=g: tx.put_group(g), "test: group %s" % gid)
-
-    def test_off_the_finished_group_lands_before_the_open_one_starts(self):
-        self.config(groups_in_parallel=False)
-        res = self.controller()
-        self.assertEqual(res.returncode, 0, res.stderr[-2000:])
-        snap = self.snap()
-        self.assertEqual((self.state(1), self.state(2)), ("landed", "landed"))
-        landed_sha = snap.groups["g2"].get("landed_sha")
-        self.assertTrue(landed_sha, snap.groups["g2"])
-        made = [h["event"] for h in snap.groups["g1"]["history"] if h.get("event", "").startswith("branch int/g1 made")]
-        self.assertEqual(made, ["branch int/g1 made from main %s" % landed_sha[:12]], snap.groups["g1"]["history"])
-        self.assertEqual(int(snap.groups["g2"].get("fix_round") or 0), 0, "g2 needed no merge of main")
-
-
-class DoctorWhy(Dispatch):
-    """#81: actl doctor says why a finished group waits for an open one (groups not in parallel)."""
-
-    def setup_three(self, after=None, dep=False):
-        self.add(1, group="g1")
-        self.add(2, group="g2", state="merged", deps=[1] if dep else [])
+        self.add(2, group="g2", state="merged")
         self.add(3, group="g3", state="merged")
         self.group("g1", ["1"], created="2026-11-20T00:00:00Z")
         self.group("g2", ["2"], state="pr", created="2026-11-21T00:00:00Z")
         self.group("g3", ["3"], state="fixing", created="2026-11-22T00:00:00Z")
         if after:
             self.pool.update(lambda tx: tx.put_dag(dict(tx.data.raw["dag"], group_after=after)), "test: after")
-        self.config(groups_in_parallel=False)
 
-    def test_a_group_after_edge_is_a_warning_naming_the_edge(self):
+    def test_gaps_are_a_warning_with_the_chain_set_fix(self):
         import doctor
-        self.setup_three(after={"g2": ["g1"]})
+        self.setup_three(after={"g3": ["g2"]})
         rows = doctor.chain_rows(self.proj)
-        self.assertEqual(rows[0][1], "chain (groups in sequence: finished groups first, #81): g3 (fixing), "
-                         "g1 (open), g2 (pr)")
-        self.assertEqual(rows[1:], [(
-            "warning", "g2 (pr) waits for g1 (open): g2 waits for g1 (group_after: actl dag after g2 --add g1); no "
-            "regression runs for it until g1 lands (the group_after edge g2 after g1 is why)",
-            'actl dag after g2 --drop g1 --reason "..." if g2 should take its regression first')])
+        self.assertEqual(rows, [
+            ("info", "chain: g1 (open), g2 (pr), g3 (fixing)", None),
+            ("warning", "chain gaps: no edge decides g1 -> g2 (only the creation time orders it)",
+             'actl dag chain --set g1,g2,g3 --reason "..." writes the chain as shown (or list the groups in the '
+             "order they should take)")])
 
-    def test_a_ticket_dependency_is_an_info_row(self):
+    def test_a_chain_of_edges_has_no_gap_row(self):
         import doctor
-        self.setup_three(dep=True)
-        self.assertEqual(doctor.chain_rows(self.proj)[1:], [(
-            "info", "g2 (pr) waits for g1 (open): g2 waits for g1 (#2 depends on #1); no regression runs for it "
-            "until g1 lands", None)])
+        self.setup_three(after={"g2": ["g1"], "g3": ["g2"]})
+        self.assertEqual(doctor.chain_rows(self.proj), [("info", "chain: g1 (open), g2 (pr), g3 (fixing)", None)])
 
-    def test_no_edge_is_a_warning(self):
-        """Only an order that breaks #81 gets here: chain.order is replaced by the creation order."""
+    def test_a_cycle_is_a_warning(self):
         import doctor
-        self.setup_three()
-        self.assertEqual(doctor.chain_rows(self.proj)[1:], [], "nothing to say: g2 and g3 go first")
-        with mock.patch.object(chain, "order", lambda snap: ["g1", "g2", "g3"]):
-            rows = doctor.chain_rows(self.proj)
-        self.assertEqual([r[0] for r in rows[1:]], ["warning", "warning"])
-        self.assertTrue(rows[1][1].startswith("g2 (pr) comes after g1 (open) in the chain but waits for no open "
-                                              "group"), rows)
-        self.assertIn("actl dag after g1 --add g2", rows[1][2])
-
-    def test_groups_in_parallel_have_no_why_rows(self):
-        import doctor
-        self.setup_three(after={"g2": ["g1"]})
-        self.config(groups_in_parallel=True)
-        self.assertEqual(len(doctor.chain_rows(self.proj)), 1)
+        self.setup_three(after={"g2": ["g1", "g3"], "g3": ["g2"]})
+        rows = doctor.chain_rows(self.proj)
+        self.assertEqual(rows[1][0], "warning")
+        self.assertTrue(rows[1][1].startswith("the group order is a cycle: "), rows)
 
 
 class Shown(LoopCase):

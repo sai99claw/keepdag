@@ -7,8 +7,8 @@
 Prints the rows of `scripts/project_config.py doctor`, then one row per devloop.agents command
 that cannot start on this machine (checked against this shell's PATH), the devloop.sandbox
 setting with whether its program is on PATH (an error when it is on and missing, #44), the project
-phase in force (D-114), devloop.groups_in_parallel (#66), the chain of groups with, when groups are
-not in parallel, why a finished group waits for an open one (#81), devloop.large_read_bytes and
+phase in force (D-114), devloop.groups_in_parallel (#66), the chain of groups with its gaps (neighbours no
+edge links) and a cycle (D-144), devloop.large_read_bytes and
 devloop.bash_max_output with what each agent CLI gets (#71), the devloop.availability probe run once (#53: its row count, or a warning
 with why it failed), how a login failure is re-probed (#79: one info row, probe or retry per chain
 command, or off), an info row per open group whose integration branch's board/config.json differs
@@ -36,7 +36,7 @@ import testiface  # noqa: E402  the operational tests keys (#76)
 from core import accounts, agents, availability, cases, codemap, config, cooldown, home_version, osx, phase, rehearse, sandbox  # noqa: E402
 from core.gitx import Git  # noqa: E402
 from core import chain  # noqa: E402
-from core.pool import Pool, Snapshot  # noqa: E402
+from core.pool import Pool  # noqa: E402
 
 ROLES = config.ROLES
 NOT_CHECKED = ("warning", "devloop.agents not checked: fix the errors above first", None)
@@ -267,19 +267,14 @@ def groups_rows(root):
 
 
 SHOWN_GROUPS = 12   # groups named in the chain row before "and N more"
-SHOWN_REASONS = 3   # reasons named per waits-for hop
 
 
 def chain_rows(root):
-    """#81: one info row with the chain (core/chain.order on the pool, under devloop.groups_in_parallel
-    as board/config.json has it now: the order the controller, the board and the idle page use),
-    and, with groups not in parallel, one row per pr or fixing group that an open group not built
-    yet (chain.unbuilt) comes before in it, saying why: the waits-for path to the open group it
-    waits for, a warning when a
-    group_after edge is on it (the fix drops the edge, if the finished group should go first), an
-    info row when only ticket dependencies are (the group needs that work), and a warning when it
-    waits for no open group (chain.order should have placed it first). None when the config or the
-    pool cannot be read, or no group is in the chain."""
+    """D-144: one info row with the chain of groups (core/chain.order on the pool: the order the
+    controller, the board and the idle page use), a warning naming each pair of neighbours in it
+    that no edge links (core/chain.linear: there only the creation time orders them) with the
+    `actl dag chain --set` that writes the chain as it is, and a warning naming a cycle of the
+    group order. None when the config or the pool cannot be read, or no group is in the chain."""
     try:
         cfg = config.Config(root)
     except osx.OSFailure:
@@ -287,49 +282,27 @@ def chain_rows(root):
     if not os.path.isdir(os.path.join(cfg.pool_path, ".git")):
         return []
     try:
-        raw = Pool(cfg.pool_path, branch=cfg.pool_branch, remote=cfg.pool_remote).snapshot().raw
+        snap = Pool(cfg.pool_path, branch=cfg.pool_branch, remote=cfg.pool_remote).snapshot()
     except osx.OSFailure:
         return []
-    snap = Snapshot(raw, sequential=not config.groups_in_parallel_now(cfg))
     order = chain.order(snap)
     if not order:
         return []
     named = ", ".join("%s (%s)" % (gid, snap.groups[gid].get("state")) for gid in order[:SHOWN_GROUPS])
     more = " and %d more" % (len(order) - SHOWN_GROUPS) if len(order) > SHOWN_GROUPS else ""
-    rows = [("info", "chain (%s): %s%s" % (
-        "groups in sequence: finished groups first, #81" if snap.sequential else "groups in parallel: creation order",
-        named, more), None)]
-    if not snap.sequential:
-        return rows
-    for at, gid in enumerate(order):
-        state = snap.groups[gid].get("state")
-        before = [a for a in order[:at] if chain.unbuilt(snap, a)]
-        if state not in ("pr", "fixing") or not before:
-            continue
-        path = chain.open_path(snap, gid)
-        if path is None:
-            rows.append(("warning", "%s (%s) comes after %s (%s) in the chain but waits for no open group (no ticket "
-                         "dependency or group_after edge leads to one): no regression runs for it until %s lands"
-                         % (gid, state, before[-1], snap.groups[before[-1]].get("state"), before[-1]),
-                         "report it to KeepDAG (chain.order should place %s first); meanwhile actl dag after %s --add %s "
-                         "--reason \"...\" puts %s after it" % (gid, before[-1], gid, before[-1])))
-            continue
-        hops, edge = [], None
-        for b, a in zip(path, path[1:]):
-            why = chain.edge_reasons(snap, b, a)
-            if "group_after" in why and edge is None:
-                edge = (b, a)
-            shown_why = ["group_after: actl dag after %s --add %s" % (b, a) if w == "group_after" else w for w in why]
-            extra = " and %d more" % (len(shown_why) - SHOWN_REASONS) if len(shown_why) > SHOWN_REASONS else ""
-            hops.append("%s waits for %s (%s%s)" % (b, a, "; ".join(shown_why[:SHOWN_REASONS]), extra))
-        text = "%s (%s) waits for %s (%s): %s; no regression runs for it until %s lands" % (
-            gid, state, path[-1], snap.groups[path[-1]].get("state"), ", ".join(hops), path[-1])
-        if edge is not None:
-            rows.append(("warning", text + " (the group_after edge %s after %s is why)" % edge,
-                         "actl dag after %s --drop %s --reason \"...\" if %s should take its regression first"
-                         % (edge[0], edge[1], gid)))
-        else:
-            rows.append(("info", text, None))
+    rows = [("info", "chain: %s%s" % (named, more), None)]
+    loop = chain.cycle(snap)
+    if loop:
+        rows.append(("warning", "the group order is a cycle: %s (the chain above breaks it at an arbitrary place)"
+                     % " -> ".join(loop),
+                     "actl dag after <a> --drop <b> --reason \"...\" on one edge of it, or actl dag chain --set "
+                     "<every unfinished group in order> --reason \"...\""))
+    gaps = chain.linear(snap)
+    if gaps:
+        rows.append(("warning", "chain gaps: no edge decides %s (only the creation time orders %s)"
+                     % (", ".join("%s -> %s" % pair for pair in gaps), "them" if len(gaps) > 1 else "it"),
+                     "actl dag chain --set %s --reason \"...\" writes the chain as shown (or list the groups in "
+                     "the order they should take)" % ",".join(order)))
     return rows
 
 

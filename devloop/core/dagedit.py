@@ -4,6 +4,7 @@ scheduling, not ticket content, so these changes never touch a ticket's text.
     apply(tx, ident, by, why, add=M | drop=M | to=G|"new")
     back_to_ready(tx, ticket, why)                  issue #55: a ticket put back to ready gets a group
     after_apply(tx, a, by, why, add=B | drop=B)    D-099: group a comes after group b, or no longer
+    chain_apply(tx, [gA, gB, ...], by, why)        D-144: the whole chain of groups, first first
 
 runs inside one pool write (Pool.update). Every check runs on the data `tx` read, on an in-memory
 copy of the changed dag.json entry and group fields, before anything is written. Returns the
@@ -69,7 +70,7 @@ class Dry:
     """A Tx on an in-memory copy of `data`: a change runs here first, so a refusal halfway writes nothing."""
 
     def __init__(self, data):
-        self.data = Snapshot(copy.deepcopy(data.raw), sequential=getattr(data, "sequential", False))
+        self.data = Snapshot(copy.deepcopy(data.raw))
 
     def ticket(self, ident):
         return self.data.ticket(ident)
@@ -148,7 +149,10 @@ def _changed(data, n, add, drop, to):
     old = snap.tickets[n].get("group")
     gid = data.next_group_id() if to == "new" else to
     if to == "new":
+        last = chain.tail(data)
         snap.groups[gid] = {"id": gid, "state": "open", "members": [], "created": osx.now()}
+        if last is not None:      # pool.new_group's edge to the chain's tail (D-144)
+            snap.raw["dag"].setdefault("group_after", {})[gid] = [last]
     elif takes_fix_ticket(snap.groups[gid]):
         set_group_state(snap.groups[gid], "open")
     if old in snap.groups:
@@ -175,7 +179,8 @@ def check(data, n, why, add=None, drop=None, to=None, mentions=True):
             return p
     loop = chain.cycle(after)
     if loop:
-        return "the group order would be a cycle: " + " -> ".join(loop)
+        tail = " (a new group goes at the end of the chain, D-144)" if to == "new" else ""
+        return "the group order would be a cycle: " + " -> ".join(loop) + tail
     return None
 
 
@@ -272,7 +277,9 @@ def print_place_hint(snap, ident):
 
 
 def after_check(data, a, b, why, add):
-    """D-099: the refusal line for putting group a after group b (add) or dropping that edge, or None."""
+    """D-099: the refusal line for putting group a after group b (add) or dropping that edge, or None.
+    A group with its regression running or verified takes only an edge that leaves the chain's
+    order as it is (D-144: the chain is made of edges, so an edge that only states it is welcome)."""
     if not str(why or "").strip():
         return "--reason is required and must not be blank"
     for gid in (a, b):
@@ -281,22 +288,31 @@ def after_check(data, a, b, why, add):
     if a == b:
         return "%s cannot be after itself" % a
     ga, gb = data.groups[a], data.groups[b]
-    if (ga.get("job") or {}).get("kind") == "regression":
-        return "group %s has a regression running: its order no longer changes" % a
-    if ga.get("state") in ("verified",) + DONE:
+    if ga.get("state") in DONE:
         return "group %s is %s: its order no longer changes" % (a, ga.get("state"))
     have = chain.after_edges(data).get(a, [])
     if not add:
-        return None if b in have else "%s is not set after %s" % (a, b)
-    if b in have:
-        return "%s is already set after %s" % (a, b)
-    if gb.get("state") in DONE:
-        return "group %s is %s: %s cannot wait for it" % (b, gb.get("state"), a)
+        if b not in have:
+            return "%s is not set after %s" % (a, b)
+    else:
+        if b in have:
+            return "%s is already set after %s" % (a, b)
+        if gb.get("state") in DONE:
+            return "group %s is %s: %s cannot wait for it" % (b, gb.get("state"), a)
     snap = Snapshot(copy.deepcopy(data.raw))
-    snap.raw["dag"].setdefault("group_after", {}).setdefault(a, []).append(b)
+    edges = snap.raw["dag"].setdefault("group_after", {})
+    if add:
+        edges.setdefault(a, []).append(b)
+    else:
+        edges[a] = [x for x in edges[a] if x != b]
     loop = chain.cycle(snap)
     if loop:
         return "the group order would be a cycle: " + " -> ".join(loop)
+    fixed = "has a regression running" if (ga.get("job") or {}).get("kind") == "regression" else (
+        "is verified" if ga.get("state") == "verified" else None)
+    if fixed and chain.order(snap) != chain.order(data):
+        return ("group %s %s: its order no longer changes (the chain would be %s instead of %s)"
+                % (a, fixed, ", ".join(chain.order(snap)), ", ".join(chain.order(data))))
     return None
 
 
@@ -318,6 +334,67 @@ def after_apply(tx, a, by, why, add=None, drop=None):
     tx.put_dag(dag)
     what = "dag: %s %s %s" % (a, "after" if add is not None else "no longer after", b)
     for gid in (a, b):
+        g = tx.data.groups[gid]
+        event(g, what, by=by, why=why)
+        tx.put_group(g)
+    return None
+
+
+def chain_check(data, gids, why):
+    """D-144: the refusal line for writing the chain as `gids` (a list of group ids, first first), or
+    None. It must name every group not landed or cancelled exactly once, no group may have a job
+    (its order is being acted on), and it must not put a group before one its tickets depend on
+    (the refusal names those dependencies; group_after edges do not count, they are rewritten)."""
+    if not str(why or "").strip():
+        return "--reason is required and must not be blank"
+    live = chain.order(data)
+    for gid in gids:
+        if gid not in data.groups:
+            return "group %s does not exist" % gid
+        if gid not in live:
+            return "group %s is %s: the chain lists only groups not landed or cancelled" % (
+                gid, data.groups[gid].get("state"))
+    twice = sorted({g for g in gids if gids.count(g) > 1}, key=chain._natural)
+    if twice:
+        return "listed more than once: " + ", ".join(twice)
+    missing = [g for g in live if g not in gids]
+    if missing:
+        return "--set must list every group not landed or cancelled; missing: " + ", ".join(missing)
+    busy = ["%s (%s)" % (g, (data.groups[g].get("job") or {}).get("kind") or "job") for g in live
+            if data.groups[g].get("job")]
+    if busy:
+        return "a group has a job running: %s; the chain changes only while no group has one" % ", ".join(busy)
+    bare = Snapshot({"dag": dict(copy.deepcopy(data.raw["dag"]), group_after={}), "tickets": data.tickets,
+                     "groups": data.groups})
+    rel, at = chain.waits(bare), {g: k for k, g in enumerate(gids)}
+    against = []
+    for b in gids:
+        for a in sorted(rel[b], key=chain._natural):
+            if at[a] > at[b]:
+                against.append("%s before %s, but %s" % (b, a, "; ".join(chain.edge_reasons(bare, b, a))))
+    if against:
+        return "the order contradicts ticket dependencies: " + " | ".join(against)
+    return None
+
+
+def chain_apply(tx, gids, by, why):
+    """Check, then write dag.json's group_after so the chain is `gids`: each group after the one
+    before it, and no other edge on those groups (an edge the new chain implies is redundant, one
+    it contradicts is replaced); edges of landed or cancelled groups stay. One event per listed
+    group. Returns the refusal line, or None when written."""
+    bad = chain_check(tx.data, gids, why)
+    if bad:
+        return bad
+    dag = tx.data.raw["dag"]
+    edges = dag.setdefault("group_after", {})
+    for k, gid in enumerate(gids):
+        if k:
+            edges[gid] = [gids[k - 1]]
+        else:
+            edges.pop(gid, None)
+    tx.put_dag(dag)
+    what = "dag: chain set: %s" % ", ".join(gids)
+    for gid in gids:
         g = tx.data.groups[gid]
         event(g, what, by=by, why=why)
         tx.put_group(g)

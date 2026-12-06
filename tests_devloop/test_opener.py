@@ -1516,7 +1516,8 @@ class OpenerGroupChoice(LoopCase):
         self.group("g1", "stuck", ["1"])
         self.group("g2", "landed", ["2"])
         self.assertEqual(ticket_creator.groups_section(self.snap()).split("\n")[2:],
-                         ["The chain, oldest first; a new group goes at the end.",
+                         ["The chain of groups, in order: one straight chain that only dependencies decide "
+                         "(ticket dependencies and group_after edges); a new group goes at the end.",
                           "- g1 (stuck, takes no new tickets): #1 [ready] ticket 1"])
 
 

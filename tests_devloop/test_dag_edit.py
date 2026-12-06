@@ -497,12 +497,15 @@ class T141Acceptance(LoopCase):
     def test_item6d_regression_running(self):
         self.three(g1=("pr", {"kind": "regression", "stamp": "x"}), t1=dict(state="merged"))
         self.set_after({"g1": ["g2"]})
-        s = "group g1 has a regression running: its order no longer changes"
-        self.refused(("after", "g1", "--add", "g3", "--reason", "r"), s)
-        self.refused(("after", "g1", "--drop", "g2", "--reason", "r"), s)
-        self.refused(("after", "g1", "--drop", "g3", "--reason", "r"), s)    # before (f)
+        # D-144: only an edge that changes the chain's order is refused
+        s = ("group g1 has a regression running: its order no longer changes (the chain would be %s instead of "
+             "g2, g1, g3)")
+        self.refused(("after", "g1", "--add", "g3", "--reason", "r"), s % "g2, g3, g1")
+        self.refused(("after", "g1", "--drop", "g2", "--reason", "r"), s % "g1, g2, g3")
+        self.refused(("after", "g1", "--drop", "g3", "--reason", "r"), "g1 is not set after g3")
         self.set_group("g1", state="verified")
-        self.refused(("after", "g1", "--add", "g3", "--reason", "r"), s)     # job checked before the state
+        self.refused(("after", "g1", "--add", "g3", "--reason", "r"), s % "g2, g3, g1")  # job named before the state
+        self.ok("after", "g3", "--add", "g2", "--reason", "r")     # g3 already comes after g2: the order stays
         self.set_group("g1", state="pr", job=None)
         self.ok("after", "g1", "--add", "g3", "--reason", "r")
 
@@ -512,6 +515,13 @@ class T141Acceptance(LoopCase):
         for state in ("verified", "landed", "cancelled"):
             self.set_group("g1", state=state)
             s = "group g1 is %s: its order no longer changes" % state
+            if state == "verified":    # D-144: refused only when the edge changes the chain's order
+                self.refused(("after", "g1", "--add", "g3", "--reason", "r"),
+                             s + " (the chain would be g2, g3, g1 instead of g2, g1, g3)")
+                self.refused(("after", "g1", "--drop", "g2", "--reason", "r"),
+                             s + " (the chain would be g1, g2, g3 instead of g2, g1, g3)")
+                self.refused(("after", "g1", "--drop", "g3", "--reason", "r"), "g1 is not set after g3")
+                continue
             self.refused(("after", "g1", "--add", "g3", "--reason", "r"), s)
             self.refused(("after", "g1", "--drop", "g2", "--reason", "r"), s)
             self.refused(("after", "g1", "--drop", "g3", "--reason", "r"), s)   # before (f)

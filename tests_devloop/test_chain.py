@@ -142,6 +142,8 @@ class T122Acceptance(LoopCase):
         self.assertEqual(list(chain.behind(snap, "g75")), ["g63", "g64"])
 
     def test_f3_creation_before_number(self):
+        """D-144: groups no edge orders (a pool written before the tail edges) fall back to the
+        creation key, the creation time before the number."""
         chain = self.chain()
         snap = dag_snap([("g10", 1, "open", []), ("g9", 2, "open", [])], {})
         self.assertEqual(chain.order(snap), ["g10", "g9"])
@@ -265,12 +267,13 @@ class T117Acceptance(LoopCase):
         self.assertIn("fix round 1 not counted", " ".join(evs))
 
     def test_a_later_group_done_first_waits_for_the_earlier_one(self):
-        """Acceptance 4."""
+        """Acceptance 4, D-144: by the edge adoption writes (g2 after g1), not by creation time."""
         self.add(1)
         self.add(2)
         self.plan(worker={"1": ["slow"]})
         self.run_ok()
         snap = self.snap()
+        self.assertEqual(snap.raw["dag"].get("group_after"), {"g2": ["g1"]})
         self.assertEqual((self.state(1), self.state(2)), ("landed", "landed"))
         self.assertEqual(len(started(snap, "g2")), 1, events(snap, "g2"))
         g1_landed = landed_at(snap, "g1")
@@ -313,12 +316,17 @@ class GroupAfterUnits(unittest.TestCase):
         self.assertEqual(chain.waits(snap), {"g1": {"g2", "g3"}, "g2": set(), "g3": set()})
 
     def test_done_unknown_and_self_edges_order_nothing(self):
+        """D-144: an edge passes through a landed or cancelled group (g1 after landed g2, g2 after
+        g4: g1 waits for g4), not through an unknown one (g9) or a self edge."""
         from core import chain
         snap = self.snap([("g1", "open"), ("g2", "landed"), ("g3", "cancelled"), ("g4", "open")],
                          {"g1": ["g1", "g2", "g3", "g9"], "g9": ["g4"], "g2": ["g4"]})
-        self.assertEqual(chain.waits(snap), {"g1": set(), "g4": set()})
+        self.assertEqual(chain.waits(snap), {"g1": {"g4"}, "g4": set()})
         self.assertEqual(chain.after_edges(snap),
                          {"g1": ["g1", "g2", "g3", "g9"], "g9": ["g4"], "g2": ["g4"]})
+        snap = self.snap([("g1", "open"), ("g2", "landed"), ("g3", "cancelled"), ("g4", "open")],
+                         {"g1": ["g1", "g2", "g3", "g9"], "g9": ["g4"]})
+        self.assertEqual(chain.waits(snap), {"g1": set(), "g4": set()})
 
     def test_ticket_part_unchanged_and_merged_with_edges(self):
         from core import chain
