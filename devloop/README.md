@@ -1437,6 +1437,31 @@ counts that budget in tokens, for every tool output), unless the command already
 agy CLI has no setting devloop can pass, so agy agents are not capped; `actl doctor` prints one row for
 each key saying what each CLI gets.
 
+## Prompt size (`devloop.prompt_limits`, #82)
+
+Some commands cannot take a large prompt at all: the agy CLI reads it only as one `-p` argument, and
+Linux caps one argument at 128 KiB, so the agy adapter refuses a prompt over 122880 bytes before agy
+starts. Before every command start of every role (worker, verifier, reviewer, fixer, opener, merger,
+memory consolidation), devloop measures the prompt that command would get (UTF-8 bytes, its memory
+and delegate line included) against the command's known limit: `devloop.prompt_limits` looked up by
+account id (`agy/a1`), `argv[0]` as configured, program basename, then account CLI (`agy`); else the
+built-in limits (`agy`: 122880). A null value means no limit. A command over its limit is not started:
+the chain falls through as for a missing command, with a `fell_back_from` row `{"outcome": "prompt
+too large", "bytes", "limit"}`. Nothing is parked and no page is sent: it is not the account's or the
+agent's failure. A run whose log says its adapter refused the prompt for its size ("the prompt is N
+bytes, over the M ...", or a "cannot start ...: Argument list too long" line of the adapter's own)
+is the same fall-through; that command is skipped for the rest of the run. When no command of the
+chain can take the prompt and none is parked to wait for, nothing more runs: the Hand's problem says
+"<role> did not run: its prompt is N bytes, larger than every command of its chain can take (...)".
+The merge step pages the main session at once in that case (a second attempt, with a longer prompt,
+would not run either).
+
+The merger prompt names the tickets' tests in short (`core.mergegate.listing`): per ticket at most 12
+names, each id collapsed to the id it is nested under (`mod.Class.test` -> `mod.Class` -> `mod`,
+`path::Class::test[p]` -> ... -> `path`, the rule of `scripts/testids.py`) with how many ids it covers,
+the section capped at 6000 characters. The full id list of each ticket, which the gate runs, is in
+`ticket-tests.json` in the merge's run dir, and the prompt points to it.
+
 ## Write sandbox (`devloop.sandbox`, #44)
 
 Off by default. Without it nothing limits what a running agent writes outside its worktree:

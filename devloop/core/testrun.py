@@ -28,7 +28,7 @@ SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
 _spec = importlib.util.spec_from_file_location("devloop_testids", os.path.join(SCRIPTS, "testids.py"))
 _testids = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_testids)
-ids_overlap, nested = _testids.ids_overlap, _testids.nested
+ids_overlap, nested, id_parent = _testids.ids_overlap, _testids.nested, _testids.parent
 
 # a failing row with no exception whose message only says the test did not run or finish (an adapter
 # that does not mark such rows `finished: false`): not finished only in a run its limit cut, or in an
