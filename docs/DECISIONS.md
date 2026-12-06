@@ -732,3 +732,25 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 3. 一次寫出 hand-in 的 run 關掉它那個帳號開著的 login/credit 頁(`core/envpages.py`,含舊的 basename 頁),頁上註明自己關的;
    `actl tickets login-ok X` 在沒在等時改成關掉 X 的過期 login-/credit-/human- 頁。
 4. 推論的代價：等待期間那個 issuer 收其他 agent 的結果會晚最多 60 s(不會中斷它們)。
+
+## D-142(2026-12-06)issue #82:prompt 超過帳號收得下的大小就換下一個;merger 的測試清單只列簡稱
+使用者原話：無(由使用者的 T 主線代為提出;直接模式 D-107)
+1. 實測(T 回報):g158 的 merger prompt 954 KB,其中「The tests that decide your merge」945 KB(2,666 個測試方法 id、只來自 15 個模組);
+   agy adapter 因為超過 122880 bytes 拒收(rc 2),被算成合併失敗,10 秒內兩次機會用完，組 stuck。
+2. merger 的清單(`mergegate.listing`):每張票的 id 逐層收合成上一層(`testids.parent`,同 `ids_overlap` 的巢狀規則，不假設是 Python)到最多 12 個名稱，
+   附數量;整段上限 6000 字元;完整清單寫在合併 run dir 的 `ticket-tests.json`,prompt 指過去。關卡本身照跑完整清單(D-137 不變)。
+3. 每個角色啟動每個指令前(`agents.Pending._spawn_next`)量實際 prompt 的 bytes:超過那個指令的上限就不起、換鏈上的下一個(`tried` 記
+   `prompt too large`),不 park、不發頁;adapter 事後的拒收句或 E2BIG 也一樣處理，並記住這次 run 的上限。上限：內建 `agy` 120 KiB,
+   `devloop.prompt_limits` 可加或覆寫(null = 不限)。整條鏈都收不下 → Hand `too_large`;merge 直接發頁給主線，不跑第二次。
+4. 取捨(推論):worker/fixer 等角色整條鏈都收不下時，照各自流程算一輪(沒改成直接 stuck);claude 的 "Prompt is too long" 是 API context 錯誤、
+   可能在 run 中途發生，不當成拒收。
+
+## D-143(2026-12-06)issue #81:依序模式下，做完的組排在還沒開工的組前面
+使用者原話：無(由使用者的 T 主線代為提出;直接模式 D-107)
+1. 實測(T 回報):`groups_in_parallel: false` 時鏈照建立順序排,g158–g160 全部 merged 卻排在沒開工的 g156、g157 後面，沒有 regression;
+   T 用 `actl dag after g156 --add g158…` 繞過。
+2. 做法(`core/chain.place_key`,只在依序模式):有已合入成果要驗證或落地的組(pr、fixing、verified、有 merged 成員的 stuck、帶 `queued` 又重開的 open),
+   而且它傳遞地等待的組裡沒有還沒建好的 open 組 → 排最前面;彼此之間照 `queued`(第一次離開 open 的時間，之後不改)排，正在 regression 的不會被後完成的超車。
+   其餘照建立順序。票依賴與 `group_after` 仍然說了算;落地條件不變。
+3. 平行模式不變:issue 的規則套到平行模式會推翻 #117 驗收 4(後建的組先做完要等先建的),要不要擴大由使用者決定。
+4. `actl doctor` 印鏈的順序;依序模式下 pr/fixing 組排在 open 組後面時說明原因(`group_after` 邊給 warning 附 `actl dag after X --drop Y`,票依賴給 info)。

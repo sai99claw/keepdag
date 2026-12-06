@@ -973,3 +973,11 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 範圍外的既有 bug(D-140 第 5 點):`_outcome` 的中途 Stuck 沒帶 `round_costs`,可另開票。
 - T 要做的：拉 A、`actl check`、只重啟 controller;不用新設定。T 的 adapter 若自己讀 `board/config.json` 的時限，改讀 `KEEPDAG_TEST_TIMEOUT`;
   沒跑完的列要標 `finished: false` 接續跑才有效。通知貼在 GitHub keepdag #74 的留言(雲端 session 傳不到使用者電腦上的 session)。
+
+## 2026-12-06 issue #81、#82(D-142、D-143)
+- #82(擋住 T 的合併):`mergegate.compact/listing`、`testids.parent`、`agents.prompt_limit/prompt_refused/_refused`、`devloop.prompt_limits`、
+  `adapters/agy` 讀 `agents.PROMPT_LIMITS`;新模組 `tests_devloop/test_prompt_size.py`。`_record_cost` 不再寫 None。
+- #81:`chain.place_key/unbuilt/open_path/edge_reasons`、組欄位 `queued`、`Snapshot(sequential=…)`、doctor `chain_rows`。
+- 待使用者裁示:#81 要不要也套到平行模式;整條鏈收不下時一般角色仍算一輪;看板/idle 頁的「等誰」仍是 `waits_for`(真正原因看 doctor)。
+- T:更新 A、只重啟 controller,不用新設定;g156 after g158 那幾條 workaround 邊可留可刪(`actl dag after g156 --drop g158 --reason …`)。
+  通知貼在 keepdag #82 的留言(這個雲端 session 的 SendMessage 被擋，HTTP 401)。
