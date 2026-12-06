@@ -39,6 +39,11 @@ All notable changes to KeepDAG are recorded here. The format follows
 - `actl tickets ready gN` takes a `fixing` group (or a `pr` group waiting to start a fix round) whose
   integration branch moved past the sha its fix round was measured on while no fixer agent runs:
   the round ends uncounted and the group goes back to the regression (#69).
+- `devloop.login_reprobe_seconds` (default 60; null = off, #79): with `devloop.availability` set, a
+  run whose CLI says its login failed waits that long and runs the probe once, uncached; a row that
+  says the account is usable with `"state": "ok"` makes the failure transient (the same command runs
+  again; nothing is parked or paged). `actl doctor` prints one row saying whether login failures are
+  re-probed and which chain commands no probe row names.
 
 ### Fixed
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
@@ -52,6 +57,13 @@ All notable changes to KeepDAG are recorded here. The format follows
   (#69).
 - A quota sleep ends early when a command of the chain that was parked as it began becomes usable
   (e.g. after `actl tickets login-ok`), instead of waiting for the reset of the one it picked (#69).
+- Login and credit env pages close by themselves once the account works again (#79): a run that
+  writes a hand-in acks its command's open `login-`, `credit-` and `human-` pages (also those of its
+  program's basename, such as `credit-claude` from before account ids) with a `closed_note` saying
+  why, unless a cooldown record still parks that name; the availability probe does the same for the
+  records it drops. A run with no such page open writes nothing to the pool.
+- `actl tickets login-ok <name>` on a name that waits for no login or credit closes its stale
+  `login-`, `credit-` and `human-` pages and says so, instead of only answering "not waiting" (#79).
 
 ## [0.1.0] - 2026-12-05
 

@@ -226,6 +226,7 @@ Roles: `creator` (the opener), `worker`, `worker_simple`, `verifier`, `verifier_
 | `devloop.accounts_dir` | string? | null = the machine-wide registry (`actl accounts list` prints where) | The accounts registry folder: an absolute path or `~/...`, outside every repository. `KEEPDAG_ACCOUNTS_DIR` overrides it. |
 | `devloop.availability` | string? | null | Shell command that prints, as JSON, which accounts or commands are usable; asked before a chain is picked. |
 | `devloop.availability_ttl_seconds` | number | `300` | How long one availability answer is reused. |
+| `devloop.login_reprobe_seconds` | number? | `60` | A run whose CLI says its login failed waits this long, then runs `devloop.availability` once, uncached: a row that says the account is usable with `"state": "ok"` means the failure was transient (the command runs again, nothing is parked or paged). null, or `devloop.availability` unset = parked and paged at once. |
 | `devloop.quota_retry_seconds` | int | `1800` | Wait after a usage-limit hit whose message names no reset time. |
 | `devloop.no_credit_recheck_hours` | number | `6` | A command whose credit ran out is skipped this long, then tried again. |
 | `devloop.handoff_wait_minutes` | number? | `30` | When every command of a chain is parked longer than this, the issuer hands its ticket off instead of waiting; null = wait. |

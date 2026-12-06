@@ -18,6 +18,7 @@
     python3 devloop/tickets.py lessons --layer role --name worker --file OLD.md   # old notes -> lessons
     python3 devloop/tickets.py release g1 [--again] [--by NAME] [--page P]  # re-run a landed group's failed release
     python3 devloop/tickets.py login-ok agy.sh [--by NAME]   # after a new login or a fixed account: clear its needs_login / no_credit marks, ack its pages
+                                                    # (an account that waits for nothing: ack its stale login-/credit- pages, #79)
     python3 devloop/tickets.py approve 203 --page P --reason "..." [--by NAME]   # let the change a hard_block page listed merge
     python3 devloop/tickets.py handoff 203 [--reason R] [--by NAME]   # a running ticket: its issuer stops at a check point, work kept, back to ready
     python3 devloop/tickets.py handoff 203 --fresh [--reason R] [--by NAME]   # the same, but t/203 and t/203-cases are dropped (kept under refs/devloop/dropped/) and it starts again from its target's head
@@ -308,6 +309,8 @@ def page_lines(name, row):
                                    "  (for the main session)" if row.get("audience") == "main" else "")]
     for line in str(row.get("text") or "").splitlines()[:8]:
         out.append("    " + line)
+    if row.get("acked") and row.get("closed_note"):    # issue #79: a page that closed by itself says why
+        out.append("    (%s)" % row["closed_note"])
     return out + pages.lines(name, row)
 
 
@@ -482,6 +485,13 @@ def cmd_login_ok(pool, args):
     login = cooldown.clear_login(name)
     credit = cooldown.clear_credit(args.command, exact=account)
     if not (login or credit):
+        # issue #79: nothing waits, but its login / credit pages may still be open (the record went
+        # by a probe, another project's login-ok, or an older devloop): close them, saying so
+        stale = pool.update(lambda tx: _close_env_pages(tx, name, [], {name}, by),
+                            "%s: stale login / credit pages closed" % name)
+        if stale:
+            print("%s is not waiting for a login or credit; closed its stale page(s): %s" % (name, ", ".join(stale)))
+            return 0
         waiting = ", ".join(cooldown.login_names()) or "none"
         broke = cooldown.credit_names()
         if broke:
@@ -492,12 +502,20 @@ def cmd_login_ok(pool, args):
                   file=sys.stderr)
         return 2
     keys = ({name} if login else set()) | set(credit)
-    pool.update(lambda tx: close_pages(tx, "login-" + name, by) + close_pages(tx, "human-" + name, by)
-                + sum((close_pages(tx, "credit-" + p, by) for p in credit), [])
-                + _close_parked_env_pages(tx, keys, name, by),
-                "%s: login marked ok" % name)
+    pool.update(lambda tx: _close_env_pages(tx, name, credit, keys, by), "%s: login marked ok" % name)
     print("%s: login marked ok" % name)
     return 0
+
+
+def _close_env_pages(tx, name, credit, keys, by):
+    """Inside login-ok's write: ack the env pages login-<name>, human-<name> and credit-<name> (also
+    the legacy pages of a program's basename, such as credit-claude, issue #79), credit-<page> of
+    each cleared no_credit record's page in `credit`, and the parked tickets' pages
+    (_close_parked_env_pages). Returns the names of the pages it closed."""
+    done = []
+    for ref in ["login-" + name, "human-" + name, "credit-" + name] + ["credit-" + p for p in credit if p != name]:
+        done += close_pages(tx, ref, by)
+    return done + _close_parked_env_pages(tx, keys, name, by)
 
 
 def _waits_on(mark, keys, name):

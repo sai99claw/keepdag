@@ -9,7 +9,8 @@ that cannot start on this machine (checked against this shell's PATH), the devlo
 setting with whether its program is on PATH (an error when it is on and missing, #44), the project
 phase in force (D-114), devloop.groups_in_parallel (#66), devloop.large_read_bytes and
 devloop.bash_max_output with what each agent CLI gets (#71), the devloop.availability probe run once (#53: its row count, or a warning
-with why it failed), a warning when the pool
+with why it failed) and whether a login failure is re-probed through it (#79: one info row naming the
+chain commands its rows do not name, or saying it is off), a warning when the pool
 lies inside KeepDAG's checkout with no remote (#226), and a warning when the project's test
 files are not test files under its tests config (#50), the test tooling agents are given
 (tests.helpers and tests.guide, #72: an entry outside the repository is an error, a helper entry
@@ -29,7 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "scripts")]
 
 import project_config  # noqa: E402
-from core import accounts, agents, availability, cases, codemap, config, home_version, osx, phase, rehearse, sandbox  # noqa: E402
+from core import accounts, agents, availability, cases, codemap, config, cooldown, home_version, osx, phase, rehearse, sandbox  # noqa: E402
 from core.gitx import Git  # noqa: E402
 from core.pool import Pool  # noqa: E402
 
@@ -155,18 +156,31 @@ def context_rows(root):
     return [("info", read, None), ("info", out, None)]
 
 
-def availability_rows(root):
-    """One row when devloop.availability is set (#53): the probe run once, uncached (an info row
-    with how many rows it gave and how many say usable, or a warning naming why it failed: dispatch
-    then goes on with the stored cooldown records); none when unset or the config cannot be read."""
+def probe_once(root):
+    """(cfg, rows, error) of the devloop.availability probe run once, uncached; (cfg, None, None)
+    when it is not set; None when the config cannot be read."""
     try:
         cfg = config.Config(root)
     except osx.OSFailure:
+        return None
+    if not cfg.values.get("availability"):
+        return cfg, None, None
+    rows, error = availability.run(cfg)
+    return cfg, rows, error
+
+
+def availability_rows(root, probed=None):
+    """One row when devloop.availability is set (#53): the probe run once, uncached (an info row
+    with how many rows it gave and how many say usable, or a warning naming why it failed: dispatch
+    then goes on with the stored cooldown records); none when unset or the config cannot be read.
+    `probed`: probe_once(root) when the caller already ran it."""
+    probed = probe_once(root) if probed is None else probed
+    if probed is None:
         return []
+    cfg, rows, error = probed
     command = cfg.values.get("availability")
     if not command:
         return []
-    rows, error = availability.run(cfg)
     if error is not None:
         return [("warning", "devloop.availability (%s) failed: %s; dispatch goes on with the stored "
                  "cooldown records" % (command, error),
@@ -174,6 +188,44 @@ def availability_rows(root):
                  "probe), or set devloop.availability to null" % availability.PROBE_TIMEOUT)]
     return [("info", "devloop.availability (%s): %d row(s), %d usable" % (
         command, len(rows), sum(1 for r in rows if r.get("usable") is True)), None)]
+
+
+def login_probe_rows(root, probed=None):
+    """One info row (issue #79): whether a login failure is re-probed before its account is parked
+    as needing a new login and paged. Off (parked at once, as before) when devloop.availability or
+    devloop.login_reprobe_seconds is not set; else the delay and the chain commands (login keys:
+    account ids or program basenames) no row of the probe names, which are parked at once. None
+    when the config cannot be read. `probed`: probe_once(root) when the caller already ran it."""
+    probed = probe_once(root) if probed is None else probed
+    if probed is None:
+        return []
+    cfg, rows, error = probed
+    if not cfg.values.get("availability"):
+        return [("info", "login re-probe: off, devloop.availability is not set: a login failure parks its "
+                 "account and pages login-<account> at once", None)]
+    delay = cfg.values.get("login_reprobe_seconds")
+    if delay is None:
+        return [("info", "login re-probe: off, devloop.login_reprobe_seconds is null: a login failure parks "
+                 "its account and pages login-<account> at once", None)]
+    if error is not None:
+        return [("info", "login re-probe: after %gs through devloop.availability, which failed now: while it "
+                 "fails a login failure parks its account at once" % delay, None)]
+    keys = []
+    for role in ROLES:
+        try:
+            chain = cfg.agent_chain(role)
+        except osx.OSFailure:
+            continue
+        for argv in chain:
+            key = cooldown.login_key(argv)
+            if key not in keys:
+                keys.append(key)
+    unnamed = [k for k in keys if not any(availability.names(r, k) for r in rows or [])]
+    if unnamed:
+        return [("info", "login re-probe: after %gs through devloop.availability; its rows name no %s: a "
+                 "login failure of those parks them at once" % (delay, ", ".join(unnamed)), None)]
+    return [("info", "login re-probe: after %gs through devloop.availability (its rows name every chain "
+             "command)" % delay, None)]
 
 
 def phase_rows(root):
@@ -374,10 +426,12 @@ def main(argv):
     print(line)
     rows = project_config.doctor_rows(root)
     rows = [("warning", text, fix) for text, fix in warnings] + rows
+    probed = probe_once(root)
     code = project_config.print_rows(rows + agent_rows(root, rows, os.environ.get("PATH", ""))
                                      + sandbox_rows(root, os.environ.get("PATH", "")) + phase_rows(root)
                                      + groups_rows(root) + context_rows(root)
-                                     + availability_rows(root)
+                                     + (availability_rows(root, probed) if probed else [])
+                                     + (login_probe_rows(root, probed) if probed else [])
                                      + pool_rows(root) + test_file_rows(root) + test_tooling_rows(root))
     if not argv:
         return code
