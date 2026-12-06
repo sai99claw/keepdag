@@ -266,6 +266,7 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
         short = self.memory_short() is not None   # work that only waits for memory is not busy
         active = [g for g in snap.groups.values()
                   if g.get("state") == "verified" or g.get("job")
+                  or (g.get("state") == "open" and not self.open_stays(snap, g))
                   or (not short and g.get("state") == "open" and self.open_has_work(snap, g))
                   or (not short and g.get("state") in ("pr", "fixing") and chain.waits_for(snap, g["id"]) is None)]
         return bool(started or keeping or running or active or self.children)
