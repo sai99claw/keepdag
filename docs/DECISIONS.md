@@ -765,15 +765,16 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 
 ## D-145(2026-12-06)預設依序；積極平行才讓後面的組偷跑
 使用者原話：同 D-144。
-1. `devloop.groups_in_parallel` 預設改 `false`:前一組做完、regression 綠、落地後才發下一組的票，接受平行度不滿。`true` = 積極平行，後面的組可以先開工;regression 與落地仍照鏈。
-2. key 不改名(主線依 Fable 建議的預設，使用者未表示意見);文件改稱「積極平行」。沒寫這個 key 的專案升級後變依序。
-3. 取代 #66 的預設值。
+1. 預設依序：前一組做完、regression 綠、落地後才發下一組的票，接受平行度不滿。積極平行時後面的組可以先開工;regression 與落地仍照鏈。
+2. key 改名為 `devloop.aggressive_parallel`(預設 `false`)。使用者原話(回答 key 要不要改名):「1 改成 aggressive_parallel」。
+   舊 key `groups_in_parallel` 當作別名照讀，doctor 提醒改名;兩個都寫且值不同時設定檢查報錯。沒寫的專案升級後變依序。
+3. 取代 #66 的 key 與預設值。
 
 ## D-146(2026-12-06)壞掉的狀態由主線修好再交給 devloop
 使用者原話：同 D-144。
 1. devloop 不再用啟發式繞過混亂狀態:D-143 的 `place_key` 提前與 `queued` 移除。
 2. 「devloop 能跑的狀態」由 `actl doctor` 與 controller 共用一份檢查:鏈沒有環也沒有缺口;依序模式下已開工的組是鏈的前綴;有成果的組 `int/gN` 存在。
-   不成立 → controller 不起新工作(跑著的跑完),發一頁 `env` 給主線，逐條寫違規與修法。從平行切回依序造成違規也一樣擋(主線依 Fable 建議的預設)。
+   不成立 → controller 不起新工作(跑著的跑完),發一頁 `env` 給主線，逐條寫違規與修法。從平行切回依序造成違規也一樣擋;使用者原話:「2 擋 先整理好再開工」。
 3. 主線用 Claude Code 自己的工具(git、`actl dag`、`actl tickets`)修到檢查全過，再 `actl run`;不計較這段時間。
 
 ## D-147(2026-12-06)prompt 異常大就擋下，交主線處理
