@@ -36,6 +36,11 @@ whatever its outcome. A merged or landed ticket is frozen: every
 
 Exit: 0 done · 1 the opener's hand-in stayed unusable (reported) · 3 a question for the user
 (reported; the issuer that ran a worker's or verifier's revision leaves the ticket stuck) · 2 refused.
+
+An abnormally large opener prompt (D-147: over devloop.prompt_max_bytes, or no command of the creator
+chain can take it) starts no opener and is not retried: one decision page for the main session
+(audience "main", core/promptsize.py), one stderr line, exit 1; revise()'s outcome then carries
+"too_large" and the issuer leaves the ticket stuck (prompt) without a second page.
 """
 
 import argparse
@@ -55,6 +60,7 @@ from core import chain as chainmod  # noqa: E402
 from core import dag as dagmod  # noqa: E402
 from core import dagedit  # noqa: E402
 from core import merged as mergedmod  # noqa: E402
+from core import promptsize  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
 from core.pool import (Snapshot, close_pages, event, frozen_reason, leave_group, new_group,  # noqa: E402
                        set_group_state)
@@ -605,6 +611,9 @@ def _open_tickets(cfg, pool, request, via, by, origin=None):
         hand = pend.finish()
         if hand.cost:
             rows.append(hand.cost)
+        if hand.too_large is not None:      # D-147: no opener ran; no second attempt
+            return opener_too_large(pool, "request", hand.too_large, "the request", rows,
+                                    request=request[:2000], request_id=rid)
         login = None
         if (hand.cost or {}).get("outcome") == "needs login":
             program = hand.cost["command"]
@@ -706,6 +715,20 @@ def _open_tickets(cfg, pool, request, via, by, origin=None):
             "the opener could not produce valid tickets: send the request again?",
             [pages.option("ack", "nothing was opened; send the request again with `actl new --request` after reading the errors")],
             "nothing was written to the pool, and the errors above say what was missing"))
+    return 1
+
+
+def opener_too_large(pool, ref, too_large, where, cost, kind="other", **extra):
+    """D-147: the opener's prompt (opening or revising) is abnormally large or no command of its chain
+    can take it: no opener ran and nothing is retried; one decision page for the main session
+    (audience "main", core/promptsize.py's text, the run's cost row if any) and one stderr line.
+    Returns 1."""
+    role = "the opener" if ref == "request" else "the revising opener"
+    pool.report("decision", ref, promptsize.page_text(
+        too_large, role, where, "No opener ran and nothing was %s; it is not retried by itself." % (
+            "opened" if ref == "request" else "changed")), audience="main", cost=cost,
+        **dict(extra, **promptsize.ask(ref, too_large, role, kind, where)))
+    print("ticket_creator: %s" % promptsize.headline(too_large, role, where), file=sys.stderr)
     return 1
 
 
@@ -945,6 +968,11 @@ def _revise(cfg, pool, ident, source, reason, via, by, cur, outcome):
     hand = p.finish()
     if cur is not None:
         cur.remove(p)    # its row goes on the ticket below, not with the caller's agents
+    if hand.too_large is not None:      # D-147: no opener ran; not retried, the main session decides
+        outcome.update(kind="failed", why=promptsize.headline(hand.too_large, "the revising opener", "#%s" % ident),
+                       too_large=hand.too_large)
+        return opener_too_large(pool, ident, hand.too_large, "#%s" % ident, [hand.cost] if hand.cost else [],
+                                kind="other")
     if hand.cost:
         def record(tx):
             row = tx.data.tickets.get(ident)

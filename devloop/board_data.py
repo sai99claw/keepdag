@@ -133,7 +133,7 @@ def ticket_category(t):
         text = "%s\n%s" % (text, t["feedback"][-1])
     if reason in ("quota", "env", "decision"):
         return reason
-    if reason == "hard_block":
+    if reason in ("hard_block", "prompt"):     # D-147: an abnormally large prompt waits for the main session
         return "decision"
     if reason == "timeout":
         return "slot" if "machine slot" in text else "timeout"

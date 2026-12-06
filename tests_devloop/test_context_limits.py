@@ -365,14 +365,14 @@ class ThroughDevloop(LoopCase):
     def test_doctor_rows(self):
         import doctor
         self.config(large_read_bytes=20000, bash_max_output=15000)
-        read, out = doctor.context_rows(self.proj)
+        read, out = doctor.context_rows(self.proj)[:2]
         self.assertEqual(read[0], "info")
         self.assertIn("devloop.large_read_bytes: 20000", read[1])
         self.assertIn("BASH_MAX_OUTPUT_LENGTH=15000", out[1])
         self.assertIn("tool_output_token_limit=3750", out[1])
         self.assertIn("agy agents: not capped", out[1])
         self.config(large_read_bytes=None, bash_max_output=0)
-        read, out = doctor.context_rows(self.proj)
+        read, out = doctor.context_rows(self.proj)[:2]
         self.assertIn("off", read[1])
         self.assertIn("off", out[1])
 

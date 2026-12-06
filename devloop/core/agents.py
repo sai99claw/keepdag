@@ -52,6 +52,13 @@ same: not the agent's failure, nothing parked, the command skipped for the rest 
 command of a chain start can take the prompt and none is parked, nothing more runs: the Hand has
 `too_large` set and a why naming the size and each command's limit.
 
+An abnormally large prompt (D-147): with devloop.prompt_max_bytes set, start() measures the prompt
+the chain's first command would get once, before any command (or machine slot) is taken; over the
+threshold nothing starts and finish() hands in at once with `too_large` set (max_bytes named).
+Either way Hand.too_large is core/promptsize.py's record (size, threshold or each command's limit,
+the largest `## ` sections, the prompt file): every caller stops without counting a round or
+retrying and pages the main session (promptsize.page_text / ask).
+
 A run that fails the same way with a CREDIT_SIGNS phrase instead (checked after login, before quota)
 has no credit (#33). Each credit line a wrapper member reported ("<member>: ...", member_of) gives
 that member a no_credit record that parks nothing, and the member's first such failure sends one env
@@ -98,7 +105,7 @@ import subprocess
 import sys
 import time
 
-from . import accounts, availability, codemap, cooldown, inflight, osx, rotation, sandbox, slots
+from . import accounts, availability, codemap, cooldown, inflight, osx, promptsize, rotation, sandbox, slots
 
 PROMPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "prompts")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -130,8 +137,8 @@ class Hand:
     def __init__(self, role, result, rc, timed_out, log, cost, why=None, cooling=None, stopped=False,
                  argv=None, timing=None, too_large=None):
         self.role, self.result, self.rc, self.timed_out = role, result, rc, timed_out
-        # #82: no command of the chain could take the prompt for its size: {"bytes": the prompt's
-        # size, "commands": [{"command", "limit"}]} (`why` says so); None otherwise
+        # #82 / D-147: no command of the chain could take the prompt for its size, or it is over
+        # devloop.prompt_max_bytes: core/promptsize.py's record (`why` says so); None otherwise
         self.too_large = too_large
         # a timed-out run's (limit, limit name, seconds since start, slot wait, quota/parked wait)
         self.timing = timing
@@ -557,7 +564,13 @@ def start(cfg, role, prompt, cwd, run_dir, timeout, extra_env=None, effort=None,
                 wait_check=wait_check, handoff_after=handoff_after, indexes=[i for i, _ in order],
                 delegate=delegate, limit_name=limit_name, quota_waits_only=quota_waits_only)
     p.probed = probed
-    osx.atomic_write(os.path.join(run_dir, "prompt.md"), p.prompt_for(order[0][1] if order else None))
+    first_prompt = p.prompt_for(order[0][1] if order else None)
+    osx.atomic_write(os.path.join(run_dir, "prompt.md"), first_prompt)
+    values = getattr(cfg, "values", None)
+    most = values.get("prompt_max_bytes") if isinstance(values, dict) else None
+    if most is not None and prompt_bytes(first_prompt) > most:
+        p.abnormal(first_prompt, most)    # D-147: nothing starts; finish() hands in too_large
+        return p
     p.launch()
     return p
 
@@ -821,13 +834,34 @@ class Pending:
         learned = self.learned.get(cooldown.key(argv))
         return learned if limit is None or (learned is not None and learned < limit) else limit
 
+    def abnormal(self, prompt, most):
+        """D-147: `prompt` (what the chain's first command would get) is over devloop.prompt_max_bytes
+        `most`: no command starts; finish() hands in refused_why and too_large at once."""
+        size = prompt_bytes(prompt)
+        self.too_large = {"bytes": size, "max_bytes": most, "commands": [],
+                          "sections": promptsize.sections(prompt),
+                          "prompt": os.path.join(self.run_dir, "prompt.md")}
+        self.refused_why = "%s did not run: its prompt is %d bytes, over devloop.prompt_max_bytes (%d)" % (
+            self.chain_role or self.role, size, most)
+
+    def _sized_prompt(self):
+        """The prompt last written to the run dir (prompt.md: the start's, or the last attempt's)."""
+        try:
+            with open(os.path.join(self.run_dir, "prompt.md"), encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        except OSError:
+            return self.prompt
+
     def _refused(self):
         """No command of this chain start could take the prompt and none is parked (#82): set
         refused_why (the Hand's problem) and too_large from this start's `tried` rows."""
         rows = [t for t in self.tried if t.get("outcome") == TOO_LARGE_OUTCOME]
         size = max([t["bytes"] for t in rows if t.get("bytes") is not None] or [0]) or None
         others = ["%s: %s" % (t["command"], t["outcome"]) for t in self.tried if t.get("outcome") != TOO_LARGE_OUTCOME]
-        self.too_large = {"bytes": size, "commands": [{"command": t["command"], "limit": t.get("limit")} for t in rows]}
+        self.too_large = {"bytes": size, "max_bytes": None,
+                          "commands": [{"command": t["command"], "limit": t.get("limit")} for t in rows],
+                          "sections": promptsize.sections(self._sized_prompt()),
+                          "prompt": os.path.join(self.run_dir, "prompt.md")}
         self.refused_why = (
             "%s did not run: its prompt is %s, larger than every command of its chain can take (%s)%s; "
             "a shorter prompt or a command that takes it is needed" % (

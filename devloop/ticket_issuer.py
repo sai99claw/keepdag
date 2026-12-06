@@ -68,6 +68,15 @@ names "failing" test ids, devloop runs them on the ticket branch first: when the
 was the agent's own environment, the round is free (agent_env) and the worker runs again next
 round on the next command of its chain.
 
+An abnormally large prompt (D-147): a worker, verifier or reviewer whose prompt is over
+devloop.prompt_max_bytes, or that no command of its chain can take (agents Hand.too_large, known at
+its start or from its adapter's refusal), stops the round at once: the round's other agents are
+stopped, the round is not counted (round back by one), nothing is retried, and the ticket is stuck
+(reason "prompt") with one decision page for the main session (audience "main", core/promptsize.py).
+When it was the reviewer, the worker's work is kept ('kept_work': the branch head and the brief):
+a retry of the unchanged ticket on that same head starts with the worker's part done, so only the
+verifier (when the ticket has no cases) and the reviewer run.
+
 An agent whose last command hits the account's usage limit does not lose the round: the issuer
 waits for the reset (agents.quota_wait), its ticket stays "running" with a "waiting" mark and the
 run's cost row (outcome "quota"), and the agent runs again (D-091).
@@ -118,7 +127,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import affected as affected_mod  # noqa: E402
-from core import agents, chain, cooldown, inflight, logtail, memory, merged, osx, pages, phase, sandbox, slots, testrun, ticketlock, worktrees  # noqa: E402
+from core import agents, chain, cooldown, inflight, logtail, memory, merged, osx, pages, phase, promptsize, sandbox, slots, testrun, ticketlock, worktrees  # noqa: E402
 from core.cases import CASE_RE, blob, case_definitions, case_mark, changed_beyond_cases, changed_definitions, is_test_path, test_roots  # noqa: E402,F401
 from core.config import SIMPLE_CHAINS, Config, pool_for  # noqa: E402
 from core.gitx import Git, GitError, TreeInUse  # noqa: E402
@@ -221,9 +230,17 @@ def group_wait_line(snap, ident, t, text):
 
 
 class Stuck(Exception):
-    def __init__(self, reason, text, page=True, detail=None):
+    def __init__(self, reason, text, page=True, detail=None, too_large=None):
         super().__init__(text)
         self.reason, self.text, self.page, self.detail = reason, text, page, detail
+        # D-147, reason "prompt": {"role", "record": Hand.too_large, "keep_worker": bool}
+        self.too_large = too_large
+
+
+def brief_hash(t):
+    """sha256 of the ticket's brief (what its agents work from): a kept work (D-147) holds only
+    while it is the same."""
+    return hashlib.sha256(json.dumps(_brief(t), sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 def change_fingerprint(paths, triples):
@@ -559,6 +576,15 @@ class Issuer:
 
     # ------------------------------------------------------------ main
 
+    def kept_work(self, t):
+        """D-147: the ticket carries the worker's kept work ('kept_work', written when the reviewer's
+        prompt was too large) and it still holds: the ticket branch is at the kept head and the
+        brief is unchanged (a revision means the worker works again)."""
+        kept = t.get("kept_work")
+        if not isinstance(kept, dict) or not kept.get("sha"):
+            return False
+        return self.repo.sha("refs/heads/" + self.branch) == kept["sha"] and kept.get("brief") == brief_hash(t)
+
     def live(self, t):
         """Write this issuer's record (core/inflight.py) for the ticket's current round."""
         self.live_stamp = getattr(self, "live_stamp", None) or osx.stamp()
@@ -569,6 +595,9 @@ class Issuer:
     def go(self):
         t = self.claim()
         self.worker_ok = approval_pending(t)   # the approved change merges as it is: no worker this round
+        if not self.worker_ok and self.kept_work(t):
+            self.worker_ok = True              # D-147: the reviewer's prompt stopped the last run, not the worker's
+            self.save(lambda x: event(x, "worker's work kept", sha=t["kept_work"]["sha"]), "worker's work kept")
         self.live(t)
         if not self.repo.sha(self.target):
             raise Stuck("target", "integration branch %s does not exist" % self.target)
@@ -589,6 +618,7 @@ class Issuer:
             if cases_thrown_out(self.ticket()) and self.repo.sha("refs/heads/" + self.cases_branch):
                 ticket_creator.drop_cases(self.cfg, self.id)   # thrown out between rounds
             def start_round(x):
+                x.pop("kept_work", None)       # D-147: read once, at the claim above
                 x["round"] = int(x.get("round") or 0) + 1
                 # round_log: a new run starts empty; an older ticket's log is seeded from its history
                 x["round_log"] = [] if x["round"] == 1 else list(round_log(x))
@@ -703,6 +733,8 @@ class Issuer:
         for p in [work, ver]:
             if p:
                 h = p.finish(self.watch, self.cfg.poll_seconds)
+                if h.too_large is not None:      # D-147: its adapter refused the prompt; nothing else takes it
+                    self.prompt_stuck(h.role, h.too_large)
                 costs.append(h.cost)
                 if h.stopped:
                     return self.revised_mid_round([work, ver], costs), costs
@@ -814,6 +846,8 @@ class Issuer:
             reviewed, loose = g.sha("HEAD"), untracked(g)
             rh = self.start("reviewer", "reviewer.md", t, r, self.wt).finish(
                 self.watch, self.cfg.poll_seconds)
+            if rh.too_large is not None:         # D-147
+                self.prompt_stuck("reviewer", rh.too_large)
             costs.append(rh.cost)
             self.pending = []
             touched = self.reviewer_changes(g, reviewed, r, loose)
@@ -845,6 +879,7 @@ class Issuer:
         out = {}
         ticket_creator.revise(self.cfg, self.pool, self.id, role, reason, cur=self.pending, outcome=out)
         kind = out.get("kind")
+        self.reviser_too_large(out, role)
         if kind == "revised":
             return "revised", None
         if kind == "unchanged":
@@ -856,6 +891,15 @@ class Issuer:
                         "session: %s" % (role, out.get("note")), page=False)
         return "failed", ("the %s asked to revise the ticket; the revision failed: %s; the ticket "
                           "stands as written" % (role, out.get("why") or "the opener gave no outcome"))
+
+    def reviser_too_large(self, out, source):
+        """D-147: the revising opener's prompt was too large (ticket_creator.revise's outcome holds
+        "too_large"; it wrote the page): the ticket is stuck (prompt), the round not counted, no
+        second page."""
+        if out.get("too_large") is not None:
+            raise Stuck("prompt", "the %s asked to revise the ticket and the revising opener's prompt is too "
+                        "large: %s" % (source, out.get("why")), page=False,
+                        too_large={"role": "creator", "record": out["too_large"], "keep_worker": False})
 
     def same_red(self, wrong):
         """This round's red check rejected the cases (self._red): when it rejected the same case
@@ -875,6 +919,7 @@ class Issuer:
                               head + "; this round's red check:\n" + wrong, cur=self.pending, outcome=out)
         self.pending = []
         kind = out.get("kind")
+        self.reviser_too_large(out, "red check")
         if kind == "escalated":
             raise Stuck("decision", head + " and the opener asked the main session: %s" % out.get("note"),
                         page=False)
@@ -2071,7 +2116,16 @@ class Issuer:
                          limit_name=self.issuer_left_name() if left < self.cfg.agent_timeout_seconds else None)
         self.pending.append(p)
         self.started_agents.append(p)
+        if isinstance(getattr(p, "too_large", None), dict):     # D-147: known before any command started
+            self.prompt_stuck(role, p.too_large)
         return p
+
+    def prompt_stuck(self, role, record):
+        """D-147: `role`'s prompt is abnormally large (Hand.too_large `record`): raise Stuck
+        "prompt" (main stops the round's other agents; stuck() writes the page). A reviewer's keeps
+        the worker's work for the retry."""
+        raise Stuck("prompt", promptsize.headline(record, role, "#%s" % self.id), too_large={
+            "role": role, "record": record, "keep_worker": role == "reviewer"})
 
     def remake_tree(self, path, branch):
         """Right before an agent command starts: a worktree that vanished is made again from its
@@ -2219,11 +2273,25 @@ class Issuer:
 
     # ------------------------------------------------------------ endings
 
-    def stuck(self, reason, text, page=True, detail=None, page_text=None, costs=None):
+    def stuck(self, reason, text, page=True, detail=None, page_text=None, costs=None, too_large=None):
         """The stuck write and its page, one pool commit (audit F3) - unless the round already
         moved the target to t/<N> (the merged write failed after integrate(), D-126 re-review
-        item 2): then the merged write instead, no page, since the code is in the target."""
+        item 2): then the merged write instead, no page, since the code is in the target.
+        `too_large` (reason "prompt", D-147: Stuck.too_large): the round is not counted, the stuck
+        record keeps it, a reviewer's leaves 'kept_work', and the page is promptsize's, for the
+        main session (audience "main")."""
         found = []
+        if too_large is not None:
+            page_text = page_text or promptsize.page_text(
+                too_large["record"], too_large["role"], "#%s" % self.id,
+                "No agent of its round started with that prompt; the round was not counted and the ticket "
+                "is stuck (prompt), not retried." + (" The worker's work is kept: a retry of the unchanged "
+                                                      "ticket runs the reviewer without the worker again."
+                                                      if too_large.get("keep_worker") else ""))
+        kept = None
+        if too_large is not None and too_large.get("keep_worker"):
+            sha = self.repo.sha("refs/heads/" + self.branch)
+            kept = {"sha": sha, "at": osx.now()} if sha else None
 
         def mutate(t):
             if t.get("state") == "running" and merged.in_target(self.repo, t):
@@ -2239,6 +2307,11 @@ class Issuer:
             t["stuck"] = {"reason": reason, "text": text, "at": osx.now()}
             if detail is not None:
                 t["stuck"]["hard_block"] = detail
+            if too_large is not None:      # D-147: the round is not counted
+                t["stuck"]["too_large"] = dict(too_large["record"], role=too_large["role"])
+                t["round"] = max(0, int(t.get("round") or 0) - 1)
+                if kept is not None:
+                    t["kept_work"] = dict(kept, brief=brief_hash(t))
             end_approval(t)
             event(t, "stuck", reason=reason)
 
@@ -2258,6 +2331,8 @@ class Issuer:
                 text_, extra = plain, {}
             if detail is not None:
                 extra["hard_block"] = detail
+            if too_large is not None:
+                extra["audience"] = "main"    # D-147: the main session thinks about what to do
             page_in(tx, "env" if reason == "env" else "decision", self.id, text_, **extra)
         self.pool.update(change, "#%s: stuck (%s)" % (self.id, reason))
         if found:
@@ -2266,6 +2341,9 @@ class Issuer:
     def stuck_ask(self, reason, t=None):
         i = self.id
         cancel = pages.option("cancel", "#%s is cancelled; tickets that depend on it keep waiting" % i)
+        record = ((t or {}).get("stuck") or {}).get("too_large")
+        if reason == "prompt" and isinstance(record, dict):
+            return promptsize.ask(i, record, record.get("role") or "an agent", "ticket", "#%s" % i)
         if reason == "hard_block":
             revise = pages.option("revise", "the opener changes #%s per your words so its change avoids hard_block; it goes back to ready at round 0" % i)
             approve = pages.option("approve", "#%s goes back to ready and merges only while its change is exactly the one listed; any other change stops again for your approval" % i)
@@ -2608,7 +2686,8 @@ def _outcome(issuer):
         return issuer.go()
     except Stuck as exc:
         issuer.stop_agents()
-        _safe(lambda: issuer.stuck(exc.reason, exc.text, exc.page, exc.detail))
+        _safe(lambda: issuer.stuck(exc.reason, exc.text, exc.page, exc.detail, too_large=exc.too_large,
+                                   costs=[c for c in issuer.round_costs or [] if c] if exc.too_large else None))
         print("ticket_issuer: #%s stuck (%s): %s" % (issuer.id, exc.reason, exc.text), file=sys.stderr)
         return 1
     except Interrupted as exc:

@@ -141,10 +141,11 @@ def sandbox_rows(root, path=None, platform=None):
 
 
 def context_rows(root):
-    """Two info rows (#71): devloop.large_read_bytes (the claude agents' large-read hook; codex and
-    agy have none) and devloop.bash_max_output (what each CLI gets: claude BASH_MAX_OUTPUT_LENGTH,
+    """Three info rows: devloop.large_read_bytes (#71: the claude agents' large-read hook; codex and
+    agy have none), devloop.bash_max_output (what each CLI gets: claude BASH_MAX_OUTPUT_LENGTH,
     codex tool_output_token_limit; agy has no setting devloop can pass, so its output is not
-    capped); none when the config cannot be read."""
+    capped) and devloop.prompt_max_bytes (D-147: the size above which a prompt stops and pages the
+    main session); none when the config cannot be read."""
     try:
         cfg = config.Config(root)
     except osx.OSFailure:
@@ -157,7 +158,11 @@ def context_rows(root):
            "tool_output_token_limit=%d tokens; agy agents: not capped, the agy CLI has no setting devloop "
            "can pass)" % (cap, cap, max(1, cap // agents.CODEX_CHARS_PER_TOKEN)) if cap
            else "devloop.bash_max_output: off (every agent CLI keeps its own output limit)")
-    return [("info", read, None), ("info", out, None)]
+    most = cfg.values.get("prompt_max_bytes")
+    size = ("devloop.prompt_max_bytes: %d (a prompt of any role over this many bytes starts no agent and pages "
+            "the main session)" % most if most is not None
+            else "devloop.prompt_max_bytes: off (only each command's own limit, devloop.prompt_limits, applies)")
+    return [("info", read, None), ("info", out, None), ("info", size, None)]
 
 
 def probe_once(root):

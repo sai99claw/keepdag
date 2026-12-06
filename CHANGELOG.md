@@ -88,6 +88,12 @@ All notable changes to KeepDAG are recorded here. The format follows
   when it contradicts a ticket dependency (named) (D-144). `actl doctor`'s chain row is now
   `chain: ...` with a warning for gaps (and the `--set` that fixes them) and for a cycle; the #81
   rows about why a finished group waits are gone.
+- `devloop.prompt_max_bytes` (default 307200, null = off; D-147): a prompt of any role over this
+  many bytes is abnormal. It is measured once, before the run's first command starts; no agent
+  starts, the round is not counted, nothing is retried, and the main session gets one decision page
+  (audience `main`) naming the role, the ticket or group, the size, the threshold, the five largest
+  `## ` sections of the prompt with their sizes, the prompt file and what to do. `actl doctor`
+  prints the value.
 
 ### Fixed
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
@@ -144,6 +150,15 @@ All notable changes to KeepDAG are recorded here. The format follows
   order (D-143) and the group field `queued` are removed (an existing `queued` is ignored). `actl dag
   after` on a group with its regression running or verified now takes an edge that leaves the
   chain's order as it is.
+- A prompt no command of a role's chain can take (`too_large`, #82) is no longer a counted round or
+  a failure for any role but the merger (D-147, replacing D-142 item 4). It is handled like a prompt
+  over `devloop.prompt_max_bytes`: worker, verifier, reviewer: the ticket is stuck (reason `prompt`)
+  with its round not counted and a page for the main session; a reviewer's keeps the worker's work,
+  so a retry of the unchanged ticket runs only the reviewer. Fixer and merger in a fix round:
+  auto_fixer exits 8, the round is not counted, no regression starts, the group is paused until
+  `actl tickets rerun gN`. Opener and revising opener: exit 1, one stderr line, no second attempt;
+  an issuer whose revision hit it leaves the ticket stuck without a second page. Consolidator:
+  memory_keeper exits 6, the lessons stay, the attempt is not recorded as a failure.
 
 ## [0.1.0] - 2026-12-05
 

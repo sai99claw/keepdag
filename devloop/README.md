@@ -1481,8 +1481,34 @@ bytes, over the M ...", or a "cannot start ...: Argument list too long" line of 
 is the same fall-through; that command is skipped for the rest of the run. When no command of the
 chain can take the prompt and none is parked to wait for, nothing more runs: the Hand's problem says
 "<role> did not run: its prompt is N bytes, larger than every command of its chain can take (...)".
-The merge step pages the main session at once in that case (a second attempt, with a longer prompt,
-would not run either).
+That case is handled exactly like an abnormally large prompt, below.
+
+### Abnormally large prompts (`devloop.prompt_max_bytes`, D-147)
+
+A prompt far larger than any role normally gets means something upstream went wrong (#82: a merger
+prompt of 954 KB, 945 KB of it one test list). `devloop.prompt_max_bytes` (default 307200; null =
+off) is that line: `agents.start` measures the prompt the chain's first command would get once,
+before any command or machine slot is taken, and over the line nothing starts. The default is about
+twice the largest prompt realistic inputs give (a fixer of a 12-member group with a 20 KB red list:
+~150 KB; a merger ~135 KB; the consolidator ~135 KB; the opener with 150 open tickets ~110 KB; worker
+and verifier with 5 long feedback entries and the 8000-character test guide ~85 KB; reviewer ~40 KB)
+and a third of #82's prompt.
+
+Over the line, or when no command of the chain can take the prompt (above), no agent runs, the
+round is not counted, nothing is retried, and the main session gets one decision page (audience
+`main`: no notify push), written by `core/promptsize.py` for every role: the role, the ticket or
+group, the size, the threshold or each command's limit, the five largest sections of the prompt
+(split at `## ` headings, heading and bytes), the prompt file in the run dir, and the options
+(shorten the source or revise the ticket; raise `devloop.prompt_max_bytes` or add a command that
+takes it, then retry; cancel). Per role:
+
+| Role | What happens |
+|---|---|
+| worker, verifier, reviewer | The round's other agents are stopped; the ticket is stuck (reason `prompt`, `stuck.too_large` holds the record) with its round back by one. Page options: revise, retry, cancel. A reviewer's case keeps the worker's work (`kept_work`: the branch head and the brief): a retry of the unchanged ticket on that head runs the reviewer (and the verifier when the ticket has no cases) without the worker. |
+| fixer, merger in a fix round | auto_fixer exits 8 with the branch back at its head; the controller does not count the round, starts no regression and pauses the group (`paused.reason` `prompt`, `fix_retry`) until `actl tickets rerun gN`. Page options: rerun, group-cancel. |
+| merger before a group's tickets (#75) | auto_fixer exits 3; the group's tickets wait (`merge_wait`) until `actl tickets ready gN`. |
+| opener, revising opener | `ticket_creator` exits 1 with one stderr line; no second attempt. An issuer whose worker's or verifier's revision hit it leaves the ticket stuck (`prompt`), the reviser's page being the page. |
+| consolidator | `memory_keeper` exits 6; the lessons stay queued; the attempt is recorded with `too_large` and `ok` null (not a failure) and `last` set, so the file is tried again only after the usual gap; the page (ref: the memory file) is not written again while unread. |
 
 The merger prompt names the tickets' tests in short (`core.mergegate.listing`): per ticket at most 12
 names, each id collapsed to the id it is nested under (`mod.Class.test` -> `mod.Class` -> `mod`,

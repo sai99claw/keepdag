@@ -163,6 +163,9 @@ KEYS = [
                                                 # whose prompt is larger is not started (the chain falls through).
                                                 # Names: an account id, argv[0], a program or a CLI; null = no limit.
                                                 # Built in (core/agents.py PROMPT_LIMITS): agy 122880
+    ("prompt_max_bytes", "int?", 307200),      # D-147: a prompt (any role) over this many bytes is abnormal: no agent
+                                                # starts, the round is not counted, one decision page for the main
+                                                # session (core/promptsize.py); null = off
     ("model_tiers", "list",["fable", "opus", "sonnet", "haiku"]),
                                                 # the model ladder, highest first: a run's subagents get the model one
                                                 # below its own (the lowest stays itself; off the ladder: unnamed)
@@ -381,6 +384,10 @@ class Config:
             raise osx.OSFailure("board/config.json devloop.prompt_limits must be an object of command name (an "
                                 "account id, a program or a CLI) -> the largest prompt it takes in bytes (a whole "
                                 "number >= 1) or null (no limit), not %r" % (limits,))
+        most = self.values.get("prompt_max_bytes")
+        if most is not None and (isinstance(most, bool) or not isinstance(most, int) or most < 1):
+            raise osx.OSFailure("board/config.json devloop.prompt_max_bytes must be null (off) or a whole number "
+                                ">= 1 (bytes), not %r" % (most,))
         tiers = self.values.get("model_tiers")
         if not (isinstance(tiers, list) and tiers and all(isinstance(m, str) and m for m in tiers)
                 and len(set(tiers)) == len(tiers)):

@@ -18,7 +18,7 @@ from loop_harness import AGENT, HERE, LOOP, LoopCase, git
 
 sys.path.insert(0, os.path.join(os.path.dirname(LOOP), "scripts"))
 import testids  # noqa: E402
-from core import agents, mergegate, osx  # noqa: E402
+from core import agents, mergegate, osx, pages, promptsize  # noqa: E402
 
 BIG = 130 * 1024     # a prompt over agy's 122880 bytes
 
@@ -238,11 +238,13 @@ class ThroughStart(LoopCase):
 
     def test_no_command_takes_it_a_clear_problem_and_nothing_runs(self):
         a, b = self.hands_in("agy"), self.hands_in("wrap")
-        hand, _ = self.start([[a, "--model", "g"], [b, "--model", "w"]], prompt_limits={"wrap": 4096})
+        hand, run_dir = self.start([[a, "--model", "g"], [b, "--model", "w"]], prompt_limits={"wrap": 4096})
         self.assertEqual((self.calls(a), self.calls(b)), (0, 0))
         self.assertIsNone(hand.result)
-        self.assertEqual(hand.too_large, {"bytes": BIG, "commands": [{"command": a, "limit": 122880},
-                                                                     {"command": b, "limit": 4096}]})
+        self.assertEqual(hand.too_large, {"bytes": BIG, "max_bytes": None,
+                                          "commands": [{"command": a, "limit": 122880}, {"command": b, "limit": 4096}],
+                                          "sections": [{"heading": "(before the first heading)", "bytes": BIG}],
+                                          "prompt": os.path.join(run_dir, "prompt.md")})
         problem = hand.problem()
         self.assertIn("worker did not run: its prompt is %d bytes, larger than every command of its chain can take" % BIG,
                       problem)
@@ -261,10 +263,18 @@ class ThroughStart(LoopCase):
 
     def test_an_adapter_refusal_at_the_chain_end_is_a_clear_failure(self):
         wrap = self.refuses("wrap")
-        hand, _ = self.start([[wrap, "--model", "w"]], prompt="x" * 5000)
+        prompt = "intro\n## Small\nab\n## Big\n" + "x" * 4974 + "\n"
+        hand, run_dir = self.start([[wrap, "--model", "w"]], prompt=prompt)
         self.assertEqual(self.calls(wrap), 1)
         self.assertIsNone(hand.result)
-        self.assertEqual(hand.too_large, {"bytes": 5000, "commands": [{"command": wrap, "limit": 1000}]})
+        self.assertEqual(hand.too_large["commands"], [{"command": wrap, "limit": 1000}])
+        self.assertEqual(hand.too_large["bytes"], 5000)
+        self.assertIsNone(hand.too_large["max_bytes"])
+        self.assertEqual(hand.too_large["prompt"], os.path.join(run_dir, "prompt.md"))
+        # D-147: the largest sections, from the prompt the command got
+        self.assertEqual(hand.too_large["sections"], [{"heading": "Big", "bytes": 4982},
+                                                      {"heading": "Small", "bytes": 12},
+                                                      {"heading": "(before the first heading)", "bytes": 6}])
         self.assertIn("its prompt is 5000 bytes, larger than every command of its chain can take (%s takes at "
                       "most 1000 bytes)" % wrap, hand.problem())
         self.assertEqual(hand.cost["outcome"], "prompt too large")
@@ -280,6 +290,103 @@ class ThroughStart(LoopCase):
                 self.assertIn("devloop.prompt_limits", str(ctx.exception))
         self.config(prompt_limits={"agy": None, "codex/c1": 500000})
         self.assertEqual(Config(self.proj).prompt_limits, {"agy": None, "codex/c1": 500000})
+
+    # ------------------------------------------------------------ D-147: devloop.prompt_max_bytes
+
+    def test_a_prompt_over_prompt_max_bytes_starts_nothing(self):
+        claude = self.hands_in("claude")
+        prompt = "## Role\nwork\n## Tests\n" + "t" * 3000 + "\n## Feedback\n" + "f" * 900 + "\n"
+        hand, run_dir = self.start([[claude, "-p", "--model", "opus"]], prompt=prompt, prompt_max_bytes=2000)
+        self.assertEqual(self.calls(claude), 0, "no command started, though it has no limit of its own")
+        self.assertIsNone(hand.result)
+        self.assertIsNone(hand.cost)
+        size = len(prompt.encode())
+        self.assertEqual(hand.too_large, {
+            "bytes": size, "max_bytes": 2000, "commands": [],
+            "sections": [{"heading": "Tests", "bytes": 3010}, {"heading": "Feedback", "bytes": 913},
+                         {"heading": "Role", "bytes": 13}],
+            "prompt": os.path.join(run_dir, "prompt.md")})
+        self.assertEqual(hand.problem(), "worker did not run: its prompt is %d bytes, over "
+                                         "devloop.prompt_max_bytes (2000)" % size)
+        self.assertFalse(os.path.exists(os.path.join(run_dir, "agent-1.log")))
+        with open(os.path.join(run_dir, "prompt.md")) as fh:
+            self.assertEqual(fh.read(), prompt, "the prompt file the page names is there")
+
+    def test_under_prompt_max_bytes_or_off_it_starts(self):
+        claude = self.hands_in("claude")
+        hand, _ = self.start([[claude, "-p", "--model", "opus"]], prompt="x" * 2000, prompt_max_bytes=2000)
+        self.assertEqual((hand.result, self.calls(claude)), ({"kind": "done"}, 1))
+        hand, _ = self.start([[claude, "-p", "--model", "opus"]], prompt="x" * BIG, prompt_max_bytes=None)
+        self.assertEqual((hand.result, self.calls(claude)), ({"kind": "done"}, 2))
+
+    def test_prompt_max_bytes_validation_and_default(self):
+        from core.config import Config, DEFAULTS
+        self.assertEqual(DEFAULTS["prompt_max_bytes"], 307200)
+        for bad in (0, -1, "1", True, 1.5, []):
+            with self.subTest(bad=bad):
+                self.config(prompt_max_bytes=bad)
+                with self.assertRaises(osx.OSFailure) as ctx:
+                    Config(self.proj)
+                self.assertIn("devloop.prompt_max_bytes", str(ctx.exception))
+        self.config(prompt_max_bytes=None)
+        self.assertIsNone(Config(self.proj).prompt_max_bytes)
+
+
+class Sections(unittest.TestCase):
+    """core/promptsize.py: the largest sections and the page every role writes."""
+
+    def test_sections_split_on_level_two_headings(self):
+        prompt = "pre\n# Title\n## A\n" + "a" * 50 + "\n### sub\n## B\nb\n## C\n" + "c" * 100 + "\n"
+        got = promptsize.sections(prompt)
+        self.assertEqual([r["heading"] for r in got], ["C", "A", "(before the first heading)", "B"])
+        self.assertEqual(got[1]["bytes"], len(("## A\n" + "a" * 50 + "\n### sub\n").encode()))
+        self.assertEqual(len(promptsize.sections("\n".join("## h%d\nx" % i for i in range(9)))), 5)
+        self.assertEqual(promptsize.sections(""), [])
+
+    def test_page_text_and_options_for_every_kind(self):
+        rec = {"bytes": 954188, "max_bytes": 307200, "commands": [],
+               "sections": [{"heading": "The tests that decide your merge", "bytes": 945270}],
+               "prompt": "/runs/fix/g1/r1/merge-1/prompt.md"}
+        text = promptsize.page_text(rec, "merger", "group g1")
+        self.assertTrue(text.startswith("merger for group g1 did not start: its prompt is 954188 bytes, over "
+                                        "devloop.prompt_max_bytes (307200 bytes)"), text)
+        self.assertIn("  The tests that decide your merge: 945270 bytes", text)
+        self.assertIn("Prompt file: /runs/fix/g1/r1/merge-1/prompt.md", text)
+        self.assertIn("raise devloop.prompt_max_bytes", text)
+        chain_rec = dict(rec, max_bytes=None, commands=[{"command": "agy", "limit": 122880}])
+        self.assertIn("larger than every command of the chain can take (agy takes at most 122880 bytes)",
+                      promptsize.headline(chain_rec, "worker", "#3"))
+        for ref, kind, actions in (("3", "ticket", ["revise", "retry", "cancel"]),
+                                   ("g1", "fix", ["rerun", "group-cancel"]),
+                                   ("g1", "merge", ["group-ready", "group-cancel"]),
+                                   ("request", "other", ["ack"])):
+            with self.subTest(kind=kind):
+                ask = promptsize.ask(ref, rec, "worker", kind)
+                self.assertEqual(pages.problems(ref, ask), [])
+                self.assertEqual([o["action"] for o in ask["options"]], actions)
+
+    def test_the_board_files_a_prompt_stuck_ticket_under_decision(self):
+        import board_data
+        self.assertEqual(board_data.ticket_category({"state": "stuck", "stuck": {"reason": "prompt"}}), "decision")
+
+    def test_realistic_prompts_stay_under_the_default(self):
+        """The default (307200) sits well above the largest prompt a role gets from realistic inputs
+        (a 12-member group's fixer, ~150 KB) and far below the 954 KB merger prompt of #82."""
+        from core.config import DEFAULTS
+        memory = "m" * (27 * 1024)       # a large project's role memory (25 KB) and a model memory
+        member = {"id": "1", "title": "t" * 80, "objective": "o" * 1500, "acceptance": ["a" * 400] * 12,
+                  "case_mark": "T1Acceptance", "updates_tests": []}
+        values = {"memory": memory, "red": "r" * 20000, "report_source": "s" * 300, "ruling": "u" * 4000,
+                  "tickets_json": json.dumps([member] * 12, indent=2), "diffstat": "d" * 16000}
+        fixer = len(agents.render("fixer.md", values).encode())
+        ticket = json.dumps({"objective": "o" * 1500, "acceptance": ["a" * 400] * 12, "outline": "u" * 2000,
+                             "test_plan": "p" * 2500, "notes": "n" * 1500}, indent=2)
+        worker = len(agents.render("worker.md", {"memory": memory, "ticket_json": ticket,
+                                                 "feedback": "f" * 30000}).encode()) + 8000
+        most = DEFAULTS["prompt_max_bytes"]
+        self.assertGreater(fixer, 120000)
+        self.assertLess(2 * max(fixer, worker), most + 10000)
+        self.assertLess(3 * most, 954188 + 30000)
 
 
 class MergerChain(LoopCase):
@@ -301,14 +408,14 @@ class MergerChain(LoopCase):
             fh.write("#!/bin/sh\nexec python3 %s \"$@\"\n" % os.path.join(HERE, "fake_agent.py"))
         os.chmod(self.agy, 0o755)
 
-    def run_group(self, chain):
+    def run_group(self, chain, rc=0):
         with open(os.path.join(self.proj, "board", "config.json")) as fh:
             agents_cfg = json.load(fh)["devloop"]["agents"]
         self.config(agents=dict(agents_cfg, merger=chain), prompt_limits={"agy": 2000})
         self.add(1)
         self.plan(worker={"1": ["write_files"]}, merger={"g1": ["union"]})
         res = self.controller()
-        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.returncode, rc, res.stderr)
         return self.snap().groups["g1"]
 
     def merger_runs(self):
@@ -334,16 +441,184 @@ class MergerChain(LoopCase):
         self.assertIn(os.path.join(self.merge_dir(1), "ticket-tests.json"), prompt)
 
     def test_a_merger_chain_that_cannot_take_the_prompt_pages_at_once(self):
-        g = self.run_group([[self.agy, "--model", "g"]])
-        self.assertEqual(g["state"], "stuck")
+        """D-147: no merger ran, no second attempt, the round is not counted, the group is paused
+        (no regression) with one page for the main session; a rerun with a command that takes it lands."""
+        g = self.run_group([[self.agy, "--model", "g"]], rc=3)
+        self.assertEqual((g["state"], g["fix_round"], g.get("fix_retry")), ("pr", 0, True))
+        self.assertEqual(g["paused"]["reason"], "prompt")
         self.assertEqual(self.merger_runs(), 0)
         self.assertFalse(os.path.exists(self.merge_dir(2)), "no second merge attempt")
         rows = [row for row in self.snap().inbox.values() if row["kind"] == "decision"]
         self.assertEqual(len(rows), 1, self.snap().inbox)
-        self.assertIn("merger did not run: its prompt is", rows[0]["text"])
-        self.assertIn("%s takes at most 2000 bytes" % self.agy, rows[0]["text"])
-        self.assertIn("no merger ran, so no merge was made", rows[0]["text"])
+        row = rows[0]
+        self.assertEqual((row["ref"], row.get("audience")), ("g1", "main"))
+        self.assertIn("merger for group g1 fix round 1 did not start: its prompt is", row["text"])
+        self.assertIn("%s takes at most 2000 bytes" % self.agy, row["text"])
+        self.assertIn("Largest sections of the prompt:", row["text"])
+        self.assertIn("Prompt file: %s" % os.path.join(self.merge_dir(1), "prompt.md"), row["text"])
+        self.assertIn("No merger ran, so no merge of main", row["text"])
+        self.assertIn("The fix round was not counted and no regression was started", row["text"])
+        self.assertEqual([o["action"] for o in row["options"]], ["rerun", "group-cancel"])
         self.assertTrue(any("not attempted (attempt 1)" in (h.get("event") or "") for h in g["history"]))
+        # the main session raises the limit and reruns: the same round runs and lands
+        self.config(prompt_limits={"agy": None})
+        res = self.run_py("tickets.py", "rerun", "g1", "--why", "limit raised")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.state(1), "landed")
+        self.assertEqual(self.merger_runs(), 1)
+
+
+class EveryRole(LoopCase):
+    """D-147, per role: an abnormally large prompt (devloop.prompt_max_bytes, or a chain that cannot
+    take it) starts no agent, counts no round, is not retried, and pages the main session."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.pop("DEVLOOP_TICKET", None)
+        self.env.pop("DEVLOOP_GROUP", None)
+        self.agy = os.path.join(self.tmp, "bin", "agy")
+        os.makedirs(os.path.dirname(self.agy))
+        with open(self.agy, "w") as fh:
+            fh.write("#!/bin/sh\nexec python3 %s \"$@\"\n" % os.path.join(HERE, "fake_agent.py"))
+        os.chmod(self.agy, 0o755)
+
+    def limited(self, *roles, **devloop):
+        """The roles' chains: only agy, which takes at most 50 bytes."""
+        with open(os.path.join(self.proj, "board", "config.json")) as fh:
+            agents_cfg = json.load(fh)["devloop"]["agents"]
+        self.config(agents=dict(agents_cfg, **{r: [[self.agy, "--model", "g"]] for r in roles}),
+                    prompt_limits={"agy": 50}, **devloop)
+
+    def runs(self, role, ref="-"):
+        path = os.path.join(os.path.dirname(self.plan_path), "count-%s-%s" % (role, ref))
+        if not os.path.exists(path):
+            return 0
+        with open(path) as fh:
+            return int(fh.read())
+
+    def decisions(self):
+        return [row for row in self.snap().inbox.values() if row["kind"] == "decision"]
+
+    def assert_ticket_page(self, ident, role):
+        t = self.snap().ticket(str(ident))
+        self.assertEqual((t["state"], t["stuck"]["reason"], t["round"]), ("stuck", "prompt", 0), t.get("history"))
+        self.assertEqual(t["stuck"]["too_large"]["role"], role)
+        (row,) = self.decisions()
+        self.assertEqual((row["ref"], row.get("audience")), (str(ident), "main"))
+        self.assertIn("%s for #%s did not start: its prompt is" % (role, ident), row["text"])
+        self.assertIn("Prompt file: ", row["text"])
+        return t, row
+
+    def test_worker(self):
+        self.add(1)
+        self.config(prompt_max_bytes=200)
+        self.controller()
+        t, row = self.assert_ticket_page(1, "worker")
+        self.assertIn("over devloop.prompt_max_bytes (200 bytes)", row["text"])
+        self.assertIn("the round was not counted", row["text"])
+        self.assertEqual([o["action"] for o in row["options"]], ["revise", "retry", "cancel"])
+        self.assertEqual((self.runs("worker", "1"), self.runs("verifier", "1")), (0, 0))
+
+    def test_verifier(self):
+        self.add(1)
+        self.limited("verifier", "verifier_simple")
+        self.controller()
+        t, row = self.assert_ticket_page(1, "verifier")
+        self.assertIn("larger than every command of the chain can take (%s takes at most 50 bytes)" % self.agy,
+                      row["text"])
+        self.assertEqual(self.runs("verifier", "1"), 0)
+        self.assertLessEqual(self.runs("worker", "1"), 1, "the worker started first and was stopped")
+
+    def test_reviewer_keeps_the_workers_work(self):
+        self.add(1, complexity="complex")
+        self.limited("reviewer")
+        self.controller()
+        t, row = self.assert_ticket_page(1, "reviewer")
+        self.assertIn("The worker's work is kept", row["text"])
+        self.assertEqual((self.runs("worker", "1"), self.runs("verifier", "1"), self.runs("reviewer", "1")),
+                         (1, 1, 0))
+        self.assertEqual(t["kept_work"]["sha"], git(self.proj, "rev-parse", "t/1"))
+        # the main session lets the reviewer take the prompt and retries: only the reviewer runs
+        self.config(prompt_limits={"agy": None})
+        res = self.run_py("ticket_creator.py", "--revise", "1", "--from", "main", "--decision", "retry",
+                          "--reason", "limit raised")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.controller()
+        self.assertEqual(self.state(1), "landed", self.snap().ticket("1").get("history"))
+        self.assertEqual((self.runs("worker", "1"), self.runs("verifier", "1"), self.runs("reviewer", "1")),
+                         (1, 1, 1))
+        t = self.snap().ticket("1")
+        self.assertNotIn("kept_work", t)
+        self.assertTrue(any(h.get("event") == "worker's work kept" for h in t["history"]))
+
+    def test_fixer(self):
+        self.add(1)
+        self.plan(worker={"1": ["red"]})
+        self.limited("fixer")
+        res = self.controller()
+        self.assertEqual(res.returncode, 3, res.stderr)
+        g = self.snap().groups["g1"]
+        self.assertEqual((g["state"], g["fix_round"], g.get("fix_retry"), g["paused"]["reason"]),
+                         ("pr", 0, True, "prompt"))
+        self.assertEqual(self.runs("fixer", "g1"), 0)
+        (row,) = self.decisions()
+        self.assertEqual((row["ref"], row.get("audience")), ("g1", "main"))
+        self.assertIn("fixer for group g1 fix round 1 did not start", row["text"])
+        self.assertEqual([o["action"] for o in row["options"]], ["rerun", "group-cancel"])
+        self.assertIn("fix round 1 of g1: the prompt is too large", res.stderr, "stopped there: no regression")
+        # the main session raises the limit and reruns: the same round 1 runs the fixer and lands
+        self.config(prompt_limits={"agy": None})
+        res = self.run_py("tickets.py", "rerun", "g1", "--why", "limit raised")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((self.state(1), self.runs("fixer", "g1"), self.snap().groups["g1"]["fix_round"]),
+                         ("landed", 1, 1))
+
+    def test_opener(self):
+        self.config(prompt_max_bytes=500)
+        res = self.run_py("ticket_creator.py", "--request", "make the thing")
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        lines = [ln for ln in res.stderr.splitlines() if ln.startswith("ticket_creator:")]
+        self.assertEqual(len(lines), 1, res.stderr)
+        self.assertIn("the opener for the request did not start", lines[0])
+        self.assertEqual(self.runs("creator"), 0)
+        self.assertEqual(self.snap().tickets, {})
+        (row,) = self.decisions()
+        self.assertEqual((row["ref"], row.get("audience"), row["request"]), ("request", "main", "make the thing"))
+        self.assertEqual([o["action"] for o in row["options"]], ["ack"])
+
+    def test_reviser_from_the_issuer(self):
+        self.add(1)
+        self.plan(worker={"1": ["revise_handin"]})
+        self.limited("creator")
+        self.controller()
+        t = self.snap().ticket("1")
+        self.assertEqual((t["state"], t["stuck"]["reason"], t["round"]), ("stuck", "prompt", 0), t.get("history"))
+        self.assertEqual(self.runs("creator", "1"), 0)
+        (row,) = self.decisions()                # the reviser's page only
+        self.assertEqual((row["ref"], row.get("audience")), ("1", "main"))
+        self.assertIn("the revising opener for #1 did not start", row["text"])
+
+    def test_consolidator(self):
+        def change(tx):
+            tx.write("memory/inbox/t147.json", {"layer": "role", "name": "worker", "text": "a lesson",
+                                                "source": "test", "at": osx.now()})
+        self.pool.update(change, "test: a lesson")
+        self.config(prompt_max_bytes=300)
+        for _ in range(2):
+            res = self.run_py("memory_keeper.py", "--layer", "role", "--name", "worker")
+            self.assertEqual(res.returncode, 6, res.stdout + res.stderr)
+        self.assertEqual(self.runs("consolidator"), 0)
+        snap = self.snap()
+        self.assertEqual([r["text"] for r in snap.lessons.values()], ["a lesson"], "the lesson stays queued")
+        run = snap.memory_state["runs"][-1]
+        self.assertEqual((run["ok"], run["too_large"]["max_bytes"]), (None, 300))
+        (row,) = self.decisions()                 # once: not written again while unread
+        self.assertEqual((row["ref"], row.get("audience")), ("memory/role/worker.md", "main"))
+        self.assertIn("consolidator for memory file memory/role/worker.md did not start", row["text"])
 
 
 if __name__ == "__main__":
