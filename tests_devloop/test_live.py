@@ -17,7 +17,9 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from loop_harness import AGENT, HERE, HOME, LOOP, ROLES, TESTS, GitIsolatedCase, LoopCase, git, own_origin  # noqa: E402,F401
+from loop_harness import (  # noqa: E402,F401
+    AGENT, HERE, HOME, LOOP, ROLES, TESTS, GitIsolatedCase, LoopCase, git, own_origin, proc_argv, proc_started,
+)
 from core import dag as dagmod  # noqa: E402
 from core import osx, pages  # noqa: E402
 from core import pool as pool_mod  # noqa: E402
@@ -502,7 +504,7 @@ class T64Acceptance(LoopCase):
         return lambda r: r.get("kind") == kind and (r.get("stamp") or {}).get("pid") == pid
 
     def proc_started(self, pid):
-        started = osx.proc_started(pid)
+        started = proc_started(pid)
         self.assertIsNotNone(started, "cannot read start time for pid %s" % pid)
         return started
 
@@ -1189,7 +1191,7 @@ class T65Acceptance(LoopCase):
         self.assertIsNone(rec.get("result"), rec)
         self.assertNotEqual(st.get("pid"), caller.pid, rec)
         self.assertTrue(osx.alive(st.get("pid")), rec)
-        argv = osx.proc_argv(st["pid"])
+        argv = proc_argv(st["pid"])
         self.assertTrue(argv[:2] == ["sh", "-c"] or os.path.basename(argv[0]) == "sleep", argv)
         self.assert_here(st)
         self.assertLessEqual(abs(self.epoch(st.get("started") or "") - self.proc_started(st["pid"])), 3, rec)
@@ -1693,7 +1695,7 @@ class T66Acceptance(LoopCase):
 
     def test_item8_agent_rows(self):
         board = self.need("live_clock")
-        n = self.NOW
+        n = int(time.mktime((2026, 6, 15, 12, 0, 0, 0, 0, -1)))
         self.add(1, title="Alpha title")
         log, body = self.log_file("w", extra="<i>z</i> & co")
         until = n + 3000
@@ -1704,7 +1706,7 @@ class T66Acceptance(LoopCase):
                        state="slot", run_dir="/r/s1", log=os.path.join(self.tmp, "nope.log"))
         q = self.agent("agent-q", 1, n - 80, role="verifier", ticket="1", command="claude", model="sonnet",
                        state="quota", until=self.ts(until), run_dir="/r/q1")
-        page = self.page()
+        page = self.page(now=n)
         # ruling g15: count only process rows (#67 item 3 adds a ticket row for the ready ticket)
         rows = [r for r in self.rows(page) if r["attrs"].get("data-kind") not in ("ticket", "decision")]
         self.assertEqual(len(rows), 3, [r["attrs"] for r in rows])
@@ -1793,7 +1795,7 @@ class T66Acceptance(LoopCase):
 
     def test_item11_fixer_rows(self):
         board = self.need("live_clock")
-        n = self.NOW
+        n = int(time.mktime((2026, 6, 15, 12, 0, 0, 0, 0, -1)))
         until = n + 1800
         fixers, agents = [], []
         for i, (g, state) in enumerate((("g1", "running"), ("g2", "slot"), ("g3", "quota"), ("g4", None))):
@@ -1804,7 +1806,7 @@ class T66Acceptance(LoopCase):
                                          round=2, command="claude", model="m%s" % g, state=state,
                                          until=self.ts(until) if state == "quota" else None,
                                          run_dir="/r/fix-%s" % g))
-        rows = self.rows()
+        rows = self.rows(self.page(now=n))
         self.assertEqual(len(rows), 4, [r["attrs"] for r in rows])
         for ag in agents:
             self.assertEqual(self.by_pid(rows, ag["stamp"]["pid"]), [], "the fixer's agent has no row of its own")

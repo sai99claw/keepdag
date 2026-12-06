@@ -17,7 +17,9 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from loop_harness import AGENT, HERE, HOME, LOOP, ROLES, TESTS, GitIsolatedCase, LoopCase, git, own_origin  # noqa: E402,F401
+from loop_harness import (  # noqa: E402,F401
+    AGENT, HERE, HOME, LOOP, ROLES, TESTS, GitIsolatedCase, LoopCase, git, own_origin, proc_argv,
+)
 from core import dag as dagmod  # noqa: E402
 from core import osx, pages  # noqa: E402
 from core import pool as pool_mod  # noqa: E402
@@ -1352,7 +1354,7 @@ class T142Acceptance(LoopCase):
         self.assertEqual(job.get("kind"), "release", self.read_group_file())
         pid = (job.get("stamp") or {}).get("pid")
         self.assertTrue(osx.alive(pid), job)
-        argv = osx.proc_argv(int(pid))
+        argv = proc_argv(int(pid))
         self.assertTrue(any("release_job.py" in a for a in argv), (argv, job))
         out = job.get("out") or ""
         self.assertEqual(os.path.dirname(os.path.abspath(out)), os.path.abspath(self.wt("runs", "release-job", "g1")), job)

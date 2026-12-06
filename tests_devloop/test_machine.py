@@ -18,7 +18,9 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from loop_harness import AGENT, HERE, HOME, LOOP, ROLES, TESTS, GitIsolatedCase, LoopCase, git, own_origin  # noqa: E402,F401
+from loop_harness import (  # noqa: E402,F401
+    AGENT, HERE, HOME, LOOP, ROLES, TESTS, GitIsolatedCase, LoopCase, git, own_origin, proc_argv,
+)
 from core import dag as dagmod  # noqa: E402
 from core import osx, pages  # noqa: E402
 from core import pool as pool_mod  # noqa: E402
@@ -1574,7 +1576,7 @@ class T144Acceptance(LoopCase):
                                            (None, proc.pid) else None)(self.release_record()), 20, proc)
         self.assertIsNotNone(spawned, "no record with the command's stamp once it was spawned")
         self.assertNotIn("stage", spawned, spawned)
-        argv = osx.proc_argv(spawned["stamp"]["pid"])
+        argv = proc_argv(spawned["stamp"]["pid"])
         self.assertTrue(argv[:2] == ["sh", "-c"] or os.path.basename(argv[0]) == "sleep", argv)
         self.assertEqual(proc.wait(60), 0, self.output(out))
 

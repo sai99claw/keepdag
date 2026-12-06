@@ -17,7 +17,9 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from loop_harness import AGENT, HERE, HOME, LOOP, ROLES, TESTS, GitIsolatedCase, LoopCase, git, own_origin  # noqa: E402,F401
+from loop_harness import (  # noqa: E402,F401
+    AGENT, HERE, HOME, LOOP, ROLES, TESTS, GitIsolatedCase, LoopCase, git, own_origin, proc_argv,
+)
 from core import dag as dagmod  # noqa: E402
 from core import osx, pages  # noqa: E402
 from core import pool as pool_mod  # noqa: E402
@@ -2421,17 +2423,9 @@ class T147Acceptance(LoopCase):
 
     @staticmethod
     def cmdline(pid):
-        if os.path.isdir("/proc"):
-            try:
-                with open("/proc/%d/cmdline" % pid, "rb") as fh:
-                    return fh.read().replace(b"\0", b" ").decode("utf-8", "replace")
-            except OSError:
-                return ""
         try:
-            res = subprocess.run(["ps", "-o", "command=", "-p", str(pid)],
-                                 capture_output=True, text=True, timeout=2)
-            return res.stdout.strip()
-        except (OSError, subprocess.TimeoutExpired):
+            return " ".join(proc_argv(pid))
+        except (OSError, subprocess.SubprocessError):
             return ""
 
     def slow_full(self, sig_name):
