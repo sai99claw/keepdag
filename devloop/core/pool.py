@@ -58,8 +58,9 @@ GC_EVERY = 200          # the pool runs `git gc --auto` after about this many of
 
 
 class Pool:
-    def __init__(self, path, branch="main", remote="origin", tries=8, notify=None, root=None):
+    def __init__(self, path, branch="main", remote="origin", tries=8, notify=None, root=None, sequential=False):
         self.path = os.path.abspath(path)
+        self.sequential = sequential  # Snapshot's `sequential` for every snapshot this pool reads (#81)
         self.branch = branch
         self.remote_name = remote
         self.tries = tries
@@ -165,7 +166,7 @@ class Pool:
                 self._sync_locked()
                 if self._tick_synced is False:
                     self._tick_synced = True
-            return Snapshot(self._read_cached())
+            return Snapshot(self._read_cached(), sequential=self.sequential)
         finally:
             fh.close()
 
@@ -414,7 +415,7 @@ class Tx:
 
     def __init__(self, pool):
         self.pool = pool
-        self.data = Snapshot(pool._read_cached())
+        self.data = Snapshot(pool._read_cached(), sequential=pool.sequential)
         self.touched = False
         self.paged = []
 
@@ -473,8 +474,19 @@ def _copy(obj):
 
 
 class Snapshot:
-    def __init__(self, raw):
+    """Plain pool data. `sequential` (#81) says whether devloop.groups_in_parallel is false for the
+    project that reads it (core/chain.place_key orders the groups by it): a bool, or a function
+    called once, on first use; a snapshot built by hand is not sequential."""
+
+    def __init__(self, raw, sequential=False):
         self.raw = raw
+        self._sequential = sequential
+
+    @property
+    def sequential(self):
+        if callable(self._sequential):
+            self._sequential = bool(self._sequential())
+        return bool(self._sequential)
 
     @property
     def dag(self):
@@ -523,9 +535,14 @@ FROZEN_STATES = ("merged", "landed")
 
 def set_group_state(g, state):
     """The one write of group `g`'s state (F8): refuses (ValueError) a state GROUP_STATES does not
-    name, so a typo never puts a group in a state nothing handles. Returns g."""
+    name, so a typo never puts a group in a state nothing handles. Returns g. A group that leaves
+    open for pr, fixing or verified the first time gets `queued` (now): with groups not in parallel
+    the chain places finished groups in the order they left open (#81, core/chain.place_key); it is
+    kept after that, also when the group opens again (#51)."""
     if state not in GROUP_STATES:
         raise ValueError("group %s: unknown state %r" % (g.get("id"), state))
+    if g.get("state") == "open" and state in ("pr", "fixing", "verified") and not g.get("queued"):
+        g["queued"] = osx.now()
     g["state"] = state
     return g
 

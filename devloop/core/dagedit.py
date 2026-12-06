@@ -69,7 +69,7 @@ class Dry:
     """A Tx on an in-memory copy of `data`: a change runs here first, so a refusal halfway writes nothing."""
 
     def __init__(self, data):
-        self.data = Snapshot(copy.deepcopy(data.raw))
+        self.data = Snapshot(copy.deepcopy(data.raw), sequential=getattr(data, "sequential", False))
 
     def ticket(self, ident):
         return self.data.ticket(ident)

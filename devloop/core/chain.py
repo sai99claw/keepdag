@@ -6,16 +6,38 @@ The chain is ordered by the DAG (issue #13), so a group id is only a name. Group
 group A when a ticket of B depends directly on a ticket of A (A != B), neither ticket landed or
 cancelled, neither group landed or cancelled. Group B also waits for group A when dag.json's
 `group_after` lists A under B (D-099: {"B": ["A"]}), while neither group is landed or cancelled;
-such an edge to a landed or cancelled group stays in dag.json but orders nothing. Taking the open groups by creation key (the
-group's 'created', missing = '', then its id in natural order: g2 < g10, g62 < g62a < g63), each
-group is placed after every group it waits for that is not placed yet (pulled ahead
-recursively, by the same key). A cycle (only hand edits make one) never raises: a group already
-being placed is skipped.
+such an edge to a landed or cancelled group stays in dag.json but orders nothing. Taking the groups
+by their place key (below), each group is placed after every group it waits for that is not placed
+yet (pulled ahead recursively, by the same key). A cycle (only hand edits make one) never raises: a
+group already being placed is skipped.
+
+The place key is the creation key (the group's 'created', missing = '', then its id in natural
+order: g2 < g10, g62 < g62a < g63), so with groups in parallel a group that finished first still
+waits for an earlier one that is being built (#117). With devloop.groups_in_parallel false
+(`snap.sequential`, #81) only the chain's first group starts tickets, so an open group behind a
+finished one is not being built: there a group is past work when it has merged tickets to verify
+or land (pr, fixing, verified, stuck with a merged member) or is open again with a `queued` mark
+(#51 reopened it for a fix ticket), else unstarted work (open, or stuck with nothing merged, which
+keeps its place among the open groups, D-131). A group goes first when it is past work and every
+group it waits for, transitively, is past work too; those come by `queued` (when the group first left open, core/pool.set_group_state;
+missing = '', so groups that left open before the mark existed come first), then by creation key.
+Every other group (unstarted work, or past work that waits for an open group without the mark,
+which holds the chain until it is built and lands) comes after them by creation key. So a finished group takes its regression before an open group it does not wait for
+starts, two finished groups keep the order in which they finished (one already running its
+regression is never passed by one that finishes later), and a group_after edge or a ticket
+dependency still orders whatever it links (a finished group behind such an edge waits; actl doctor
+says which edge).
 
 Pure functions of a core.pool Snapshot:
 
   after_edges(snap)    dag.json's well-formed group_after edges {A: [B, ...]}, live or not
   order(snap)          ids of the groups not landed or cancelled, in that order
+  unbuilt(snap, gid)   #81: gid is open without a `queued` mark (work not built yet)
+  unstarted(snap, gid) #81: unbuilt, or stuck without a merged member
+  open_path(snap, gid) #81: the shortest waits-for path [gid, ..., A] from gid to an unbuilt
+                       group A it waits for, directly or transitively, or None
+  edge_reasons(snap, b, a)  why group b waits for group a: ['#N depends on #M', ...] and
+                       'group_after' when dag.json puts b after a
   sequence(snap)       the landed and cancelled groups by creation key, then order(snap)
   cycle(snap)          None, or one cycle of the waits-for relation as group ids, each waiting
                        for the next, last == first, starting at the smallest creation key on one
@@ -82,22 +104,99 @@ def after_edges(snap):
             if isinstance(a, str) and isinstance(bs, list)}
 
 
+def unbuilt(snap, gid):
+    """#81: gid is open and has no `queued` mark: its work is not built yet and it holds the chain."""
+    g = snap.groups.get(gid) or {}
+    return g.get("state") == "open" and not g.get("queued")
+
+
+def unstarted(snap, gid):
+    """#81: gid is not past work for the place key: open without a `queued` mark, or stuck
+    without a merged member (it has nothing to verify or land)."""
+    g = snap.groups.get(gid) or {}
+    if g.get("state") == "open":
+        return not g.get("queued")
+    return g.get("state") == "stuck" and not _has_merged_member(snap, gid)
+
+
+def _reach(rel, gid):
+    """Every group gid waits for, directly or transitively (gid itself only through a cycle)."""
+    seen, stack = set(), list(rel.get(gid) or ())
+    while stack:
+        a = stack.pop()
+        if a not in seen:
+            seen.add(a)
+            stack.extend(rel.get(a) or ())
+    return seen
+
+
+def place_key(snap, rel=None):
+    """#81: {gid: the key order() places the groups of `rel` (default waits(snap)) by}: the
+    creation key, and with `snap.sequential` past work first (see the module text)."""
+    rel = waits(snap) if rel is None else rel
+    if not getattr(snap, "sequential", False):
+        return {gid: created_key(snap, gid) for gid in rel}
+    keys = {}
+    for gid in rel:
+        if unstarted(snap, gid) or any(unbuilt(snap, a) for a in _reach(rel, gid)):
+            keys[gid] = (1, "", created_key(snap, gid))
+        else:
+            keys[gid] = (0, str(snap.groups[gid].get("queued") or ""), created_key(snap, gid))
+    return keys
+
+
 def order(snap):
     rel = waits(snap)
+    keys = place_key(snap, rel)
     placed, busy, out = set(), set(), []
 
     def place(gid):
         if gid in placed or gid in busy:
             return
         busy.add(gid)
-        for a in sorted(rel[gid], key=lambda x: created_key(snap, x)):
+        for a in sorted(rel[gid], key=keys.get):
             place(a)
         busy.discard(gid)
         placed.add(gid)
         out.append(gid)
 
-    for gid in sorted(rel, key=lambda x: created_key(snap, x)):
+    for gid in sorted(rel, key=keys.get):
         place(gid)
+    return out
+
+
+def open_path(snap, gid):
+    rel = waits(snap)
+    if gid not in rel:
+        return None
+    key = lambda x: created_key(snap, x)
+    seen, level = {gid}, [[gid]]
+    while level:
+        nxt = []
+        for path in level:
+            for a in sorted(rel[path[-1]], key=key):
+                if a in seen:
+                    continue
+                if unbuilt(snap, a):
+                    return path + [a]
+                seen.add(a)
+                nxt.append(path + [a])
+        level = nxt
+    return None
+
+
+def edge_reasons(snap, b, a):
+    out = []
+    for ident in sorted(snap.tickets, key=dagmod._order_key):
+        t = snap.tickets[ident] or {}
+        if t.get("group") != b or t.get("state") in DONE:
+            continue
+        for d in (snap.dag.get(str(ident)) or {}).get("depends_on") or []:
+            dt = snap.tickets.get(str(d)) or {}
+            if dt.get("group") == a and dt.get("state") not in DONE:
+                out.append("#%s depends on #%s" % (ident, d))
+    if a in after_edges(snap).get(b, []):
+        out.append("group_after")
     return out
 
 
