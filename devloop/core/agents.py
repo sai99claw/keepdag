@@ -32,7 +32,14 @@ whose quota came back before its stored reset is tried again.
 A run that ends with no hand-in, not timed out and a non-zero exit code, whose CLI error text holds
 a LOGIN_SIGNS phrase, is a login failure (checked before quota): its program is parked machine-wide
 as needs_login (fell_back_from / cost outcome "needs login") until `actl tickets login-ok`, and the
-first such failure sends one env page "login-<program>". A chain whose every command is parked
+first such failure sends one env page "login-<program>". Issue #79: with devloop.login_reprobe_seconds
+set (default 60; null = park at once), the run first waits that long (no slot held) and re-probes
+once per run: with devloop.availability set the probe runs once, uncached, and a row saying the
+account is usable with "state": "ok" makes the failure transient (outcome RELOGIN_OUTCOME); when no
+probe can tell (none set, it failed, no row names the account) the same command simply runs once
+more (outcome RETRY_OUTCOME). Either way nothing is parked or paged unless the command run again
+also says its login failed (or a probe row names the account and does not say ok). A run that writes a hand-in closes its command's open login and credit pages
+(core/envpages.py). A chain whose every command is parked
 (needs_login, no_credit or cooling) waits like a cooling one, re-reading the file every
 devloop.poll_seconds.
 
@@ -95,6 +102,10 @@ LOGIN_SIGNS = ("not logged in", "please run /login", "run /login", "claude auth 
                "no codex credentials", "run codex login")
 CREDIT_SIGNS = ("credit balance is too low", "credit balance too low")
 NO_CREDIT_RECHECK_HOURS = 6   # default of devloop.no_credit_recheck_hours
+# issue #79: the fell_back_from outcome of a login failure the re-probe cleared (the command ran again)
+RELOGIN_OUTCOME = "login failed, re-probed ok"
+# issue #79: ... and of one no probe could tell about: the same command ran again as the re-probe
+RETRY_OUTCOME = "login failed, retried"
 
 
 # Roles that start without a machine slot (issue #7): the opener (also when revising) and memory
@@ -547,6 +558,10 @@ class Pending:
         self.tried = []
         self.sleeping = False    # waiting for a quota reset: the row is already with the caller
         self.hand = None         # set once finish() collected the run; its row is in the Hand
+        # issue #79: a login failure was re-probed in this run (once per run); the re-probe's
+        # answer when it did not clear the account (named on the login page)
+        self.reprobed = False
+        self.reprobe_why = None
         # the live record (core/inflight.py) readers see while this run is waiting or running
         self.chain_role, self.ticket, self.group = chain_role, ticket, group
         self.live_name = "agent-" + hashlib.sha1(
@@ -777,17 +792,24 @@ class Pending:
                 self._park_credit(blocks=not out_of_quota)
             else:
                 out_of_quota = result is None and not timed_out and not login and _says_quota(self.log, rc)
+            # issue #79: a login failure the re-probe clears is run once more instead of parked
+            again = self._login_cleared() if login else None
+            login = login and not again
             parked = "needs login" if login else "no credit" if credit and not out_of_quota else None
             if login:
                 self._park_login()
             if result is not None and self.chain_argv is not None:
                 cooldown.credit_ok(self.chain_argv)
+                self._close_pages()
             if out_of_quota:
                 self._cool()
-            if (parked or out_of_quota) and self.chain:
+            if again:
+                self.chain.insert(0, self.chain_argv)
+                self.popped -= 1     # the same command, at the same index of the chain
+            if (parked or out_of_quota or again) and self.chain:
                 ran = (self.argv, self.log, self.attempt_started, len(self.tried))
                 self.tried.append({"command": command_name(self.argv, True), "model": model_of(self.argv),
-                                   "outcome": parked or "out of quota"})
+                                   "outcome": parked or again or "out of quota"})
                 try:
                     self.launch()
                 except (osx.CwdMissing, sandbox.Unavailable):
@@ -915,9 +937,63 @@ class Pending:
         self.until = until
         raise LongWait(row, until, parked, self.chain_role or self.role)
 
+    def _login_cleared(self):
+        """Issue #79: before a login failure parks its program, wait devloop.login_reprobe_seconds
+        (no slot held; the wait does not count against the run's timeout), then re-probe once per
+        run. With devloop.availability set the probe runs once, uncached (availability.reprobe_login):
+        a row saying the account is usable with "state": "ok" returns RELOGIN_OUTCOME, a row naming
+        it that does not say so returns None (parked). When the probe cannot tell (not set, failed,
+        no row for the account) the same command runs once more as the re-probe: RETRY_OUTCOME.
+        The caller runs the command again for either outcome; a second login failure in the same
+        run parks at once, its page naming the re-probe (reprobe_why). None with no wait when
+        devloop.login_reprobe_seconds is null (the failure parks at once, as before)."""
+        if self.reprobed or self.cfg is None:
+            return None
+        values = getattr(self.cfg, "values", None)
+        if not isinstance(values, dict) or values.get("login_reprobe_seconds") is None:
+            return None
+        self.reprobed = True
+        delay = values["login_reprobe_seconds"]
+        program = cooldown.login_key(self.argv)
+        began = time.time()
+        if delay > 0:
+            time.sleep(delay)
+        ok, what = availability.reprobe_login(self.cfg, program)
+        self.waited += time.time() - began
+        if ok is True:
+            print("agents: %s said its login failed; re-probed after %gs: %s is usable, running it again"
+                  % (program, delay, availability.describe(what)), file=sys.stderr)
+            # named on the page if the run started again says its login failed too
+            self.reprobe_why = ("re-probed after %gs: %s was usable, then the run started again said its "
+                                "login failed too" % (delay, availability.describe(what)))
+            return RELOGIN_OUTCOME
+        if ok is None:
+            print("agents: %s said its login failed; %s: running it again after %gs as the re-probe"
+                  % (program, what, delay), file=sys.stderr)
+            self.reprobe_why = ("retried after %gs (%s): the retry also said its login failed" % (delay, what))
+            return RETRY_OUTCOME
+        self.reprobe_why = "re-probed after %gs: %s" % (delay, what)
+        print("agents: %s said its login failed; %s" % (program, self.reprobe_why), file=sys.stderr)
+        return None
+
+    def _close_pages(self):
+        """Issue #79: this attempt wrote a hand-in, so its account works: its open login and credit
+        pages close by themselves (envpages.close: a look at the local inbox first, no pool write
+        when none is open)."""
+        if self.cfg is None:
+            return
+        from . import envpages
+        what = " ".join(str(x) for x in (self.chain_role or self.role, "ticket %s" % self.ticket if self.ticket else None,
+                                         "of %s" % getattr(self.cfg, "name", None) if getattr(self.cfg, "name", None)
+                                         else None) if x)
+        envpages.close(self.cfg, envpages.refs_of_argv(self.chain_argv),
+                       "%s completed a run (%s) with a hand-in, so the account works again"
+                       % (command_name(self.chain_argv), what))
+
     def _park_login(self):
         """A login failure parks its program machine-wide; the run that makes the transition sends
-        the one env page (a page that cannot be written prints one line and the run goes on)."""
+        the one env page (a page that cannot be written prints one line and the run goes on). A
+        failure that was re-probed (issue #79) says so on the page."""
         program = cooldown.login_key(self.argv)
         text = login_line(cli_error(self.log)[0])
         if not cooldown.record_login(self.argv, text, getattr(self.cfg, "name", None),
@@ -926,8 +1002,9 @@ class Pending:
         from .config import pool_for
         try:
             pool_for(self.cfg).report("env", "login-" + program, (
-                "%s needs a new login\n%s\ndevloop skips %s in every project on this machine until you "
-                "log in again and run `actl tickets login-ok %s`") % (program, text, program, program), once=True)
+                "%s needs a new login\n%s\n%sdevloop skips %s in every project on this machine until you "
+                "log in again and run `actl tickets login-ok %s`") % (
+                    program, text, self.reprobe_why + "\n" if self.reprobe_why else "", program, program), once=True)
         except Exception as exc:
             print("agents: cannot write the login page for %s (%s)" % (program, exc), file=sys.stderr)
 

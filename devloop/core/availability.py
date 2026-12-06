@@ -165,6 +165,45 @@ def matches(row, key, rec, at):
     return key == member or rec.get("member") == member or member in _members(rec)
 
 
+def names(row, key):
+    """Whether `row` names the thing whose cooldown key (login_key: an account id or a program's
+    basename) is `key`, whatever it says about it."""
+    if isinstance(row.get("account"), str) and row["account"]:
+        return key == row["account"]
+    if isinstance(row.get("command"), str) and row["command"]:
+        return key == row["command"]
+    return row.get("member") == key
+
+
+def reprobe_login(cfg, key):
+    """Issue #79: one fresh (uncached) probe run for a login failure of `key` (cooldown.login_key of
+    the command that failed). (True, row) when a row would drop that program's needs_login record
+    (matches: "usable": true and "state": "ok"); (False, why) when a row names it and does not say
+    so; (None, why) when the probe cannot tell: devloop.availability or devloop.login_reprobe_seconds
+    is not set, the probe failed, or no row names `key` (agents then runs the command again as the
+    re-probe)."""
+    values = getattr(cfg, "values", None)
+    if not isinstance(values, dict) or not values.get("availability"):
+        return None, "devloop.availability is not set"
+    if values.get("login_reprobe_seconds") is None:
+        return None, "devloop.login_reprobe_seconds is null"
+    try:
+        rows, error = run(cfg)
+    except Exception as exc:     # noqa: BLE001 - a broken probe must not stop the run's ending
+        rows, error = None, str(exc)
+    if error is not None:
+        return None, "devloop.availability failed: %s" % error
+    at = time.time()
+    rec = {"state": "needs_login", "since": None}
+    for row in rows or []:
+        if matches(row, key, rec, at):
+            return True, row
+    named = [r for r in rows or [] if names(r, key)]
+    if not named:
+        return None, "devloop.availability names no row for %s" % key
+    return False, "devloop.availability says %s" % json.dumps(named[0], sort_keys=True)
+
+
 def describe(row):
     kind = next(k for k in KINDS if isinstance(row.get(k), str) and row[k])
     return "%s %s" % (kind, row[kind])
@@ -282,4 +321,17 @@ def refresh(cfg, probed=None):
         print("availability: %s is usable: dropped the %s record of %s%s" % (
             describe(why[key]), rec.get("state"), key, " (until %s)" % rec["until"] if rec.get("until") else ""),
             file=sys.stderr)
+    _close_pages(cfg, gone, why)
     return gone
+
+
+def _close_pages(cfg, gone, why):
+    """Issue #79: the login and credit pages of the needs_login and no_credit records the probe just
+    dropped close by themselves (envpages.close; a quota record has no page)."""
+    from . import envpages
+    refs = []
+    for key, rec in gone:
+        refs.extend(envpages.refs_of_record(key, rec))
+    if refs:
+        envpages.close(cfg, refs, "the availability probe reported %s usable with \"state\": \"ok\"" % ", ".join(
+            sorted(set(describe(why[k]) for k, rec in gone if envpages.refs_of_record(k, rec)))))

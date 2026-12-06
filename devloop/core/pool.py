@@ -593,14 +593,17 @@ def leave_group(tx, t):
         tx.put_group(g)
 
 
-def close_pages(tx, ref, by, names=None):
+def close_pages(tx, ref, by, names=None, note=None):
     """Ack, inside the caller's change(tx), every unread decision or env page whose str(ref) is
-    `ref` (only those named in `names` when given) as acked_by `by`; no event. Returns their names."""
+    `ref` (only those named in `names` when given) as acked_by `by`, with `note` (when given) in
+    its "closed_note" (why it closed, issue #79); no event. Returns their names."""
     done = []
     for name, row in sorted(tx.data.inbox.items()):
         if (row.get("kind") in ("decision", "env") and not row.get("acked") and str(row.get("ref")) == str(ref)
                 and (names is None or name in names)):
             row["acked"], row["acked_at"], row["acked_by"] = True, osx.now(), by
+            if note:
+                row["closed_note"] = note
             tx.write("inbox/%s.json" % name, row)
             done.append(name)
     return done

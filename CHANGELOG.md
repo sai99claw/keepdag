@@ -54,6 +54,12 @@ All notable changes to KeepDAG are recorded here. The format follows
   run that many rounds in a row stops the ticket (timeout) with one decision page giving each run's
   time and progress, their total and a suggested `tests.timeout_seconds.run`, instead of looping to
   the round cap (#77).
+- `devloop.login_reprobe_seconds` (default 60; null = off, #79): a run whose CLI says its login
+  failed waits that long and re-probes once: `devloop.availability`, run uncached, when a row names
+  the account (`"usable": true, "state": "ok"` makes the failure transient), else the same command
+  runs once more. A transient failure is not parked or paged and the command runs again; a second
+  login failure parks and pages, the page saying so. `actl doctor` prints one row naming the
+  method (probe or retry) per chain command, or that it is off.
 
 ### Fixed
 - One fixer per group (#70): auto_fixer holds `locks/fixer-<gid>.lock`; the controller adopts a fixer
@@ -75,6 +81,13 @@ All notable changes to KeepDAG are recorded here. The format follows
   cut, and the issuer's own timeout, now say where the issuer's time went (agent runs per role, the
   issuer's test runs, other work, the free test runs not counted) instead of reading as a slow
   worker (#78).
+- Login and credit env pages close by themselves once the account works again (#79): a run that
+  writes a hand-in acks its command's open `login-`, `credit-` and `human-` pages (also those of its
+  program's basename, such as `credit-claude` from before account ids) with a `closed_note` saying
+  why, unless a cooldown record still parks that name; the availability probe does the same for the
+  records it drops. A run with no such page open writes nothing to the pool.
+- `actl tickets login-ok <name>` on a name that waits for no login or credit closes its stale
+  `login-`, `credit-` and `human-` pages and says so, instead of only answering "not waiting" (#79).
 
 ## [0.1.0] - 2026-12-05
 

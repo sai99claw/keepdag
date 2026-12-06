@@ -1517,6 +1517,28 @@ Platform notes:
   `quota_retry_seconds` at most, then it looks again) and starts again as soon as one command is
   free; the opener does not wait: it ends with a decision page `request` telling you to log in and
   run `actl tickets login-ok <program>`.
+- Login re-probe and pages that close by themselves (issue #79): a login failure can be transient
+  (a CLI that says "Authentication required" once and works a minute later). The run first waits
+  `devloop.login_reprobe_seconds` (default 60; no machine slot held, not counted against its
+  timeout), then re-probes once per run. With `devloop.availability` set it runs the probe once,
+  uncached (`availability.reprobe_login`): a row naming the account (account id, command key or
+  member) with `"usable": true, "state": "ok"` means the failure was transient (`fell_back_from`
+  outcome `login failed, re-probed ok`); a row naming it that does not say so parks it at once.
+  When no probe can tell (`devloop.availability` unset, it failed, or no row names the account),
+  the same command simply runs once more as the re-probe (outcome `login failed, retried`). A
+  transient failure parks and pages nothing and the command runs again; if that run says its login
+  failed too, it is parked and paged as above, the page saying the re-probe or retry also failed.
+  `devloop.login_reprobe_seconds: null` parks at once, as before. `actl doctor` prints one row
+  naming the method (probe or retry) of each chain command, or that it is off.
+  A run that writes a hand-in closes its command's open `login-<id>`, `credit-<id>` and
+  `human-<id>` pages, and those of its program's basename (`login-claude`, `credit-claude` from
+  before account ids), unless a cooldown record still parks that name; so does the probe when it
+  drops a needs_login or no_credit record (core/envpages.py). Such a page is acked by `devloop
+  (account works again)` and its `closed_note` (printed by `actl tickets inbox --all`) says when and
+  why. Before any write the run looks at the local inbox once (a listdir), so a run with no such
+  page open writes nothing to the pool. `actl tickets login-ok <name>` on a name that waits for
+  nothing closes its stale `login-`, `credit-` and `human-` pages and says so (rc 0); with no such
+  page it answers "not waiting" as before (rc 2). Any other page: `actl tickets ack <page>`.
 - No credit (machine-wide, #32, #33): a run that fails the same way (no hand-in, not timed out,
   non-zero exit) with one of `agents.CREDIT_SIGNS` ("credit balance is too low", "credit balance
   too low") in its CLI error text is a no-credit failure, checked after login and before quota.

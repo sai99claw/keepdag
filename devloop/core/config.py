@@ -85,6 +85,10 @@ KEYS = [
                                                 # accounts, members or commands are usable as JSON (core/availability.py);
                                                 # run before a role's chain is picked; null = trust the cooldown records
     ("availability_ttl_seconds", "number", 300), # #53: how long one probe result serves every dispatch on the machine
+    ("login_reprobe_seconds", "number?", 60),   # issue #79: a run that says its login failed waits this long, then
+                                                # re-probes once: devloop.availability (uncached) when a row names the
+                                                # account, else the same command runs once more; usable = not parked,
+                                                # no page. null = park it and page at once (as before)
     ("handoff_wait_minutes", "number?", 30),    # an issuer hands its ticket off instead of a parked wait longer than this;
                                                 # null = issuers wait as before
     ("max_unmeasured_red_checks", "int", 2),    # a ticket whose red check ended unmeasured in this many rounds in a row
@@ -260,6 +264,11 @@ class Config:
         if not (isinstance(ttl, (int, float)) and not isinstance(ttl, bool) and ttl >= 0):
             raise osx.OSFailure("board/config.json devloop.availability_ttl_seconds must be a number of "
                                 "seconds >= 0, not %r" % (ttl,))
+        reprobe = self.values.get("login_reprobe_seconds")
+        if reprobe is not None and not (isinstance(reprobe, (int, float)) and not isinstance(reprobe, bool)
+                                        and reprobe >= 0):
+            raise osx.OSFailure("board/config.json devloop.login_reprobe_seconds must be null or a number of "
+                                "seconds >= 0, not %r" % (reprobe,))
         wait = self.values.get("handoff_wait_minutes")
         if wait is not None and not (isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0):
             raise osx.OSFailure("board/config.json devloop.handoff_wait_minutes must be null or a "

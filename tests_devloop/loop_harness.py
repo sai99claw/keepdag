@@ -114,7 +114,9 @@ class LoopCase(GitIsolatedCase):
                 # #181: the fixture prompts stay as written; the delegation tests turn it on themselves
                 "delegate_reading": [],
                 # #71: the fixture commands run as written; the context-limit tests turn these on themselves
-                "large_read_bytes": None, "bash_max_output": None}
+                "large_read_bytes": None, "bash_max_output": None,
+                # #79: a login failure parks at once; the re-probe tests turn the 60 s wait on themselves
+                "login_reprobe_seconds": None}
         loop.update(self.loop_extra)
         if self.fill_models and "agents" in self.loop_extra:
             loop["agents"] = fill_models(loop["agents"])
