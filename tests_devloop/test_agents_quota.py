@@ -4175,7 +4175,9 @@ class T151Acceptance(LoopCase):
 
     def test_item2_no_record_writes_nothing_and_exits_2(self):
         self.write({"claude opus": self.quota})
-        page = self.pool.report("env", "login-nosuch", "p")
+        # #79 changed one part: a stale page login-nosuch would now be closed (test_env_pages), so
+        # the page here is another name's
+        page = self.pool.report("env", "login-other", "p")
         before, pages_before = self.raw(), self.inbox()
         res = self.run_py("tickets.py", "login-ok", "nosuch")
         self.assertEqual(res.returncode, 2, (res.stdout, res.stderr[-2000:]))
