@@ -367,12 +367,20 @@ def cmd_wait(pool, args, poll):
 
 
 def cmd_ack(pool, args):
+    """Mark a page (or --all) read. From the board (--via web) a page for the main session
+    (audience main, F-15) is refused: the main session alone acks it."""
     by = getattr(args, "by", None)
+    web = getattr(args, "via", None) == "web"
 
     def change(tx):
         n = 0
         for name, row in list(tx.data.inbox.items()):
             if (args.all or name == args.page) and not row.get("acked"):
+                if web and row.get("audience") == "main":
+                    if args.all:
+                        continue
+                    raise osx.OSFailure("page %s is for the main session: it acks it there (actl tickets ack %s), "
+                                        "not the board" % (name, name))
                 if by:
                     row["acked_by"] = by
                 row["acked"], row["acked_at"] = True, osx.now()
@@ -728,6 +736,7 @@ def main(argv=None):
     p.add_argument("page", nargs="?")
     p.add_argument("--all", action="store_true")
     p.add_argument("--by", default=None)
+    p.add_argument("--via", default=None, help="web when the board runs it: a main-session page is refused")
     p = sub.add_parser("lessons")
     p.add_argument("--layer", required=True, choices=memory.LAYERS)
     p.add_argument("--name")

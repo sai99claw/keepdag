@@ -438,7 +438,7 @@ class BoardActButtons(LoopCase):
         self.assertEqual(board.act_command("rerun", "g2", "pg2", "fixed", "user"),
                          ("tickets.py", ["rerun", "g2", "--why=fixed", "--by", "user", "--page", "pg2"]))
         self.assertEqual(board.act_command("ack", "3", "-p3", "ignored", "user"),
-                         ("tickets.py", ["ack", "--by", "user", "--", "-p3"]))
+                         ("tickets.py", ["ack", "--by", "user", "--via", "web", "--", "-p3"]))
 
     def test_the_argv_parses_as_the_scripts_read_it(self):
         """The tickets.py argv goes through tickets.py's own parser: text stays text, --by and --page land."""

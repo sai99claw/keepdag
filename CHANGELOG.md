@@ -107,6 +107,14 @@ All notable changes to KeepDAG are recorded here. The format follows
   project" with the main session's checklist.
 
 ### Fixed
+- Page lifecycle (cluster D): a page's question, recommendation and consequences longer than 200
+  characters are clipped instead of dropping every option, and a structurally bad option set keeps
+  its valid options plus the subject kind's default commands (`(options repaired: …)`, T-d); each
+  controller tick closes, as `moved on`, a decision page whose ticket or group no longer waits on a
+  person or an opener page once a ticket was opened from its request (T-e); a landed group whose
+  release failed keeps its reminders and is no doctor warning (F-10); the dashboard shows
+  main-session pages without an ack form and refuses a web ack of one (F-15); one board job runs
+  per page (U4).
 - macOS test and platform fixes: `devloop/core/osx.py` (`boot_id`, `group_members`) and
   `devloop/core/host.py` fall back to `/usr/sbin/sysctl` and `/bin/ps` when not on `PATH` (e.g.
   under launchd or narrowed test `PATH`s), `osx.proc_started` / `osx.proc_argv` replace Linux-only
