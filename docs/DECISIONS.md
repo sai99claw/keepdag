@@ -820,3 +820,18 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 3. issuer(L6):worker 交 blocked 前先存驗證者這輪的有效案例;每次 Stuck 都記本輪成本;交接請求改用 `pool.peek` 讀;worker 申報的 `tests_changed` 記成事件。
    F-13 實測：登入頁只寫在「讓帳號停用的那次執行」所屬的 pool,所以只有本 pool 已有對應的未讀 `login-<key>` 頁時才省略票號的 env 頁，否則照舊發。
 4. 文件:CLAUDE.md 與 README 改成 D-122 #2(回 ready 沒有開著的組會自己開組)與 D-122 #3(發版 rc 1 開修正票並重跑一次);本檔 D-079 摘要第 4 點同步改。
+
+## D-151(2026-12-08)第四波：#87 授權單位、#47 鎖、#88 機器登記、#89 等平靜與發版帳本(直接模式)
+使用者原話:「看一下issue 讓fable想想 怎麼修才是root cause, 不要東拼西補 要找到問題的根源」;做法選「直接模式」;
+「不要一起跑全套測試 ，這樣其中一個跑完 先合進去 其他的 不是又要重跑嗎？ 你選一個繼續 跑完後rebase另一個 再跑」。
+#88/#89 是 T 轉來的需求，使用者選「併進來，先請 Fable 找根因」。
+1. #87 授權粒度：使用者選「驗收案例以外都可改」:`path::一般測試名稱` 授權該檔驗收案例(T<id>Acceptance)以外的部分，含模組層資料;刪除、跳過、移除測試仍拒絕;只給路徑 = 整檔;`path::T<id>Acceptance` = 只那個案例。
+   根因(讀碼 + 實測):同一個授權在 `tickets._grant_tests`、`blocked_tests`、`grants_section`、`audit_round` 四處各有一套意思;`path::一般類別` 在任何情況都不會被承認。
+   修法:`core/cases.py` 的 `grant_ref`/`grant_covers`/`grant_text`/`resolve` 是唯一的解析、比對、說明與入口檢查，四處都用它;解析不到的授權 CLI 拒收、頁面不列。刪掉 `files` 捷徑、`case_grant` 的 `manual`、`tickets.py` 的重複解析、`never_allowed`。儲存格式不變。
+2. #47:實測根因 —— `fetch_back` 拿 `devloop-fetch-back.lock`,worktree 增刪拿 `devloop-worktree.lock`,兩者不互斥;fetch 的連通性檢查讀到別人增刪到一半的 worktree HEAD 而失敗，舊的重試把它蓋掉。改成一把 `devloop-repo.lock`(`Git.repo_lock`),刪掉舊鎖、重試與錯誤註解。
+   T176 item 3 與 T11 v2 實測是 c152e884、d1ebf526 已修(修前 4/21、26/30 紅，修後 0);補了 T11 的強制交錯測試。
+   T30/T31 實測不是產品錯：測試把 issuer 時限設 12 s,扣掉合併保留後只剩約 8 s 給要計時的工作(約 150 次 git),負載下超過。用「每次 git 慢 10 ms」決定性重現。T30 改成看到 worker 開始等 slot 才計時放 slot 並斷言真的等超過時限;兩者時限改 32 s(推論：用真實時鐘的測試，時限至少要容得下工作量的 1/0.75)。
+3. #88:使用者原話「Keepdag 要讓同機器的 keepdag 知道彼此存在 但不決定要不要擋別人」。`core/machine.register/others/others_line`:測試(testiface、直接跑的 adapter full/run)、regression、release 在機器夾 `runs/` 登記並持 flock,只登記，不等也不拒;巢狀用 `KEEPDAG_MACHINE_RUN`。D-086 的 `machine_slots: null` 不擋的意思不變;既有共用 slot 檔與 exclusive 的跨專案擋法維持現狀(使用者選「維持現狀」)。
+4. #89 等平靜:`devloop.max_load_per_cpu` 預設 null(使用者「預設關閉」);KeepDAG 自己設 1.5(使用者「開，1.5」)。`core/host.pressure()`/`wait_calm()` 是唯一的判斷，controller 記憶體閘也用它。設了門檻的專案:regression、release、未巢狀的 testiface 測試起跑前先等平靜(使用者「留著」);regression 有壓力時第二眼先等平靜、不受 RERUN_AT_MOST 限制，到期仍不平靜判 env 不判紅;release rc 1 仍照 D-122 #3 先開修正票(使用者「維持先開票，只多等平靜」),重跑排在 `release_queued.calm_until`,controller 不阻塞，之後的 tick 平靜或到期才跑。
+5. #89 發版接續：每次發版追加一列到 `<worktrees>/runs/release/<gid>.attempts.jsonl`(在 DEVLOOP_RELEASE_DIR 外);同 sha 上次失敗且沒部署時給指令 `DEVLOOP_RELEASE_RESUME`、`DEVLOOP_RELEASE_DONE`,跳不跳由專案發版指令決定(README「Resuming」)。
+- 流程裁示：平行的 agent 只跑相關測試;全套由主線一次跑一個分支，合了再 rebase 下一個。

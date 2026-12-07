@@ -1044,3 +1044,10 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 內容見 D-150。Neon 稽核與 T 的需求，計畫裡要做的都做完了；計畫判定不做的(F-17、F-19a/b、U3、U7、F-02 完整隔離)沒做，理由在 `scratchpad/neon/plan.md` 第 6 節(可能被清)。
 - 還開著:#47(T11 原始症狀與幾個負載 flake 沒重現，等下次紅了看新的卡住文字)、#48(stable 階段其餘開關，沒排)。
 - 已知取捨：開題者「舊值測試」檢查會誤判(T 舊票 39/823),請 T 回報；reviewer 退件但 worker 沒改動時，下一輪仍會在同一個 HEAD 重跑案例(沒做跳過)。
+
+## 2026-12-08 第四波(#87 #47 #88 #89)直接模式合入
+- 內容與裁示見 D-151。計畫(Fable):`/private/tmp/claude-501/s/120626063713/scratchpad/rc/plan.md`(#87 #47)、`plan2.md`(#88 #89),可能被清。
+- T 要做的：拉新 main、`actl check`、重啟 controller;要用發版接續，得改自己的發版腳本讀 `DEVLOOP_RELEASE_RESUME`/`DEVLOOP_RELEASE_DONE`,跳過的階段也照印 stage 行;要等平靜，得在自己的 config 設 `devloop.max_load_per_cpu`(建議 1.5)。
+- KeepDAG 自己設了 1.5:開發 session 用 testiface 跑未巢狀的 quick/run/full,機器忙時會先等(最多 slot_wait_seconds)。直接跑 `scripts/adapter-unittest.py full` 只登記、不等。
+- 沒修，記著:T31 另有寫死的 20 s 觀察窗;`time_use` 的 verifier 時間與 quota 等待重疊時重複計算;案例關卡的 stuck 文字沒寫時間去向，且說「under 2 s」實際門檻是 1 s;發版等平靜的 `calm_until` 只在 controller 有在跑時才會到期。
+- #47 的 T138、T118、T54 item 4/5、T150:推論是同一把鎖的問題，沒有個別量測;再紅就看新的卡住文字。
