@@ -66,6 +66,15 @@ def recorded_check(pool, began=None):
     return check
 
 
+class PromptTooLarge(Exception):
+    """discuss(): a second-model agent's prompt is abnormally large (D-147); `record` is
+    core/promptsize.py's record, `role` the agent that did not start."""
+
+    def __init__(self, record, role):
+        super().__init__("%s prompt too large" % role)
+        self.record, self.role = record, role
+
+
 def _run(cfg, cur, role, prompt, cwd, run_dir, on_quota=None, check=None):
     """agents.run, but the Pending stays in `cur` while the agent runs so a signal can stop it.
     `on_quota` (quota_hook) makes a run whose last command hit the usage limit wait for the reset;
@@ -204,7 +213,10 @@ def _keep(cfg, pool, layer, name, cur, costs, check=None):
     moved_from = hand
     discussion = None
     if cfg.unlimited_tokens and isinstance(text, str) and text.strip():
-        text, discussion, _, moved_from = discuss(cfg, pool, values, text, run_dir, costs, cur, hand, check)
+        try:
+            text, discussion, _, moved_from = discuss(cfg, pool, values, text, run_dir, costs, cur, hand, check)
+        except PromptTooLarge as exc:
+            return too_large(pool, path, rows, costs, exc.record, exc.role)
     ok = isinstance(text, str) and text.strip()
     stamp = osx.now()
     moved = memory.moved_rows((moved_from.result or {}).get("moved"), layer, name,
@@ -246,7 +258,7 @@ def _keep(cfg, pool, layer, name, cur, costs, check=None):
 PROMPT_TOO_LARGE = 6
 
 
-def too_large(pool, path, rows, costs, record):
+def too_large(pool, path, rows, costs, record, role="consolidator"):
     """D-147: the consolidator's prompt is abnormally large or no command of its chain can take it:
     no agent ran. The attempt is recorded, not as a failure (a run entry with "too_large", "ok"
     null), the lessons stay queued, 'last' is set so the controller does not start a keeper for this
@@ -254,10 +266,10 @@ def too_large(pool, path, rows, costs, record):
     "main", core/promptsize.py; not written again while an unread one is in the inbox). Returns
     PROMPT_TOO_LARGE."""
     where = "memory file %s" % path
-    text = promptsize.page_text(record, "consolidator", where,
-                                "No consolidator ran; the %d lesson(s) stay queued and the attempt is not "
+    text = promptsize.page_text(record, role, where,
+                                "No %s ran; the %d lesson(s) stay queued and the attempt is not "
                                 "counted as a failure. The controller tries this file again after the usual "
-                                "gap; this page is not written again while it is unread." % len(rows))
+                                "gap; this page is not written again while it is unread." % (role, len(rows)))
 
     def change(tx):
         state = dict(tx.data.memory_state or {})
@@ -269,8 +281,8 @@ def too_large(pool, path, rows, costs, record):
         tx.write("memory/state.json", state)
     pool.update(change, "memory: consolidating %s - the prompt is too large" % path)
     pool.report("decision", path, text, once=True, audience="main",
-                **promptsize.ask(path, record, "consolidator", "other", where))
-    print("memory_keeper: %s" % promptsize.headline(record, "consolidator", where), file=sys.stderr)
+                **promptsize.ask(path, record, role, "other", where))
+    print("memory_keeper: %s" % promptsize.headline(record, role, where), file=sys.stderr)
     return PROMPT_TOO_LARGE
 
 
@@ -287,8 +299,11 @@ def discuss(cfg, pool, values, draft, run_dir, costs=None, cur=None, first=None,
     hook = quota_hook(pool, values["path"], costs)
     review = _run(cfg, cur, "consolidator_peer", agents.render("consolidator_peer.md", peer_values),
                   pool.path, peer_dir, hook, check)
-    costs.append(review.cost)
+    if review.cost is not None:
+        costs.append(review.cost)
     cur.clear()
+    if review.too_large is not None:
+        raise PromptTooLarge(review.too_large, "consolidator_peer")
     verdict = (review.result or {}).get("verdict") if review.kind == "review" else None
     notes = (review.result or {}).get("notes") or ""
     final, final_hand = draft, first
@@ -300,13 +315,17 @@ def discuss(cfg, pool, values, draft, run_dir, costs=None, cur=None, first=None,
                                 "where they are right." % (draft, notes))
         hand = _run(cfg, cur, "consolidator", agents.render("consolidator.md", again), pool.path, again_dir,
                     hook, check)
-        costs.append(hand.cost)
+        if hand.cost is not None:
+            costs.append(hand.cost)
         cur.clear()
+        if hand.too_large is not None:
+            raise PromptTooLarge(hand.too_large, "consolidator")
         text = (hand.result or {}).get("text") if hand.kind == "memory" else None
         if isinstance(text, str) and text.strip():
             final, final_hand = text, hand
     record = "# Discussion: %s\n\n## Draft\n\n%s\n\n## Review (%s, %s)\n\n%s\n\n## Final\n\n%s\n" % (
-        values["path"], draft, review.cost.get("model"), verdict or "no usable review", notes or "-", final)
+        values["path"], draft, (review.cost or {}).get("model"), verdict or "no usable review", notes or "-",
+        "(the draft, unchanged)" if final is draft else final)
     return final, record, costs, final_hand
 
 

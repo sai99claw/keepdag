@@ -71,7 +71,7 @@ class ReadersHelpers(unittest.TestCase):
     class Cfg:
         chains = {"creator": ["c"], "worker": ["a", "b"], "worker_simple": ["s", "a"],
                   "verifier": ["v"], "verifier_simple": ["vs", "v"], "reviewer": ["r"], "fixer": ["f"],
-                  "consolidator": ["k"]}
+                  "merger": ["g"], "consolidator": ["k"]}
 
         memory_dir = "/nonexistent-memory-folder"
 
@@ -86,7 +86,7 @@ class ReadersHelpers(unittest.TestCase):
         self.assertEqual(memory.readers(cfg, "role", "nosuchrole"), [])
         self.assertEqual(memory.readers(cfg, "model", "m"), ["m"])
         self.assertEqual(memory.readers(cfg, "role", "verifier"), ["v", "vs"])
-        self.assertEqual(memory.readers(cfg, "project", "project"), ["c", "a", "b", "s", "v", "vs", "r", "f"])
+        self.assertEqual(memory.readers(cfg, "project", "project"), ["c", "a", "b", "s", "v", "vs", "r", "f", "g"])
         text = memory.readers_section(cfg, "role", "nosuchrole")
         self.assertIn("- no agent's prompt includes this file", text)
 
@@ -205,7 +205,7 @@ class T156Acceptance(LoopCase):
         c = self.cmd
         out = {"creator": [c("m-creator")], "worker": [c("m-w1"), c("m-w2")],
                "verifier": [c("m-v")], "verifier_simple": [c("m-v")], "reviewer": [c("m-r")],
-               "fixer": [c("m-f")], "consolidator": [c("m-c")], "consolidator_peer": [c("m-c")]}
+               "fixer": [c("m-f")], "merger": [c("m-mg")], "consolidator": [c("m-c")], "consolidator_peer": [c("m-c")]}
         if worker_simple is True:
             out["worker_simple"] = [c("m-ws"), c("m-w1")]
         elif worker_simple is not self.OMIT:
@@ -257,12 +257,13 @@ class T156Acceptance(LoopCase):
             ("role", "verifier"): ["m-v"],
             ("role", "reviewer"): ["m-r"],
             ("role", "fixer"): ["m-f"],
+            ("role", "merger"): ["m-mg"],
             ("role", "consolidator"): ["m-c"],
             ("role", "worker_simple"): [],
             ("role", "nosuchrole"): [],
             ("model", "m-v"): ["m-v"],
             ("model", "anything"): ["anything"],
-            ("project", "project"): ["m-creator", "m-w1", "m-w2", "m-ws", "m-v", "m-r", "m-f"],
+            ("project", "project"): ["m-creator", "m-w1", "m-w2", "m-ws", "m-v", "m-r", "m-f", "m-mg"],
         }
         for (layer, name), want in expect.items():
             with self.subTest(layer=layer, name=name):
@@ -274,14 +275,14 @@ class T156Acceptance(LoopCase):
                 cfg = Config(self.proj)
                 self.assertEqual(list(memory.readers(cfg, "role", "worker")), ["m-w1", "m-w2"])
                 self.assertEqual(list(memory.readers(cfg, "project", "project")),
-                                 ["m-creator", "m-w1", "m-w2", "m-v", "m-r", "m-f"])
+                                 ["m-creator", "m-w1", "m-w2", "m-v", "m-r", "m-f", "m-mg"])
         # worker_simple left out: Config fills the default sonnet command, a reader like any other
         with self.subTest(worker_simple="left out"):
             self.config(agents=self.agents(worker_simple=self.OMIT))
             cfg = Config(self.proj)
             self.assertEqual(list(memory.readers(cfg, "role", "worker")), ["m-w1", "m-w2", "sonnet"])
             self.assertEqual(list(memory.readers(cfg, "project", "project")),
-                             ["m-creator", "m-w1", "m-w2", "sonnet", "m-v", "m-r", "m-f"])
+                             ["m-creator", "m-w1", "m-w2", "sonnet", "m-v", "m-r", "m-f", "m-mg"])
 
     # ------------------------------------------------------------ item 2
 
@@ -289,7 +290,7 @@ class T156Acceptance(LoopCase):
         self.config(agents=self.agents())
         cases = [("role", "worker", self.WORKER), ("role", "creator", ["- m-creator"]),
                  ("model", "m-v", ["- m-v"]),
-                 ("project", "project", ["- m-creator", "- m-w1", "- m-w2", "- m-ws", "- m-v", "- m-r", "- m-f"]),
+                 ("project", "project", ["- m-creator", "- m-w1", "- m-w2", "- m-ws", "- m-v", "- m-r", "- m-f", "- m-mg"]),
                  ("role", "consolidator", ["- m-c"])]
         for layer, name, want in cases:
             with self.subTest(layer=layer, name=name):
@@ -1350,6 +1351,83 @@ class T18Acceptance(unittest.TestCase):
                if os.path.basename(p) == "README.md" or p.endswith(".inbox.md")
                or p in ("memory/role/implementer.md", "memory/role/opener.md")]
         self.assertEqual(bad, [], "old cards still tracked under memory/")
+
+
+class KeeperDiscussion(LoopCase):
+    """memory_keeper.discuss() with a too-large or cost-less second-model run (D-147), and the
+    reader tables that name the merger."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ["KEEPDAG_ROOT"] = self.proj
+        self.config(unlimited_tokens=True)
+        def change(tx):
+            tx.write("memory/inbox/t19.json", {"layer": "role", "name": "worker", "text": "a lesson",
+                                               "source": "test", "at": osx.now()})
+        self.pool.update(change, "test: a lesson")
+
+    @staticmethod
+    def hand(kind=None, result=None, cost=None, too_large=None):
+        return mock.Mock(kind=kind, result=result, cost=cost, too_large=too_large, problem=lambda: "")
+
+    def keep(self, hands):
+        import memory_keeper
+        from core.config import Config
+        cfg = Config(self.proj)
+        calls = []
+
+        def fake_run(cfg_, cur, role, prompt, cwd, run_dir, on_quota=None, check=None):
+            calls.append((role, prompt))
+            return hands[len(calls) - 1]
+        with mock.patch.object(memory_keeper, "_run", fake_run):
+            code = memory_keeper.keep(cfg, self.pool, "role", "worker")
+        return code, calls
+
+    DRAFT = hand.__func__("memory", {"text": "# Role memory: worker\n\n- one\n"}, {"role": "consolidator"})
+    HUGE = {"bytes": 999, "max_bytes": 500, "commands": [], "why": "too big"}
+
+    def assert_backed_off(self, code):
+        from core import memory
+        self.assertEqual(code, 6)
+        snap = self.snap()
+        run = snap.memory_state["runs"][-1]
+        self.assertEqual((run["ok"], run["too_large"]["max_bytes"]), (None, 500))
+        self.assertEqual(len(snap.lessons), 1, "the lesson stays queued")
+        (row,) = [r for r in snap.inbox.values() if r["kind"] == "decision"]
+        self.assertEqual((row["ref"], row.get("audience")), ("memory/role/worker.md", "main"))
+        self.assertEqual(memory.due(snap, cfg=None), [], "memory.due backs off")
+
+    def test_peer_prompt_too_large_is_recorded_not_a_crash(self):
+        code, calls = self.keep([self.DRAFT, self.hand(too_large=self.HUGE)])
+        self.assert_backed_off(code)
+        self.assertEqual([c[0] for c in calls], ["consolidator", "consolidator_peer"])
+
+    def test_second_pass_too_large_is_recorded_not_a_crash(self):
+        review = self.hand("review", {"verdict": "change", "notes": "tighten it"}, {"role": "consolidator_peer"})
+        code, calls = self.keep([self.DRAFT, review, self.hand(too_large=self.HUGE)])
+        self.assert_backed_off(code)
+
+    def test_a_review_without_a_cost_row_is_not_a_crash(self):
+        review = self.hand("review", {"verdict": "agree", "notes": ""}, None)
+        code, _ = self.keep([self.DRAFT, review])
+        self.assertEqual(code, 0)
+        (talk,) = glob.glob(os.path.join(self.pool_path, "memory", "discussions", "*.md"))
+        with open(talk) as fh:
+            text = fh.read()
+        self.assertEqual(text.count("- one"), 1, "the unchanged draft is not repeated under Final")
+
+    def test_the_merger_reads_its_role_memory_and_prompt(self):
+        from core import memory
+        from core.config import Config
+        self.assertEqual(memory.reading_roles("role", "merger"), ["merger"])
+        cfg = Config(self.proj)
+        paths = [os.path.basename(p) for p in memory.prompt_paths(cfg, "role", "merger")]
+        self.assertEqual(paths, ["merger.md"])
+        self.assertNotIn("consolidator_peer.md", [os.path.basename(p) for p in
+                                                  memory.prompt_paths(cfg, "role", "consolidator")])
 
 
 if __name__ == "__main__":

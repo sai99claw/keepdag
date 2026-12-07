@@ -408,7 +408,7 @@ def import_lessons(tx, texts, layer, name, path):
 
 
 READERS = {"creator": ("creator",), "worker": ("worker", "worker_simple"), "verifier": ("verifier", "verifier_simple"),
-           "reviewer": ("reviewer",), "fixer": ("fixer",), "consolidator": ("consolidator",)}
+           "reviewer": ("reviewer",), "fixer": ("fixer",), "merger": ("merger",), "consolidator": ("consolidator",)}
 NOT_PROJECT = ("consolidator",)    # gets its role and model memory, not the project file's path
 
 
@@ -436,7 +436,7 @@ def readers(cfg, layer, name):
 
 PROMPTS = {"creator": ("creator.md", "reviser.md"),
            "worker": ("worker.md",), "verifier": ("verifier.md",), "reviewer": ("reviewer.md",),
-           "fixer": ("fixer.md",), "consolidator": ("consolidator.md", "consolidator_peer.md")}
+           "fixer": ("fixer.md",), "merger": ("merger.md",), "consolidator": ("consolidator.md",)}
 
 
 def prompt_paths(cfg, layer, name):

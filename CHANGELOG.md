@@ -140,6 +140,7 @@ All notable changes to KeepDAG are recorded here. The format follows
   characters a line (F-14a). The opener's check refuses a ticket whose acceptance changes a quoted
   value while a test file that contains the old value is in neither `updates_tests` nor the new
   `updates_tests_declined` (one retry with the file list).
+- Memory keeper (cluster G): a too-large or cost-less `consolidator_peer` / second-pass run no longer crashes `discuss()` (exit 6, one decision page, `memory.due` backs off, F-08); the merger is a memory reader with its own prompt and `consolidator_peer.md` is no longer a reader prompt (F-11); the discussion file shows an unchanged draft once (F-19c).
 - Page lifecycle (cluster D): a page's question, recommendation and consequences longer than 200
   characters are clipped instead of dropping every option, and a structurally bad option set keeps
   its valid options plus the subject kind's default commands (`(options repaired: …)`, T-d); each
