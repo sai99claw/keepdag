@@ -146,6 +146,132 @@ class CaseGrantUnits(GitIsolatedCase):
         self.assertIn(ITEM, line)
 
 
+PLAIN = ("import unittest\n\nROUTES = {'a': 1}\n\n\nclass PlainClass(unittest.TestCase):\n"
+         "    def test_a(self):\n        self.assertEqual(ROUTES['a'], %s)\n")
+MARKED = "\n\nclass T9Acceptance(unittest.TestCase):\n    def test_b(self):\n        self.assertTrue(%s)\n"
+
+
+def suite(plain="1", case="True", routes="{'a': 1}", marked=True):
+    return (PLAIN % plain).replace("{'a': 1}", routes) + (MARKED % case if marked else "")
+
+
+class TestUnitGrantUnits(GitIsolatedCase):
+    """#87: one test-unit model (core.cases grant_ref / grant_covers / grant_text / resolve) for
+    the CLI, the page, the prompt and the audit. `path::PlainTestName` grants the file outside its
+    acceptance cases, with or without a case mark in the file; its T<id>Acceptance cases stay
+    protected; a deletion, a skip or a removed test stays refused whatever grants it."""
+
+    PLAIN_GRANT = [{"path": "tests/test_suite.py", "case": "PlainClass"}]
+    ALLOWED = [{"path": "tests/test_suite.py", "case": None, "by": "allow-test"}]
+
+    def setUp(self):
+        super().setUp()
+        import auto_fixer
+        from core.gitx import Git
+        self.fixer = auto_fixer
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.g = Git(self.tmp)
+
+    def repo(self, before):
+        shutil.rmtree(self.tmp)
+        os.makedirs(self.tmp)
+        git(self.tmp, "init", "-q", "-b", "main")
+        self.write("tests/test_suite.py", before)
+        self.start = self.commit()
+        git(self.tmp, "checkout", "-q", "-b", "int/g1")
+
+    def write(self, path, text):
+        full = os.path.join(self.tmp, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as fh:
+            fh.write(text)
+
+    def commit(self):
+        git(self.tmp, "add", "-A")
+        git(self.tmp, "commit", "-q", "-m", "c")
+        return git(self.tmp, "rev-parse", "HEAD")
+
+    def audit(self, after, grants):
+        if after is None:
+            os.unlink(os.path.join(self.tmp, "tests/test_suite.py"))
+        else:
+            self.write("tests/test_suite.py", after)
+        self.commit()
+        return self.fixer.audit_round(self.g, self.start, "main", None, [{"id": "1", "acceptance": ["x"]}], None,
+                                      member_ids=["1"], allowed_tests=grants)
+
+    def test_a_plain_test_grant_covers_the_file_outside_its_cases(self):
+        rows = (
+            ("#87: marked file, module-level change", suite(), suite(routes="{'a': 1, 'b': 2}"), self.PLAIN_GRANT),
+            ("unmarked file, change inside the class", suite(marked=False), suite(plain="2", marked=False),
+             self.PLAIN_GRANT),
+            ("marked file, change inside the class", suite(), suite(plain="2"), self.PLAIN_GRANT),
+            ("marked file, a method named", suite(), suite(plain="2"),
+             [{"path": "tests/test_suite.py", "case": "PlainClass.test_a"}]),
+            ("the same as a string", suite(), suite(plain="2"), ["./tests/test_suite.py::PlainClass"]),
+        )
+        for name, before, after, grants in rows:
+            with self.subTest(name):
+                self.repo(before)
+                self.assertEqual(self.audit(after, grants), ([], self.ALLOWED))
+
+    def test_the_acceptance_cases_in_the_file_stay_protected(self):
+        self.repo(suite())
+        refused, allowed = self.audit(suite(case="1"), self.PLAIN_GRANT)
+        self.assertEqual(allowed, [])
+        self.assertEqual(len(refused), 1, refused)
+        self.assertTrue(refused[0].startswith("tests/test_suite.py T9Acceptance: an acceptance case of #9"), refused)
+
+    def test_a_case_grant_does_not_cover_the_rest_of_the_file_and_says_which_grant_is_missing(self):
+        self.repo(suite())
+        refused, allowed = self.audit(suite(case="1", routes="{'a': 2}"),
+                                      [{"path": "tests/test_suite.py", "case": "T9Acceptance"}])
+        self.assertEqual(allowed, [{"path": "tests/test_suite.py", "case": "T9Acceptance", "case_of": "9",
+                                    "by": "allow-test"}])
+        self.assertEqual(len(refused), 1, refused)
+        self.assertIn("outside its acceptance cases", refused[0])
+        self.assertIn("--allow-test tests/test_suite.py", refused[0])
+        self.assertNotIn("never", refused[0])
+
+    def test_a_whole_file_grant_still_covers_everything(self):
+        self.repo(suite())
+        refused, allowed = self.audit(suite(plain="2", case="1"), [{"path": "tests/test_suite.py", "case": None}])
+        self.assertEqual(refused, [])
+        self.assertEqual(sorted(a.get("case") or "" for a in allowed), ["", "T9Acceptance"])
+
+    def test_a_skip_a_removed_test_or_a_deleted_file_is_refused_whatever_grants_it(self):
+        rows = (
+            ("skip", suite(plain="2").replace("class PlainClass", "@unittest.skip('later')\nclass PlainClass"),
+             "skips or disables a test"),
+            ("removed", suite().replace("    def test_a(self):\n        self.assertEqual(ROUTES['a'], 1)\n",
+                                        "    pass\n"), "removes a test"),
+            ("deleted", None, "test file deleted"),
+        )
+        for grants in (self.PLAIN_GRANT, [{"path": "tests/test_suite.py", "case": None}]):
+            for name, after, why in rows:
+                with self.subTest(name, grants=grants):
+                    self.repo(suite())
+                    refused, allowed = self.audit(after, grants)
+                    self.assertEqual([a for a in allowed if a.get("case") is None], [], (refused, allowed))
+                    self.assertTrue(any(why in r for r in refused), refused)
+
+    def test_resolve_refuses_a_missing_file_or_case_and_grant_text_states_the_scope(self):
+        from core import cases
+        self.repo(suite())
+        self.assertEqual(cases.resolve(self.g, "int/g1", "tests/test_suite.py::PlainClass"),
+                         (("tests/test_suite.py", "PlainClass"), None))
+        self.assertIsNone(cases.resolve(self.g, "int/g1", "tests/test_suite.py::T9Acceptance")[1])
+        self.assertIsNotNone(cases.resolve(self.g, "int/g1", "nosuch.py")[1])
+        self.assertIsNotNone(cases.resolve(self.g, "int/g1", "tests/test_suite.py::T99Acceptance")[1])
+        text = cases.grant_text("tests/test_suite.py::PlainClass")
+        self.assertIn("outside its acceptance cases", text)
+        self.assertIn("stays protected", text)
+        self.assertIn("that acceptance case only", cases.grant_text({"path": "tests/test_suite.py",
+                                                                      "case": "T9Acceptance"}))
+        self.assertIn("the whole file", cases.grant_text("tests/test_suite.py"))
+
+
 class CaseGrantLoop(LoopCase):
     """Q1 (A.0) end to end: the fixer rewrites landed #7's case under member #1's acceptance item;
     the round is kept, the event names it and the landed page lists it."""
@@ -283,6 +409,55 @@ class BlockedTestsPage(LoopCase):
                          [("tests/test_suite.py", None)], g)
 
 
+class Issue87Loop(LoopCase):
+    """#87 end to end: the fixer names `path::PlainClass` (a plain test in a file that also holds
+    T9Acceptance) in blocked_tests; the page lists it with its scope, `tickets ready g1 --page P`
+    grants it, and the next fixer's change to a module-level line of that file is kept. Page, event
+    and the next fixer's prompt state the grant in the same words (core.cases.grant_text)."""
+
+    REF = "tests/test_suite.py::PlainClass"
+
+    def setUp(self):
+        super().setUp()
+        self.env.pop("DEVLOOP_TICKET", None)
+        self.env.pop("DEVLOOP_GROUP", None)
+        os.makedirs(os.path.join(self.proj, "tests"))
+        with open(os.path.join(self.proj, "tests", "test_suite.py"), "w") as fh:
+            fh.write(suite())
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "an old test beside a landed case")
+
+    def test_the_granted_module_level_change_is_kept(self):
+        from core import cases
+        import auto_fixer
+        self.add(1)
+        self.plan(worker={"1": ["red"]}, fixer={"g1": ["decision_blocked_tests", "update_tests"]})
+        self.env["FAKE_FIXER_BLOCKED"] = json.dumps([self.REF])
+        self.env["FAKE_FIXER_NOTE"] = "Add the new route to the table the test reads."
+        self.env["FAKE_FIXER_FILES"] = json.dumps({"tests/test_suite.py": suite(routes="{'a': 1, 'b': 2}"),
+                                                   "red.txt": None})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        rows = [(name, row) for name, row in self.snap().inbox.items() if row["kind"] == "decision"]
+        self.assertEqual(len(rows), 1, rows)
+        name, row = rows[0]
+        self.assertEqual(row.get("allow_tests"), [self.REF], row)
+        text = cases.grant_text(self.REF)
+        self.assertIn(text, row["text"])
+        res = self.run_py("tickets.py", "ready", "g1", "--page", name, "--why", "grant the page's test")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        g = self.snap().groups["g1"]
+        self.assertTrue([h for h in g["history"] if text in h["event"]], g["history"])
+        self.assertIn("- " + text, auto_fixer.grants_section(g))
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(git(self.proj, "for-each-ref", "refs/devloop/refused"), "")
+        self.assertEqual(self.state(1), "landed")
+        self.assertIn("'b': 2", git(self.proj, "show", "main:tests/test_suite.py"))
+        ev = [h for h in self.snap().groups["g1"]["history"] if h["event"] == cases.TEST_EDIT_EVENT]
+        self.assertEqual([t for h in ev for t in h["tests"]], TestUnitGrantUnits.ALLOWED)
+
+
 class ReadyGroupMainSessionChange(LoopCase):
     """New gap 1 and the --allow-test escape: `tickets ready gN` records a change the main session
     made on int/gN since the page as an event, and stores --allow-test grants on the group."""
@@ -291,6 +466,12 @@ class ReadyGroupMainSessionChange(LoopCase):
         super().setUp()
         self.env.pop("DEVLOOP_TICKET", None)
         self.env.pop("DEVLOOP_GROUP", None)
+        for rel, text in (("cases/test_case_7.py", case_7()), ("tests/test_suite.py", suite(marked=False))):
+            os.makedirs(os.path.dirname(os.path.join(self.proj, rel)), exist_ok=True)
+            with open(os.path.join(self.proj, rel), "w") as fh:
+                fh.write(text)
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "a landed case and an old test")
         self.add(1)
         self.plan(worker={"1": ["red"]}, fixer={"g1": ["decision"]})
         res = self.controller()
@@ -327,6 +508,15 @@ class ReadyGroupMainSessionChange(LoopCase):
         self.assertEqual([(a["path"], a.get("case")) for a in g["allow_tests"]],
                          [("cases/test_case_7.py", "T7Acceptance"), ("tests/test_suite.py", None)])
         self.assertTrue([h for h in g["history"] if h["event"].startswith("tests granted to the fixer")])
+
+    def test_a_grant_that_names_nothing_on_the_branch_is_refused(self):
+        for ref in ("nosuch.py", "tests/test_suite.py::T99Acceptance"):
+            with self.subTest(ref):
+                res = self.run_py("tickets.py", "ready", "g1", "--allow-test", ref, "--why", "x")
+                self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+                g = self.snap().groups["g1"]
+                self.assertFalse(g.get("allow_tests"), g)
+                self.assertEqual(g["state"], "stuck")
 
 
 class RoundMarkUnits(LoopCase):

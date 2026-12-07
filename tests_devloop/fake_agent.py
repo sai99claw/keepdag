@@ -292,12 +292,13 @@ elif role == "fixer":
         # #85: a test the fixer may not change must change; named in blocked_tests or only in a note
         done = {"kind": "decision", "text": "tests/test_suite.py asserts what #1 redefined",
                 "question": "Let the fixer edit tests/test_suite.py?",
-                "options": [{"action": "group-ready", "note": "Edit tests/test_suite.py to expect the new label.",
+                "options": [{"action": "group-ready",
+                             "note": os.environ.get("FAKE_FIXER_NOTE") or "Edit tests/test_suite.py to expect the new label.",
                              "consequence": "the next fixer edits the test"},
                             {"action": "group-cancel", "note": "", "consequence": "the group is cancelled"}],
                 "recommendation": "the test asserts the old label"}
-        if action == "decision_blocked_tests":
-            done["blocked_tests"] = ["tests/test_suite.py"]
+        if action == "decision_blocked_tests":   # $FAKE_FIXER_BLOCKED (a JSON list) names other ones
+            done["blocked_tests"] = json.loads(os.environ.get("FAKE_FIXER_BLOCKED") or '["tests/test_suite.py"]')
         hand(done)
         sys.exit(0)
     if action == "nohand_commit":   # F-16: commits a change and hands in nothing

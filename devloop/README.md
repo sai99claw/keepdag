@@ -58,7 +58,7 @@ group complete (= one PR, a local mark) -> regression.py (preflight + quick, if 
 | `python3 devloop/tickets.py approve N --page P --reason "..." [--by NAME]` | only for a ticket stopped on hard_block, and only with N's current hard_block page (the page's fingerprint equals `stuck.hard_block`'s; else exit 2 and nothing is written): records the user's approval on the ticket (`approval`: by, at, reason, page, and the page's paths, lines and fingerprint) with one `hard_block approved` event, acks the pages, and makes the ready transition `ready N` makes (a ticket with no open group gets a new group of its own at the chain's end, D-122 #2; `actl dag move N --to gK|new` is needed only when that is refused because the group order would be a cycle); the first round after it starts no worker and merges the change as it is, while the hard_block check lets it through only when its hits and fingerprint are equal to the approved ones, else it stops again with a fresh page saying the approval no longer matches (D-103). Main session only: the board has no approve button. A ticket stopped before hit lists existed has none on its page: ready it once so it stops again with one, then approve that page |
 | `python3 devloop/tickets.py handoff N [--reason R] [--by NAME]` | only for a running ticket without a pending request (else exit 2 and nothing is written): writes the request `handoff` (at, reason, by) with one `handoff requested` event; N's issuer hands the ticket off at its next check point (its work kept as a WIP commit, a handoff note in its feedback, back to ready with the round not counted, exit 4) and the next dispatch starts it on the chain board/config.json has then. The printed line names the issuer's run stamp |
 | `python3 devloop/tickets.py handoff N --fresh [--reason R] [--by NAME]` | the same checks and refusals as `handoff N` (exit 2, nothing written): writes the request with `fresh` true and one `handoff requested` event carrying `fresh` true; at its next check point N's issuer stops the round's agents, commits what is uncommitted in t<N> and t<N>-cases, keeps each of those branches under `refs/devloop/dropped/t<N>[-cases]-r<R>`, removes their worktrees and the throwaway folders `red-t<N>` and `rebase-t<N>-cases`, deletes both branches and leaves the ticket ready at round 0 with no cases (exit 4): the next dispatch starts it from its target's head and the verifier writes its cases again |
-| `python3 devloop/tickets.py ready gN` `[--note "..."] [--by NAME] [--page P] [--via main|web] [--allow-test PATH[::Case] ...]` | a stuck group whose branch and merged tickets are still there: verify it again (fix rounds back to 0; a branch moved since the page is recorded as `main session changed int/gN: <old>..<new>`); `--allow-test` (and a `--page` whose page lists `allow_tests`, #85) lets the group's fixer rewrite that test file or case (see **Cases of landed tickets** under the fixer's audit); the `--note` is stored on the group and every later fixer of it gets it as the user's ruling (`--via web` marks a note sent from the board: the fixer gets it cleaned and wrapped behind the injection check, like web text for the opener); `--by` names who gave the answer on the events and `--page` acks that page in the same write. A group stuck on its manual check (`manual_wait`, see **Manual check**) is not verified again: it becomes verified with `manual_ok` = the sha the page showed (one `manual check approved by the user` event) and lands at the controller's next tick. A `fixing` group, or a `pr` group waiting to start a fix round (`fix_retry`), goes back to the regression too when its integration branch has moved past the sha its fix round's report measured (the main session committed the fix) and no fixer agent of the round runs (not started yet, or waiting for quota or a login): the round ends uncounted (fix rounds are kept, not reset), its `fix_report`, `fix_retry`, `waiting` and `paused` go, one `fix round ended by the user` event names both shas, and a fixer still waiting steps aside at its next check (#69); otherwise it is refused with one line saying why (the branch is still at that sha, does not contain it, the round's report names no sha, or the fixer agent runs) |
+| `python3 devloop/tickets.py ready gN` `[--note "..."] [--by NAME] [--page P] [--via main|web] [--allow-test PATH[::Name] ...]` | a stuck group whose branch and merged tickets are still there: verify it again (fix rounds back to 0; a branch moved since the page is recorded as `main session changed int/gN: <old>..<new>`); `--allow-test` (and a `--page` whose page lists `allow_tests`, #85) lets the group's fixer rewrite that test file, case, or plain test's file outside its acceptance cases (see **Cases of landed tickets** under the fixer's audit; a grant that is not on the group's branch refuses the answer, nothing written); the `--note` is stored on the group and every later fixer of it gets it as the user's ruling (`--via web` marks a note sent from the board: the fixer gets it cleaned and wrapped behind the injection check, like web text for the opener); `--by` names who gave the answer on the events and `--page` acks that page in the same write. A group stuck on its manual check (`manual_wait`, see **Manual check**) is not verified again: it becomes verified with `manual_ok` = the sha the page showed (one `manual check approved by the user` event) and lands at the controller's next tick. A `fixing` group, or a `pr` group waiting to start a fix round (`fix_retry`), goes back to the regression too when its integration branch has moved past the sha its fix round's report measured (the main session committed the fix) and no fixer agent of the round runs (not started yet, or waiting for quota or a login): the round ends uncounted (fix rounds are kept, not reset), its `fix_report`, `fix_retry`, `waiting` and `paused` go, one `fix round ended by the user` event names both shas, and a fixer still waiting steps aside at its next check (#69); otherwise it is refused with one line saying why (the branch is still at that sha, does not contain it, the round's report names no sha, or the fixer agent runs) |
 | `python3 devloop/tickets.py cancel N --why ... [--by NAME] [--page P]` | drop a ticket that is not running, merged or landed. A merged (feature complete) ticket's commits are on its group's branch and would land under a cancelled ticket, so it is refused (exit 2, nothing written) with a line naming `actl tickets cancel gN`: cancel the group instead (once it is stuck or open) |
 | `python3 devloop/tickets.py usage [--days N] [--top N] [--json]` | read only (#73): tokens (input + output + cache read) and dollars per request, per landed ticket and per role, turns and peak context per run, the largest tool results; `--days` keeps the cost rows of the last N days, `--json` prints `api/usage`'s `breakdown` (see "Run metrics" under cost rows) |
 | `python3 devloop/tickets.py release gN [--again] [--by NAME] [--page P]` | re-run a landed group's failed release once (`--again` also when it was ok); the outcome is a page; refused (exit 2, one line naming the pid) while the group's release job still runs, and its write removes the group's job; `--by` is stored on the 'release re-run' event and `--page` acks that page in the same write (a refused re-run writes nothing) |
@@ -895,7 +895,7 @@ every class / function carrying a case mark `T<id>Acceptance` whose definition d
 changed test file ("Test files" under "Test interface": the project's `tests.roots`, `tests.junit.files`
 and unittest discovery pattern, `conftest.py`, a `tests/` or `test/` folder, `test_*.py`, `*_test.*`,
 `*.test.*`, `*.spec.*`) that differs in more than its acceptance cases and imports. What a round changed is
-decided once, in `core.cases.RoundChange` (auto_fixer's audit, its dropped-round page and `never_allowed` all read
+decided once, in `core.cases.RoundChange` (auto_fixer's audit and its dropped-round page both read
 it). When the round merged main, what is at HEAD exactly as on main is left out, and only the round's own changes
 count (#61, D-125): every path and line a non-merge commit changed (renames are not followed: a test file moved
 out of the test paths is a deleted test file), and in a merge commit only a line added or removed against every
@@ -912,8 +912,8 @@ wrong. One kind of test change is allowed (#58): an old test asserting a behavio
 acceptance item of a ticket of the group (merged into int/gK) explicitly redefines, when that
 ticket lists the file in `updates_tests`, or when the `done` hand-in declares it in
 `test_updates` (`[{"path", "ticket", "acceptance", "old"}]`: the ticket must be a member, the
-acceptance item one of its own, as written or by its 1-based number). Never allowed, declared or
-not: a file carrying any ticket's case mark, a deleted test file, an added skip or disabled test
+acceptance item one of its own, as written or by its 1-based number). Never allowed this way, declared or
+not: a change outside the acceptance cases of a file carrying any ticket's case mark (only a person's grant, below, covers it). Never allowed whatever grants it: a deleted test file, an added skip or disabled test
 (`unittest.skip`, `skipTest`, `pytest.mark.skip`/`xfail`, `expectedFailure`, `it.skip`, `xit`,
 `@Disabled`, ...), fewer `def test` functions; only the round's own lines count, so a skip or removal
 that came from main through a merge is main's. Each allowed change is one group event (`fixer
@@ -936,14 +936,20 @@ the hand-in's `test_updates` names that case (`{"path": "<file>::<case name>", "
 "acceptance": "<the member's item, word for word>", "old": ...}`, or `"case"` beside a plain path), and
 the quote must be one of the member's acceptance items character for character (stripped; no item
 number). The grant covers that case mark only (its `T<id>Acceptance` class or function): any other
-changed line of the file is judged by the rules above (a case-marked file: refused). A member's own
+changed line of the file is judged by the rules above (a case-marked file: refused without a person's grant). A member's own
 case, a case that is gone, an added skip and a removed test are never granted. Each rewrite is one
 `fixer changed tests a member ticket redefines` event (`by: "case"`, `case`, `case_of`) and a line
 `cases rewritten under member #X's acceptance item "...": <file>::<case> (#Y's case, fix round N)`
 on the group's later pages, the landed page included. A person can grant more with
-`tickets.py ready gN --allow-test PATH[::Case]` (repeatable; stored in the group's `allow_tests`,
-one `tests granted to the fixer` event): the case named, or with a bare PATH the whole file, cases
-included; still never a deletion, a skip or a removed test. The fixer's prompt lists the grants.
+`tickets.py ready gN --allow-test PATH[::Name]` (repeatable; stored in the group's `allow_tests`,
+one `tests granted to the fixer` event). One test-unit model in `core/cases.py` (#87) parses, checks, matches
+and words every grant: a round changes units, each a case-marked class or function, or the file outside
+its acceptance cases. `PATH` covers every unit of the file, cases included; `PATH::T<id>Acceptance` that case
+only; `PATH::TestName` (a plain test; `Class.method` counts as `Class`) the file outside its acceptance
+cases, module-level data included, while every case in it stays protected. A grant must resolve on the
+group's branch (the file is there, a case named is defined in it) or `ready` refuses it and writes
+nothing. Still never a deletion, a skip or a removed test. The page, the event and the fixer's prompt
+state each grant in the same words (`grant_text`).
 
 A `decision` or `blocked` hand-in keeps the round's clean commits (#86, Q4, narrowing D-115 item 1;
 D-148 draft): with a clean tree, each commit of the round is audited on its own (the rules above);
@@ -956,13 +962,13 @@ missing hand-in keeps none, as before (`fixer commits dropped`, "were not kept")
 records the new head as `fix_end_sha`; `tickets ready gN` verifies it.
 
 A decision whose fix needs a test the fixer may not change (#85): the fixer lists such tests in
-`blocked_tests` (`"path"` or `"path::Case"`); a test file or case file that exists at HEAD, named in a
+`blocked_tests` (`"path"` or `"path::Name"`, only those that resolve at HEAD are listed); a test file or case file that exists at HEAD, named in a
 `group-ready` option's note and granted by no member's `updates_tests`, counts too (a note never
 grants a test edit). Then auto_fixer builds the page's options itself instead of copying the
 fixer's: `group-ready` first (answering the page with it, `--page P`, grants the listed tests to the
 next fixer, as `--allow-test` would; the fixer's own group-ready note goes with it as the ruling),
 `group-cancel`, `ack` (commit the test change yourself, then `tickets ready gN`). The page row
-carries `allow_tests`, and its text names the files and the `--allow-test` form.
+carries `allow_tests`, and its text names each grant with its scope and the `--allow-test` form.
 
 `tickets.py ready gN` on a stuck group whose branch moved since its page (the head the fixer's
 decision round ended at, `fix_end_sha`, or the red regression's `red_sha`) records one event

@@ -1172,7 +1172,7 @@ class MainMergeTestsAreMains(LoopCase):
 
 
 class RedefinedTestUpdatesUnits(GitIsolatedCase):
-    """Issue #58: auto_fixer.audit_round and edit_grant on a small repo; never_allowed refuses a
+    """Issue #58: auto_fixer.audit_round and edit_grant on a small repo; auto_fixer._never refuses a
     deletion, an added skip and a removed test whatever grants the file."""
 
     MEMBERS = [{"id": "1", "acceptance": ["labels are sorted by name", "two"],

@@ -39,6 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core import chain, dagedit, memory, merged  # noqa: E402
 from core import dag as dagmod  # noqa: E402
 from core import accounts, cooldown, inflight, osx, pages, release  # noqa: E402
+from core import cases as casediff  # noqa: E402
 from core.gitx import Git, GitError  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
 from core.pool import close_pages, event, set_group_state, shown_state  # noqa: E402
@@ -187,32 +188,33 @@ def fix_round_ends(g, repo):
     return measured, head
 
 
-def _grant_tests(tx, g, page, allow_tests, by, why):
+def _grant_tests(tx, g, repo, page, allow_tests, by, why):
     """Q1: add to the group's `allow_tests` (the tests and cases its fixer may rewrite, auto_fixer's
-    audit) each `--allow-test PATH[::Case]` and, when `page` is a page about this group that lists
+    audit) each `--allow-test PATH[::Name]` and, when `page` is a page about this group that lists
     `allow_tests` (#85: a decision whose fix needs tests the fixer may not change), each of those;
-    one event names what was added. Returns the added refs."""
+    one event names what was added (core.cases.grant_text). A grant that does not resolve on the
+    group's branch (core.cases.resolve) refuses the whole answer. Returns the added refs."""
     refs = [(r, None) for r in allow_tests or []]
     row = tx.data.inbox.get(page) if page else None
     if row and str(row.get("ref")) == g["id"] and isinstance(row.get("allow_tests"), list):
         refs += [(r, page) for r in row["allow_tests"]]
     have = g.setdefault("allow_tests", [])
     added = []
+    branch = g.get("branch") or "int/%s" % g["id"]
     for ref, from_page in refs:
-        path, _, case = str(ref).partition("::")
-        path = path.strip().replace("\\", "/")
-        path = path[2:] if path.startswith("./") else path
-        if not path:
-            raise osx.OSFailure("--allow-test needs a path (PATH or PATH::Case), not %r" % ref)
-        entry = {"path": path, "case": case.strip() or None}
-        if any((a.get("path"), a.get("case")) == (entry["path"], entry["case"]) for a in have):
+        (path, name), bad = casediff.resolve(repo, branch, ref)
+        if bad:
+            raise osx.OSFailure("--allow-test %s: %s; nothing was written" % (ref, bad))
+        if any(casediff.grant_ref(a) == (path, name) for a in have):
             continue
-        have.append(dict(entry, by=by or "user", at=osx.now(), **({"page": from_page} if from_page else {})))
-        added.append(path + ("::" + entry["case"] if entry["case"] else ""))
+        have.append({"path": path, "case": name, "by": by or "user", "at": osx.now(),
+                     **({"page": from_page} if from_page else {})})
+        added.append(path + ("::" + name if name else ""))
     if not have:
         g.pop("allow_tests")
     if added:
-        event(g, "tests granted to the fixer: %s" % ", ".join(added), by=by or "user", why=why, tests=added)
+        event(g, "tests granted to the fixer: %s" % "; ".join(casediff.grant_text(r) for r in added),
+              by=by or "user", why=why, tests=added)
     return added
 
 
@@ -222,7 +224,7 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
     waiting to start a fix round, fix_retry) goes back too when its branch moved past the sha its
     fix round was measured on and no fixer agent of the round runs (#69, fix_round_ends): the
     round ends uncounted, its fixer steps aside at its next check, fix rounds are kept.
-    `allow_tests` (`--allow-test PATH[::Case]`) and the tests a #85 page lists are granted to the
+    `allow_tests` (`--allow-test PATH[::Name]`) and the tests a #85 page lists are granted to the
     group's fixer (_grant_tests). A stuck group whose branch moved since its page (the head the
     fixer's round ended at, or the red regression measured) gets one event naming the main
     session's change, "main session changed int/gN: <old>..<new>"."""
@@ -233,7 +235,7 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
         g = tx.data.groups.get(gid)
         if not g:
             raise osx.OSFailure("no group %s" % gid)
-        _grant_tests(tx, g, page, allow_tests, by, why)
+        _grant_tests(tx, g, Git(cfg.root), page, allow_tests, by, why)
         if g.get("state") == "fixing" or (g.get("state") == "pr" and g.get("fix_retry")):
             measured, head = fix_round_ends(g, Git(cfg.root))
             rnd = int(g.get("fix_round") or 0)
@@ -791,8 +793,10 @@ def main(argv=None):
     p.add_argument("--by", default=None)
     p.add_argument("--page", default=None)
     p.add_argument("--via", choices=("main", "web"), default="main")
-    p.add_argument("--allow-test", action="append", default=None, metavar="PATH[::Case]",
-                   help="a group only: the group's fixer may rewrite this test file or case (Q1)")
+    p.add_argument("--allow-test", action="append", default=None, metavar="PATH[::Name]",
+                   help="a group only: the group's fixer may rewrite this test file (PATH), this case (PATH::T<id>Acceptance) "
+                        "or this plain test's file outside its acceptance cases (PATH::TestName); it must be on the "
+                        "group's branch (Q1, #87)")
     p = sub.add_parser("cancel")
     p.add_argument("id")
     p.add_argument("--why", default="")

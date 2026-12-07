@@ -35,9 +35,10 @@ regression afterwards). Two kinds of red:
     (refuse_test_changes) - HEAD kept under refs/devloop/refused/<gid>-r<round>, the branch reset
     to the round's start, a decision page, exit 3. Q1: a case of a ticket that is not a member of
     the group (already landed) may be rewritten when `test_updates` names that case
-    (`path::Case`), a member and one of the member's acceptance items word for word, and a person
-    may grant a case or file with `tickets ready gN --allow-test` (case_grant); a member's own case,
-    a deletion, a skip or a removed test stay refused. A `decision` / `blocked` round with a clean
+    (`path::Case`), a member and one of the member's acceptance items word for word (case_grant), and
+    a person may grant a file, a case or a plain test's file outside its cases with `tickets ready gN
+    --allow-test` (core.cases.grant_covers); a member's own case, a deletion, a skip or a removed
+    test stay refused. A `decision` / `blocked` round with a clean
     tree keeps its clean commits (#86, keep_clean_commits: each commit audited on its own, the clean
     prefix kept, later clean ones cherry-picked, the rest dropped and kept under
     refs/devloop/dropped/<gid>-r<round>); a round with any other hand-in, or a dirty tree, keeps no
@@ -827,27 +828,29 @@ PATH_RE = re.compile(r"[\w./-]+\.\w+(?:::[\w.]+)?")
 
 def blocked_tests(result, g, members, cfg=None):
     """#85: the tests a decision or blocked hand-in needs changed but the fixer may not change, as
-    "path" or "path::Case": its `blocked_tests`, and every file a `group-ready` option's note names
-    that exists at HEAD and is a test or case file no member lists in `updates_tests` (a note grants
-    no test or case edit). [] when none."""
+    "path" or "path::Name": its `blocked_tests`, and every file a `group-ready` option's note names
+    that is a test or case file no member lists in `updates_tests` (a note grants no test or case
+    edit); only those that resolve at HEAD (core.cases.resolve: the file is there, a case named is
+    defined in it). [] when none."""
     result = result if isinstance(result, dict) else {}
-    refs = [_grant_ref(e) for e in result.get("blocked_tests") or [] if isinstance(result.get("blocked_tests"), list)]
+    refs = list(result.get("blocked_tests") or []) if isinstance(result.get("blocked_tests"), list) else []
     roots = casediff.test_roots(cfg) if cfg is not None else ()
     for o in result.get("options") if isinstance(result.get("options"), list) else []:
         if not isinstance(o, dict) or o.get("action") != "group-ready":
             continue
         for token in PATH_RE.findall(str(o.get("note") or "")):
-            path, case = _grant_ref(token)
+            path = casediff.grant_ref(token)[0]
             shown = g.run("show", "HEAD:%s" % path, check=False)
             if not shown.ok:
                 continue
             marked = bool(casediff.CASE_RE.search(shown.out))
             if marked or (casediff.is_test_path(path, roots) and edit_grant(path, members, None) is None):
-                refs.append((path, case))
+                refs.append(token)
     out = []
-    for path, case in refs:
-        ref = path + ("::" + case if case else "")
-        if path and ref not in out:
+    for entry in refs:
+        (path, name), why = casediff.resolve(g, "HEAD", entry)
+        ref = path + ("::" + name if name else "")
+        if why is None and ref not in out:
             out.append(ref)
     return out
 
@@ -856,8 +859,9 @@ def blocked_text(gid, blocked):
     """The page lines of a decision whose fix needs tests the fixer may not change (#85)."""
     return ("Tests the fix needs changed, which the fixer may not change: %s. Answering this page with "
             "group-ready grants them to the next fixer (it may rewrite them; never delete, skip or remove a "
-            "test), as `actl tickets ready %s --allow-test PATH[::Case]` would; or commit the change on int/%s "
-            "yourself and run `actl tickets ready %s`." % (", ".join(blocked), gid, gid, gid))
+            "test), as `actl tickets ready %s --allow-test PATH[::Name]` would; or commit the change on int/%s "
+            "yourself and run `actl tickets ready %s`." % (
+                "; ".join(casediff.grant_text(b) for b in blocked), gid, gid, gid))
 
 
 def blocked_ask(gid, blocked, result):
@@ -1005,22 +1009,6 @@ def edit_grant(path, members, declared):
     return None
 
 
-def never_allowed(rc, path):
-    """Issue #58: why the round's change to test file `path` (rc, a core.cases.RoundChange) is never
-    the fixer's, whatever grants it, or None: a deleted file, a file carrying any ticket's case mark
-    (the verifier's acceptance case files), an added skip or disabled test, a removed test function.
-    Only the round's own lines count (rc.lines): a skip or a removal a merge brought in from main is
-    main's, and main's lines a merge dropped are the round's removals."""
-    g = rc.git
-    new = g.run("show", "%s:%s" % (rc.new, path), check=False)
-    if not new.ok:
-        return "test file deleted, which the fixer may never do"
-    old = g.run("show", "%s:%s" % (rc.old, path), check=False)
-    if casediff.CASE_RE.search(old.out if old.ok else "") or casediff.CASE_RE.search(new.out):
-        return "a verifier's acceptance case file (it carries a case mark), which the fixer may never change"
-    return _skips_or_removes(rc, path, new.out)
-
-
 def _skips_or_removes(rc, path, text=None):
     """Why the round's own lines in `path` add a skip or a disabled test, or remove a test function
     (never the fixer's, whatever grants the file or case), or None."""
@@ -1040,41 +1028,24 @@ def _skips_or_removes(rc, path, text=None):
     return None
 
 
-def _grant_ref(entry):
-    """(path, case or None) of a test reference: "path", "path::Case" or {"path", "case"}."""
-    if isinstance(entry, dict):
-        path, _, case = str(entry.get("path") or "").partition("::")
-        case = entry.get("case") or case
-    else:
-        path, _, case = str(entry or "").partition("::")
-    case = str(case or "").strip().split(".")[0].split("::")[0] or None
-    return _file_path(path), case
-
-
-def case_grant(rc, path, name, ident, members, member_ids, declared, allowed_tests, after):
+def case_grant(rc, path, name, ident, members, member_ids, declared, after):
     """Q1 (D-148 draft, A.0): (grant, why) for the round's change to acceptance case `name` (of
-    ticket `ident`) in `path`. A `tickets ready --allow-test` grant (allowed_tests) naming the case
-    or its file grants it ("allow-test"); else a `test_updates` entry naming the case, a member and
-    one of that member's acceptance items word for word grants it ("case"), when the case belongs
-    to a ticket that is not a member of the group (already landed). Never: a case that no longer
-    exists, an added skip or a removed test in the file; a member's own case, unless a person
-    granted it. grant None means refused, `why` (or None) says why."""
+    ticket `ident`) in `path` that no person granted (audit_round). A `test_updates` entry naming the
+    case, a member and one of that member's acceptance items word for word grants it ("case"), when
+    the case belongs to a ticket that is not a member of the group (already landed). Never: a case
+    that no longer exists, an added skip or a removed test in the file; a member's own case. grant
+    None means refused, `why` (or None) says why."""
     if name is None:
         return None, None
-    manual = any(_grant_ref(a) in ((path, name), (path, None)) for a in allowed_tests or [])
-    if (path, name) not in after:
-        return None, "the case is gone, which the fixer may never do"
-    bad = _skips_or_removes(rc, path)
+    bad = _never(rc, path, name, after)
     if bad:
         return None, bad
-    if manual:
-        return {"path": path, "case": name, "case_of": ident, "by": "allow-test"}, None
     if ident in {str(m) for m in member_ids or []}:
         return None, "#%s is a member of this group: its own cases are never the fixer's" % ident
     by_id = {str(m.get("id")): m for m in members or []}
     tried = False
     for entry in declared if isinstance(declared, list) else []:
-        if not isinstance(entry, dict) or _grant_ref(entry) != (path, name):
+        if not isinstance(entry, dict) or casediff.grant_ref(entry) != (path, name):
             continue
         tried = True
         m = by_id.get(str(entry.get("ticket") or "").lstrip("#").strip())
@@ -1089,37 +1060,60 @@ def case_grant(rc, path, name, ident, members, member_ids, declared, allowed_tes
     return None, None
 
 
+def _never(rc, path, name, after):
+    """Why the round's change to the test unit (path, name) is never the fixer's, whatever grants
+    it, or None: a case that is gone, a deleted file, an added skip or a removed test."""
+    if name is not None and (path, name) not in after:
+        return "the case is gone, which the fixer may never do"
+    return _skips_or_removes(rc, path)
+
+
+def _marked(rc, path):
+    """True when test file `path` carries a case mark at the round's start or end."""
+    g = rc.git
+    return any(casediff.CASE_RE.search(res.out) for res in (g.run("show", "%s:%s" % (rev, path), check=False)
+                                                            for rev in (rc.old, rc.new)) if res.ok)
+
+
 def audit_round(g, start, main, cfg=None, members=(), declared=None, member_ids=None, allowed_tests=None,
                 head=None):
     """A round's commits (start..HEAD, or start..`head`) checked against D-110, issue #58 and Q1:
-    (refused, allowed). refused: lines naming each changed acceptance case and each changed test
-    file the fixer may not change; allowed: the grant of each changed case (case_grant) and test
-    file the rules allow (never_allowed is None and a member or the declaration grants it, or a
-    `tickets ready --allow-test` grant names the file: then only a deletion, a skip or a removed
-    test is refused). `member_ids` (default: the members' ids) are the group's tickets, whose own
-    cases are never the fixer's. Only the round's own changes count (round_change,
-    core.cases.RoundChange): what a merge took unchanged from main is main's, a conflict resolved
-    with lines of its own and main's lines a merge dropped are the fixer's."""
+    (refused, allowed). Each test unit the round changed (core.cases.RoundChange: a case-marked
+    definition, or a test file outside its acceptance cases) takes one road. A person's grant
+    (`allowed_tests`, `tickets ready --allow-test` or a page's, core.cases.grant_covers) that covers
+    the unit allows it ("allow-test") unless _never refuses it. Otherwise the agent's road: a case
+    by case_grant; the rest of a file by a member's `updates_tests` or the declaration (edit_grant),
+    never in a file that carries a case mark, and never what _never refuses. refused: lines naming
+    each unit refused; allowed: the grant of each unit allowed. `member_ids` (default: the members'
+    ids) are the group's tickets, whose own cases are never the agent's. Only the round's own changes
+    count (round_change): what a merge took unchanged from main is main's, a conflict resolved with
+    lines of its own and main's lines a merge dropped are the fixer's."""
     rc = round_change(g, start, main, cfg, head)
     if rc is None:
         return [], []
     if member_ids is None:
         member_ids = [m.get("id") for m in members or []]
+    granted = allowed_tests or []
     refused, allowed = [], []
     after = casediff.case_definitions(rc.git, rc.new, rc.MARK) if rc.cases else {}
     for (path, name, ident), line in zip(rc.cases, rc.case_lines()):
-        grant, why = case_grant(rc, path, name, ident, members, member_ids, declared, allowed_tests, after)
+        if name is not None and any(casediff.grant_covers(a, (path, name)) for a in granted):
+            why = _never(rc, path, name, after)
+            grant = None if why else {"path": path, "case": name, "case_of": ident, "by": "allow-test"}
+        else:
+            grant, why = case_grant(rc, path, name, ident, members, member_ids, declared, after)
         if grant is not None:
             allowed.append(grant)
         else:
             refused.append(line + (" (%s)" % why if why else ""))
-    files = {p for p, c in (_grant_ref(a) for a in allowed_tests or []) if c is None}
     for path in rc.tests:
-        if path in files:
-            why = _skips_or_removes(rc, path)
+        why = _never(rc, path, None, after)
+        if any(casediff.grant_covers(a, (path, None)) for a in granted):
             grant = None if why else {"path": path, "case": None, "by": "allow-test"}
         else:
-            why = never_allowed(rc, path)
+            if not why and _marked(rc, path):
+                why = ("changed outside its acceptance cases in a file that carries a case mark, which needs a "
+                       "person's grant (`tickets ready gN --allow-test %s` or `%s::<test name>`)" % (path, path))
             grant = None if why else edit_grant(path, members, declared)
         if why:
             refused.append(rc.test_line(path, why, counted=True))
@@ -1313,16 +1307,16 @@ def ruling_section(group):
 
 def grants_section(group):
     """The prompt section for the tests a person granted this group's fixer (`tickets ready gN
-    --allow-test`, or a page answered with its grant), "" without any."""
+    --allow-test`, or a page answered with its grant), each as core.cases.grant_text, "" without any."""
     refs = []
     for a in group.get("allow_tests") or []:
-        path, case = _grant_ref(a)
-        if path and path + ("::" + case if case else "") not in refs:
-            refs.append(path + ("::" + case if case else ""))
+        text = casediff.grant_text(a)
+        if casediff.grant_ref(a)[0] and text not in refs:
+            refs.append(text)
     if not refs:
         return ""
-    return ("## Tests the main session lets you change\n\n%s\n\nYou may rewrite these (a `path::Case` only that "
-            "case) to what the tickets say now, without declaring them; never delete, skip or disable one or "
+    return ("## Tests the main session lets you change\n\n%s\n\nYou may rewrite these, each only as far as its "
+            "line says, to what the tickets say now, without declaring them; never delete, skip or disable one or "
             "remove a test. Each change is recorded and shown to the user.\n" % "\n".join("- " + r for r in refs))
 
 

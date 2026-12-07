@@ -70,7 +70,8 @@ Never delete a test file or a case, remove, skip or disable a test. Your commits
 other changed test or case refuses the whole round; each allowed change is recorded and shown to the
 user. If you think any other test or a case is itself wrong, do not change it: hand in kind
 `decision` with which test, why it is wrong and which ticket it belongs to, and list every test you
-would need changed in `blocked_tests` (`"path"` or `"path::Case"`). A `group-ready` note never lets
+would need changed in `blocked_tests` (`"path"`: the whole file; `"path::T<id>Acceptance"`: that case;
+`"path::TestName"`: the file outside its acceptance cases; only what is on the branch). A `group-ready` note never lets
 the next fixer change a test or a case, so do not offer one that asks for it: for `blocked_tests`
 the options are built for you (a person grants those tests, or edits them).
 

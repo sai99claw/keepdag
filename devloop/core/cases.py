@@ -44,6 +44,64 @@ def case_definitions(git, rev, mark):
     return found
 
 
+def grant_ref(entry):
+    """(path, name or None) of a test reference or grant: "path", "path::Name" or {"path", "case"};
+    `/`-separated, no leading ./, a name cut to its class or function ("Plain.test_a" is "Plain")."""
+    if isinstance(entry, dict):
+        path, _, name = str(entry.get("path") or "").partition("::")
+        name = entry.get("case") or name
+    else:
+        path, _, name = str(entry or "").partition("::")
+    path = path.strip().replace("\\", "/")
+    name = str(name or "").strip().split(".")[0].split("::")[0].strip() or None
+    return (path[2:] if path.startswith("./") else path), name
+
+
+def grant_covers(grant, unit):
+    """True when a person's grant (grant_ref form) covers the test unit (path, case) a round
+    changed (RoundChange: a case-marked definition, or case None = the file outside its acceptance
+    cases): a bare path covers every unit of the file, a case-mark name only that case, any other
+    name (a plain test) the file outside its acceptance cases."""
+    path, name = grant_ref(grant)
+    if not path or path != unit[0]:
+        return False
+    if name is None:
+        return True
+    return unit[1] == name if CASE_RE.search(name) else unit[1] is None
+
+
+def grant_text(grant):
+    """The one sentence every page, prompt and event uses for what a grant lets the fixer rewrite."""
+    path, name = grant_ref(grant)
+    if name is None:
+        return "%s (the whole file, its acceptance cases too)" % path
+    if CASE_RE.search(name):
+        return "%s::%s (that acceptance case only)" % (path, name)
+    return ("%s::%s (the file outside its acceptance cases; every T<id>Acceptance class or function in it "
+            "stays protected)" % (path, name))
+
+
+def resolve(git, rev, entry):
+    """(grant_ref(entry), why): why is None when the grant names something at rev (a sha or
+    branch): the file exists there, and a case-mark name is defined in it; else why it does not."""
+    path, name = ref = grant_ref(entry)
+    if not path:
+        return ref, "a grant needs a path (PATH or PATH::Name), not %r" % (entry,)
+    shown = git.run("show", "%s:%s" % (rev, path), check=False)
+    if not shown.ok:
+        return ref, "%s is not on %s" % (path, rev)
+    if name is None or not CASE_RE.search(name):
+        return ref, None
+    try:
+        tree = ast.parse(shown.out)
+    except SyntaxError:
+        return ref, "%s does not parse at %s, so its case %s cannot be found" % (path, rev, name)
+    if any(isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name
+           for n in ast.walk(tree)):
+        return ref, None
+    return ref, "%s defines no %s at %s" % (path, name, rev)
+
+
 def changed_definitions(mine, theirs):
     """The (path, name) keys whose definitions differ between two case_definitions results,
     sorted by path and name."""
