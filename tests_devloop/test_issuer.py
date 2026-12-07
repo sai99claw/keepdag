@@ -460,10 +460,26 @@ class T213Acceptance(LoopCase):
         slot = os.path.join(folder, "slot-0")
         open(slot, "a").close()
         ready = os.path.join(self.tmp, "holder-ready")
+        # #47: the holder keeps the slot until the worker's live record says it waits for one
+        # (state "slot"), then 1.5 s more, instead of a fixed 4 s that a slow controller start used up
+        live = os.path.join(self.tmp, "wt", "runs", "live", "*.json")
         holder = subprocess.Popen([sys.executable, "-c",
-                                   "import fcntl,sys,time\n"
+                                   "import fcntl,glob,json,sys,time\n"
                                    "f=open(sys.argv[1]);fcntl.flock(f,fcntl.LOCK_EX)\n"
-                                   "open(sys.argv[2],'w').close();time.sleep(4)\n", slot, ready])
+                                   "open(sys.argv[2],'w').close()\n"
+                                   "def waiting():\n"
+                                   "    for p in glob.glob(sys.argv[3]):\n"
+                                   "        try:\n"
+                                   "            r = json.load(open(p))\n"
+                                   "        except (OSError, ValueError):\n"
+                                   "            continue\n"
+                                   "        if str(r.get('role')).startswith('worker') and r.get('state') == 'slot':\n"
+                                   "            return True\n"
+                                   "    return False\n"
+                                   "end = time.time() + 120\n"
+                                   "while not waiting() and time.time() < end:\n"
+                                   "    time.sleep(0.05)\n"
+                                   "time.sleep(1.5)\n", slot, ready, live])
         self.addCleanup(holder.wait)
         deadline = time.time() + 30
         while not os.path.exists(ready):
@@ -2422,6 +2438,13 @@ class T11Acceptance(LoopCase):
     def revise_dirs(self):
         return [d for d in os.listdir(self.runs_dir()) if d.startswith("revise-")]
 
+    def revise_out(self):
+        path = os.path.join(self.runs_dir(), "r1-worker", "revise.out")
+        if not os.path.exists(path):
+            return "(no %s)" % path
+        with open(path) as fh:
+            return fh.read()
+
     def test_v1_a_revision_left_by_a_stopped_worker_is_applied_before_round_two(self):
         """Items 1-3: one run with a worker that overruns its timeout while the opener hands in."""
         self.config(agent_timeout_seconds=5)
@@ -2459,13 +2482,13 @@ class T11Acceptance(LoopCase):
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         t = self.snap().ticket("1")
-        self.assertEqual(t["state"], "landed")
+        self.assertEqual(t["state"], "landed", (t.get("stuck"), t["history"]))
         events = [h for h in t["history"] if h.get("event") == "revised"]
         self.assertEqual(len(events), 1, t["history"])
         dirs = self.revise_dirs()
         self.assertEqual(len(dirs), 1, dirs)
         self.assertEqual(events[0].get("run"), dirs[0], events[0])
-        self.assertNotIn("applied_by", events[0])
+        self.assertNotIn("applied_by", events[0], (events[0], self.revise_out()))
 
 
 class RebaseRoundUnits(LoopCase):
