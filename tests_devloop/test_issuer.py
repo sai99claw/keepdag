@@ -2490,6 +2490,29 @@ class T11Acceptance(LoopCase):
         self.assertEqual(events[0].get("run"), dirs[0], events[0])
         self.assertNotIn("applied_by", events[0], (events[0], self.revise_out()))
 
+    def test_v2_interleaved_a_revision_mid_commit_is_not_seen(self):
+        """T11 v2's flake one layer down (#47): the worker's ticket_creator.py has put the revised
+        ticket file in place and holds the pool lock for its commit. A watch that saw the revision
+        then stopped the worker, killed the creator before its commit (the next sync reset the file
+        away) and the issuer applied the hand-in itself (applied_by issuer). The watch must see the
+        revision only once the write is committed."""
+        import ticket_issuer
+        from core.config import Config
+        self.add(1, state="running", target="int/g1", group="g1",
+                 history=[{"at": osx.now(), "event": "round start", "round": 1}])
+        issuer = ticket_issuer.Issuer(Config(self.proj), Pool(self.pool_path, remote=None), "1", "int/g1")
+        seen = []
+
+        def revise(tx):
+            t = tx.ticket("1")
+            pool_mod.event(t, "revised", source="worker", fields=["acceptance"], cases_wrong=True,
+                           run="revise-x")
+            tx.put_ticket(t)
+            seen.append(issuer.revision_seen())   # the file is in place; the commit is not made yet
+        self.pool.update(revise, "test: revised")
+        seen.append(issuer.revision_seen())
+        self.assertEqual(seen, [False, True])
+
 
 class RebaseRoundUnits(LoopCase):
     """Issuer.rebase_round (D-098) called on its own: what it leaves alone."""
