@@ -322,10 +322,10 @@ def processes_named(name):
                                  capture_output=True, text=True, timeout=5)
             pid = None
             for line in res.stdout.splitlines():
-                if line.startswith("p") and line[1:].isdigit():
-                    pid = int(line[1:])
+                if line.startswith("p") and line.removeprefix("p").isdigit():
+                    pid = int(line.removeprefix("p"))
                 elif line.startswith("n") and pid is not None:
-                    cwds[pid] = line[1:]
+                    cwds[pid] = line.removeprefix("n")
         except (OSError, subprocess.SubprocessError):
             pass
     return sorted((pid, cmd, cwds.get(pid)) for pid, cmd in found)
