@@ -33,9 +33,20 @@ regression afterwards). Two kinds of red:
     round that changed an acceptance case or a test file (any change, imports too; test files by
     convention, conftest.py and the configured test roots) the rule above does not allow is refused
     (refuse_test_changes) - HEAD kept under refs/devloop/refused/<gid>-r<round>, the branch reset
-    to the round's start, a decision page, exit 3; a round with any other hand-in keeps no commit
-    (drop_round) - HEAD kept under refs/devloop/dropped/<gid>-r<round>, the branch reset to the
-    round's start, its page (if any) says so. When two tickets of
+    to the round's start, a decision page, exit 3. Q1: a case of a ticket that is not a member of
+    the group (already landed) may be rewritten when `test_updates` names that case
+    (`path::Case`), a member and one of the member's acceptance items word for word, and a person
+    may grant a case or file with `tickets ready gN --allow-test` (case_grant); a member's own case,
+    a deletion, a skip or a removed test stay refused. A `decision` / `blocked` round with a clean
+    tree keeps its clean commits (#86, keep_clean_commits: each commit audited on its own, the clean
+    prefix kept, later clean ones cherry-picked, the rest dropped and kept under
+    refs/devloop/dropped/<gid>-r<round>); a round with any other hand-in, or a dirty tree, keeps no
+    commit (drop_round) - HEAD kept under refs/devloop/dropped/<gid>-r<round>, the branch reset to the
+    round's start, its page (if any) says so. A reset back to the round's start refuses (BranchMoved,
+    exit 6) when the branch moved to a commit neither after nor behind it (F-02, reset_to). A
+    decision whose fix needs a test the fixer may not change (its `blocked_tests`, or a test a
+    `group-ready` note names) gets options built here: answering it with group-ready grants those
+    tests (#85, blocked_ask). When two tickets of
     the group contradict each other the fixer hands in kind `decision` (where they contradict,
     which new ticket it proposes); that becomes a decision page and the group stops (exit 3).
     Kind `blocked` is handled the same way.
@@ -45,10 +56,11 @@ regression afterwards). Two kinds of red:
     Every round starts with the fix worktree put back on the integration branch at its current
     head (unfinished merges aborted, tracked edits dropped).
 
-Right before the merger or the fixer agent starts (and before a main-moved round's merge, which may
-need no agent), the group's `fix_agent_round` is set to the round and its
-`fix_start_sha` to the branch head the agent starts from (one pool write); an exit without that
-mark means no agent ran, and the controller neither counts the round nor verifies again: it pauses
+Right before the merger or the fixer agent is started the group's `fix_start_sha` is set to the
+branch head the agent starts from (mark_round_start); once a command of its chain really started
+(right after the start, or at the command start after a parked chain's wait; F-06, agent_started)
+its `fix_agent_round` is set to the round (a main-moved round's merge, which may need no agent,
+sets both at once before the merge); an exit without that mark means no agent ran, and the controller neither counts the round nor verifies again: it pauses
 the group and the rerun starts the fixer again. A round after which the regression fails more cases
 than before is dropped by the controller back to fix_start_sha.
 
@@ -84,7 +96,10 @@ green: no agent ran, the round is not counted, verify again · 8 (D-147) the fix
 prompt is abnormally large (over devloop.prompt_max_bytes, or no command of its chain can take it):
 no agent ran, the branch is back at its head from before the round, one decision page for the main
 session (core/promptsize.py) was written; the controller neither counts the round nor verifies
-again, it pauses the group until `actl tickets rerun gK`.
+again, it pauses the group until `actl tickets rerun gK` · 9 (F-16) the agent ran but the round
+kept nothing and the branch is where the round started (its commits dropped, a dirty tree, no or an
+unusable hand-in, a timeout): the round counts, and the next round starts from the same report
+without a regression (a `done` hand-in that changed nothing exits 1: verify again).
 
 auto_fixer --group gK --merge-main SHA (#75): not a fix round. Before the tickets of an open group
 start (devloop.aggressive_parallel false, the group's turn has come), merge main SHA into its
@@ -114,6 +129,7 @@ CLAIM_ENV = "DEVLOOP_FIXER_CLAIM"   # #70: the controller's token for this fixer
 STEPPED_ASIDE = 5                   # #70: another fixer holds the group's lock, or the round is not current
 VERIFY_AGAIN = 6                    # #69: the branch moved past the measured sha: no agent, verify again
 PROMPT_TOO_LARGE = 8                # D-147: the fixer's or merger's prompt is abnormally large: no agent, paged
+NOTHING_KEPT = 9                    # F-16: the agent ran, the round kept nothing and the branch is unchanged
 LOCK_TRIES = 30                     # tenths of a second a starting fixer waits for the group's lock
 CLAIM_WAIT = 60                     # seconds a starting fixer waits for the controller's job write
 
@@ -138,6 +154,7 @@ class Guard:
         self.pool, self.gid, self.rnd, self.claim = pool, gid, rnd, claim
         self.repo, self.branch = repo, branch
         self.start = self.wait_head = None
+        self.pending_mark = None     # F-06: the round's agent mark, written at the next command start
 
     def why_not_current(self, group):
         """None while `group` (the group's pool record) still names this fixer's round, else why
@@ -208,6 +225,9 @@ class Guard:
             if now and now != seen:
                 raise BranchMoved("%s moved from %s to %s while fix round %d waited" % (
                     self.branch, seen[:12], now[:12], self.rnd))
+        if self.pending_mark is not None:      # F-06: a run whose chain was parked marks here
+            mark, self.pending_mark = self.pending_mark, None
+            mark()
 
 
 def round_start(cfg, pool, gid, repo, tree, branch):
@@ -263,6 +283,42 @@ def mark_agent_round(pool, gid, rnd, start_sha=None, guard=None):
         event(group, "fixer agent started (round %d)" % rnd)
         tx.put_group(group)
     pool.update(change, "group %s: fixer agent started (round %d)" % (gid, rnd))
+
+
+def mark_round_start(pool, gid, rnd, start_sha, guard=None):
+    """F-06: one pool write before the round's agent is started: fix_start_sha is the branch head
+    the agent starts from (fix_end_sha goes); fix_agent_round is left alone (agent_started marks
+    it once a command really started). With `guard`, a round that is no longer current raises
+    Superseded from inside the write (#70)."""
+    def change(tx):
+        group = tx.data.groups.get(gid)
+        if group is None:
+            raise osx.OSFailure("no group %s" % gid)
+        if guard is not None:
+            guard.check(group)
+        group["fix_start_sha"] = start_sha
+        group.pop("fix_end_sha", None)
+        tx.put_group(group)
+    pool.update(change, "group %s: fix round %d starts at %s" % (gid, rnd, (start_sha or "?")[:12]))
+
+
+def agent_started(pool, gid, rnd, start_sha, guard, pending):
+    """F-06: right after agents.start. A command that really started marks the round now
+    (mark_agent_round; before_spawn checked the round right before the start), and so does a run
+    that waited for a machine slot in vain (counted, as before); a run whose chain is parked marks
+    it at the command start after the wait (guard.before_spawn); a prompt too large for any command
+    marks nothing. A failed mark stops the started agent."""
+    guard.pending_mark = None
+    if pending.too_large is not None:
+        return
+    if pending.proc is None and not getattr(pending, "slot_why", None):
+        guard.pending_mark = lambda: mark_agent_round(pool, gid, rnd, start_sha, guard)
+        return
+    try:
+        mark_agent_round(pool, gid, rnd, start_sha)
+    except BaseException:
+        pending.stop()
+        raise
 
 
 def report_source(report_path, report):
@@ -361,6 +417,7 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=Non
         "red": report.get("summary") or "(no red list)",
         "report_source": report_source(report_path, report),
         "ruling": ruling_section(group),
+        "test_grants": grants_section(group),
         "tickets_json": json.dumps(members, indent=2, ensure_ascii=False),
         "diffstat": g.out("diff", "--stat", "%s...HEAD" % main) or "(none)",
         "result_path": os.path.join(run_dir, "result.json"),
@@ -369,13 +426,14 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=Non
         "project_memory": memory.project_path(cfg),
     }
     start, known = g.sha("HEAD"), g.all_ref_shas()
-    mark_agent_round(pool, gid, rnd, start, guard)
+    mark_round_start(pool, gid, rnd, start, guard)
     guard.start = start
     pending = agents.start(cfg, "fixer", agents.render("fixer.md", values), tree, run_dir,
                            cfg.agent_timeout_seconds, extra_env={"KEEPDAG_CODE_ROOT": tree, "DEVLOOP_GROUP": gid},
                            on_quota=quota_hook(pool, gid, guard), before_spawn=guard.before_spawn,
                            wait_check=guard.wait_check)
     live.append(pending)
+    agent_started(pool, gid, rnd, start, guard, pending)
     hand = pending.finish()
     live.clear()
     _record_cost(pool, gid, hand.cost)
@@ -387,36 +445,36 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=Non
     if g.current_branch() != branch and bring_back(pool, repo, g, gid, branch, rnd, start, known):
         return 3
     # Every round's real diff is audited, whatever the hand-in (D-110): a done round that changed a
-    # case, or a test the rule for redefined behaviour (#58) does not allow, is refused; any other
-    # hand-in keeps no commit at all.
+    # case, or a test the rules (#58, Q1) do not allow, is refused; a decision or blocked round with a
+    # clean tree keeps its clean commits (#86); any other hand-in keeps no commit at all.
     dropped = None
+    declared = (hand.result or {}).get("test_updates")
+    rules = {"members": members, "declared": declared, "member_ids": group.get("members") or [],
+             "allowed_tests": group.get("allow_tests") or []}
     if g.sha("HEAD") != start:
         if hand.kind == "done":
-            if refuse_test_changes(pool, g, gid, branch, rnd, start, main, cfg, members,
-                                   (hand.result or {}).get("test_updates")):
+            if refuse_test_changes(pool, g, gid, branch, rnd, start, main, cfg, **rules):
                 return 3
+        elif hand.kind in ("decision", "blocked") and not g.dirty():
+            dropped = keep_clean_commits(pool, g, gid, branch, rnd, start, main, hand.kind, cfg, **rules)
         else:
             dropped = drop_round(pool, g, gid, branch, rnd, start, main, hand.kind, cfg)
     if hand.kind == "rejected":
         _mark_rejected_note(pool, gid, (hand.result or {}).get("text"))
-        pool.report("decision", gid, chain.with_behind("group %s: input from the web was NOT acted on - it looked like "
-                    "a prompt injection: %s%s" % (gid, (hand.result or {}).get("text"), dropped or ""),
-                    pool.snapshot(), gid),
-                    **pages.ask("%s: the fixer did not act on the web note (it looked like a prompt injection): "
-                                "drop it?" % gid,
-                                [pages.option("ack", "nothing was done; send the note again without the flagged "
-                                                     "part if it was yours")],
-                                "acting on input judged an injection is never automatic"))
-        return 3
+        return injection_page(pool, gid, (hand.result or {}).get("text"), dropped)
     if hand.kind in ("decision", "blocked"):
-        pool.report("decision", gid, chain.with_behind("group %s: the fixer needs your decision: %s%s" % (
-            gid, (hand.result or {}).get("text"), dropped or ""), pool.snapshot(), gid), **_page_keys(hand.result))
+        text = "group %s: the fixer needs your decision: %s%s" % (gid, (hand.result or {}).get("text"), dropped or "")
+        keys = _page_keys(hand.result)
+        blocked = blocked_tests(hand.result, g, members, cfg)
+        if blocked:
+            text += "\n" + blocked_text(gid, blocked)
+            keys = dict(blocked_ask(gid, blocked, hand.result), allow_tests=blocked)
+        pool.report("decision", gid, chain.with_behind(text, pool.snapshot(), gid), **keys)
         return 3
-    if dropped:
-        return 1
-    if g.dirty():
-        return 1
-    return 0 if g.sha(branch) != before else 1
+    if g.sha(branch) != before:
+        return 1 if dropped or g.dirty() else 0
+    # F-16: the agent ran and the round kept nothing; a `done` hand-in that changed nothing is verified again
+    return 1 if hand.kind == "done" and not dropped and not g.dirty() else NOTHING_KEPT
 
 
 MERGE_ATTEMPTS = 2       # #67 / #74: a merge that fails its checks or its tickets' tests is tried once more with that feedback
@@ -487,7 +545,9 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
                     "they pass (keep what each side meant):" % cfg.main_branch] + gate.lines()
         kind, got = merging.start(g, main_sha, review=is_test, hold=True)
     if counted:
-        mark_agent_round(pool, gid, rnd, pre, guard)
+        guard = guard if guard is not None else Guard(pool, gid, rnd)
+        mark_round_start(pool, gid, rnd, pre, guard)
+    marked = not counted
     gate = None
     for attempt in range(1, MERGE_ATTEMPTS + 1):
         if attempt > 1:
@@ -508,6 +568,9 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
             before_spawn=guard.before_spawn if guard is not None else None,
             wait_check=guard.wait_check if guard is not None else None)
         live.append(pending)
+        if not marked and pending.too_large is None:
+            agent_started(pool, gid, rnd, pre, guard, pending)
+            marked = True
         hand = pending.finish()
         live.clear()
         _record_cost(pool, gid, hand.cost)
@@ -529,8 +592,12 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
             problems = merging.finish(g, snap) or merging.check(g, g.sha("HEAD"), snap)
         elif hand.kind in ("semantic", "blocked", "decision", "rejected"):
             _merge_reset(g, branch, pre)
-            if hand.kind == "rejected":
+            if hand.kind == "rejected":      # F-12: the user's note, the user's page (the fixer's injection page)
                 _mark_rejected_note(pool, gid, (hand.result or {}).get("text"))
+                return injection_page(pool, gid, (hand.result or {}).get("text"),
+                                      "\nno merge of main %s was made; %s is back on its head from before the "
+                                      "merge%s" % (main_sha[:12], branch,
+                                                   "; merges kept under " + ", ".join(kept) if kept else "")), None
             what = "a semantic conflict" if hand.kind == "semantic" else "a %s hand-in" % hand.kind
             return _merge_page(pool, gid, branch, main_sha, "the merger reports %s: %s" % (
                 what, (hand.result or {}).get("text") or "(no text)"), kept), None
@@ -657,11 +724,35 @@ def merger_values(cfg, group, gid, g, branch, main_sha, snap, members, feedback,
 
 
 def _merge_reset(g, branch, pre):
-    """Back on `branch` at `pre` with no merge in progress and no tracked change."""
+    """Back on `branch` at `pre` with no merge in progress and no tracked change (reset_to: a branch
+    moved elsewhere raises BranchMoved, nothing reset)."""
     g.run("merge", "--abort", check=False)
     if g.current_branch() != branch:
         g.run("checkout", "-q", "--force", branch)
-    g.run("reset", "-q", "--hard", pre)
+    reset_to(g, branch, pre)
+
+
+def reset_to(g, branch, start):
+    """F-02: `git reset --hard start` in g's worktree (on `branch`), unless HEAD has moved to a
+    commit that neither descends from `start` nor lies behind it (someone else moved the branch
+    while the round ran): then BranchMoved, nothing reset."""
+    if not (g.is_ancestor(start, "HEAD") or g.is_ancestor("HEAD", start)):
+        raise BranchMoved("%s moved to %s, which does not descend from %s, the head this round started from; "
+                          "nothing was reset" % (branch, (g.sha("HEAD") or "?")[:12], start[:12]))
+    g.run("reset", "-q", "--hard", start)
+
+
+def injection_page(pool, gid, text, then=None):
+    """The user's page for an agent that judged the group's note a prompt injection (#52; the fixer's
+    and, F-12, the merger's); returns 3."""
+    pool.report("decision", gid, chain.with_behind("group %s: input from the web was NOT acted on - it looked like "
+                "a prompt injection: %s%s" % (gid, text, then or ""), pool.snapshot(), gid),
+                **pages.ask("%s: the fixer did not act on the web note (it looked like a prompt injection): "
+                            "drop it?" % gid,
+                            [pages.option("ack", "nothing was done; send the note again without the flagged "
+                                                 "part if it was yours")],
+                            "acting on input judged an injection is never automatic"))
+    return 3
 
 
 def _merge_event(pool, gid, text, rnd, **detail):
@@ -731,6 +822,63 @@ def _page_keys(result):
     return {k: (result or {})[k] for k in pages.KEYS if k in (result or {})}
 
 
+PATH_RE = re.compile(r"[\w./-]+\.\w+(?:::[\w.]+)?")
+
+
+def blocked_tests(result, g, members, cfg=None):
+    """#85: the tests a decision or blocked hand-in needs changed but the fixer may not change, as
+    "path" or "path::Case": its `blocked_tests`, and every file a `group-ready` option's note names
+    that exists at HEAD and is a test or case file no member lists in `updates_tests` (a note grants
+    no test or case edit). [] when none."""
+    result = result if isinstance(result, dict) else {}
+    refs = [_grant_ref(e) for e in result.get("blocked_tests") or [] if isinstance(result.get("blocked_tests"), list)]
+    roots = casediff.test_roots(cfg) if cfg is not None else ()
+    for o in result.get("options") if isinstance(result.get("options"), list) else []:
+        if not isinstance(o, dict) or o.get("action") != "group-ready":
+            continue
+        for token in PATH_RE.findall(str(o.get("note") or "")):
+            path, case = _grant_ref(token)
+            shown = g.run("show", "HEAD:%s" % path, check=False)
+            if not shown.ok:
+                continue
+            marked = bool(casediff.CASE_RE.search(shown.out))
+            if marked or (casediff.is_test_path(path, roots) and edit_grant(path, members, None) is None):
+                refs.append((path, case))
+    out = []
+    for path, case in refs:
+        ref = path + ("::" + case if case else "")
+        if path and ref not in out:
+            out.append(ref)
+    return out
+
+
+def blocked_text(gid, blocked):
+    """The page lines of a decision whose fix needs tests the fixer may not change (#85)."""
+    return ("Tests the fix needs changed, which the fixer may not change: %s. Answering this page with "
+            "group-ready grants them to the next fixer (it may rewrite them; never delete, skip or remove a "
+            "test), as `actl tickets ready %s --allow-test PATH[::Case]` would; or commit the change on int/%s "
+            "yourself and run `actl tickets ready %s`." % (", ".join(blocked), gid, gid, gid))
+
+
+def blocked_ask(gid, blocked, result):
+    """#85: the options of that page, built here (the fixer's own options cannot grant a test):
+    group-ready (the grant; the fixer's group-ready note, if any, goes with it as the ruling),
+    group-cancel, ack."""
+    opts = (result or {}).get("options") if isinstance((result or {}).get("options"), list) else []
+    note = next((str(o.get("note") or "") for o in opts if isinstance(o, dict) and o.get("action") == "group-ready"), "")
+    return pages.ask(
+        "%s: the fix needs %d test(s) changed that the fixer may not change: grant them to the next fixer?"
+        % (gid, len(blocked)),
+        [pages.option("group-ready", "grants the next fixer the test(s) listed on this page (rewrite only, no "
+                                     "deletion or skip); fix rounds go back to 0", note[:pages.NOTE_MAX]),
+         pages.option("group-cancel", "the group's ready and merged tickets are cancelled; the branch is kept",
+                      "the fixer could not change the tests the fix needs"),
+         pages.option("ack", "nothing is granted; commit the test change on int/%s yourself, then "
+                             "`actl tickets ready %s`" % (gid, gid))],
+        "the fixer reports these tests assert what a member ticket redefined; a grant lets it finish without a "
+        "person editing tests, and every rewrite is listed on the landed page")
+
+
 def bring_back(pool, repo, g, gid, branch, rnd, start, known):
     """The fixer's worktree is off `branch` (detached or on another branch): put the commits it
     made onto `branch` - fast-forward when `branch` still points at `start` and HEAD descends from
@@ -792,11 +940,12 @@ def _brought_back(pool, gid, rnd, how, count):
 case_mark = casediff.case_mark
 
 
-def round_change(g, start, main, cfg=None):
-    """The fix round's commits (start..HEAD) as one core.cases.RoundChange, or None when there are
-    none. When the round merged main, what came from main is left out (RoundChange). Test files are
-    the project's (core.cases.is_test_path with the configured test roots of `cfg`)."""
-    head = g.sha("HEAD")
+def round_change(g, start, main, cfg=None, head=None):
+    """The fix round's commits (start..HEAD, or start..`head`) as one core.cases.RoundChange, or
+    None when there are none. When the round merged main, what came from main is left out
+    (RoundChange). Test files are the project's (core.cases.is_test_path with the configured test
+    roots of `cfg`)."""
+    head = g.sha(head or "HEAD")
     if not head or head == start:
         return None
     merged = main if main and g.sha(main) and not g.is_ancestor(main, start) else None
@@ -869,7 +1018,18 @@ def never_allowed(rc, path):
     old = g.run("show", "%s:%s" % (rc.old, path), check=False)
     if casediff.CASE_RE.search(old.out if old.ok else "") or casediff.CASE_RE.search(new.out):
         return "a verifier's acceptance case file (it carries a case mark), which the fixer may never change"
-    there = set(new.out.splitlines())
+    return _skips_or_removes(rc, path, new.out)
+
+
+def _skips_or_removes(rc, path, text=None):
+    """Why the round's own lines in `path` add a skip or a disabled test, or remove a test function
+    (never the fixer's, whatever grants the file or case), or None."""
+    if text is None:
+        res = rc.git.run("show", "%s:%s" % (rc.new, path), check=False)
+        if not res.ok:
+            return "test file deleted, which the fixer may never do"
+        text = res.out
+    there = set(text.splitlines())
     hit = next((l.strip() for l in rc.lines(path, "+") if l in there and SKIP_RE.search(l)), None)
     if hit:
         return "skips or disables a test (%s), which the fixer may never do" % hit[:80]
@@ -880,20 +1040,87 @@ def never_allowed(rc, path):
     return None
 
 
-def audit_round(g, start, main, cfg=None, members=(), declared=None):
-    """A done round's commits (start..HEAD) checked against D-110 and issue #58: (refused, allowed).
-    refused: lines naming each changed acceptance case and each changed test file the fixer may not
-    change; allowed: edit_grant of each changed test file the rule allows (never_allowed is
-    None and a member or the declaration grants it). Only the round's own changes count
-    (round_change, core.cases.RoundChange): what a merge took unchanged from main is main's, a
-    conflict resolved with lines of its own and main's lines a merge dropped are the fixer's."""
-    rc = round_change(g, start, main, cfg)
+def _grant_ref(entry):
+    """(path, case or None) of a test reference: "path", "path::Case" or {"path", "case"}."""
+    if isinstance(entry, dict):
+        path, _, case = str(entry.get("path") or "").partition("::")
+        case = entry.get("case") or case
+    else:
+        path, _, case = str(entry or "").partition("::")
+    case = str(case or "").strip().split(".")[0].split("::")[0] or None
+    return _file_path(path), case
+
+
+def case_grant(rc, path, name, ident, members, member_ids, declared, allowed_tests, after):
+    """Q1 (D-148 draft, A.0): (grant, why) for the round's change to acceptance case `name` (of
+    ticket `ident`) in `path`. A `tickets ready --allow-test` grant (allowed_tests) naming the case
+    or its file grants it ("allow-test"); else a `test_updates` entry naming the case, a member and
+    one of that member's acceptance items word for word grants it ("case"), when the case belongs
+    to a ticket that is not a member of the group (already landed). Never: a case that no longer
+    exists, an added skip or a removed test in the file; a member's own case, unless a person
+    granted it. grant None means refused, `why` (or None) says why."""
+    if name is None:
+        return None, None
+    manual = any(_grant_ref(a) in ((path, name), (path, None)) for a in allowed_tests or [])
+    if (path, name) not in after:
+        return None, "the case is gone, which the fixer may never do"
+    bad = _skips_or_removes(rc, path)
+    if bad:
+        return None, bad
+    if manual:
+        return {"path": path, "case": name, "case_of": ident, "by": "allow-test"}, None
+    if ident in {str(m) for m in member_ids or []}:
+        return None, "#%s is a member of this group: its own cases are never the fixer's" % ident
+    by_id = {str(m.get("id")): m for m in members or []}
+    tried = False
+    for entry in declared if isinstance(declared, list) else []:
+        if not isinstance(entry, dict) or _grant_ref(entry) != (path, name):
+            continue
+        tried = True
+        m = by_id.get(str(entry.get("ticket") or "").lstrip("#").strip())
+        quote = entry.get("acceptance")
+        items = [a.strip() for a in (m or {}).get("acceptance") or [] if isinstance(a, str)]
+        if m is not None and isinstance(quote, str) and quote.strip() in items:
+            return {"path": path, "case": name, "case_of": ident, "ticket": str(m.get("id")),
+                    "acceptance": quote.strip(), "by": "case"}, None
+    if tried:
+        return None, ("its test_updates entry does not name a member ticket with one of that member's acceptance "
+                      "items copied word for word")
+    return None, None
+
+
+def audit_round(g, start, main, cfg=None, members=(), declared=None, member_ids=None, allowed_tests=None,
+                head=None):
+    """A round's commits (start..HEAD, or start..`head`) checked against D-110, issue #58 and Q1:
+    (refused, allowed). refused: lines naming each changed acceptance case and each changed test
+    file the fixer may not change; allowed: the grant of each changed case (case_grant) and test
+    file the rules allow (never_allowed is None and a member or the declaration grants it, or a
+    `tickets ready --allow-test` grant names the file: then only a deletion, a skip or a removed
+    test is refused). `member_ids` (default: the members' ids) are the group's tickets, whose own
+    cases are never the fixer's. Only the round's own changes count (round_change,
+    core.cases.RoundChange): what a merge took unchanged from main is main's, a conflict resolved
+    with lines of its own and main's lines a merge dropped are the fixer's."""
+    rc = round_change(g, start, main, cfg, head)
     if rc is None:
         return [], []
-    refused, allowed = rc.case_lines(), []
+    if member_ids is None:
+        member_ids = [m.get("id") for m in members or []]
+    refused, allowed = [], []
+    after = casediff.case_definitions(rc.git, rc.new, rc.MARK) if rc.cases else {}
+    for (path, name, ident), line in zip(rc.cases, rc.case_lines()):
+        grant, why = case_grant(rc, path, name, ident, members, member_ids, declared, allowed_tests, after)
+        if grant is not None:
+            allowed.append(grant)
+        else:
+            refused.append(line + (" (%s)" % why if why else ""))
+    files = {p for p, c in (_grant_ref(a) for a in allowed_tests or []) if c is None}
     for path in rc.tests:
-        why = never_allowed(rc, path)
-        grant = None if why else edit_grant(path, members, declared)
+        if path in files:
+            why = _skips_or_removes(rc, path)
+            grant = None if why else {"path": path, "case": None, "by": "allow-test"}
+        else:
+            why = never_allowed(rc, path)
+            grant = None if why else edit_grant(path, members, declared)
         if why:
             refused.append(rc.test_line(path, why, counted=True))
         elif grant is None:
@@ -930,8 +1157,8 @@ def drop_round(pool, g, gid, branch, rnd, start, main, kind, cfg=None):
     head = g.sha("HEAD")
     found = test_changes(g, start, main, cfg)
     ref = "refs/devloop/dropped/%s-r%d" % (gid, rnd)
+    reset_to(g, branch, start)
     g.run("update-ref", ref, head)
-    g.run("reset", "-q", "--hard", start)
     count = len(g.commits_not_in(head, [start]))
 
     def change(tx):
@@ -950,20 +1177,87 @@ def drop_round(pool, g, gid, branch, rnd, start, main, kind, cfg=None):
                 ("; they also changed cases or tests: " + "; ".join(found[:10])) if found else ""))
 
 
-def refuse_test_changes(pool, g, gid, branch, rnd, start, main, cfg=None, members=(), declared=None):
-    """Issue #36 / D-110 / #58: check a `done` round against its real diff (audit_round). When it
-    changed a case, or a test the rule for redefined behaviour does not allow, keep the round's HEAD
-    under refs/devloop/refused/<gid>-r<rnd>, put `branch` back on `start`, write one decision page
-    and return True (the group stops). Test changes the rule allows are recorded (record_test_edits)."""
-    found, allowed = audit_round(g, start, main, cfg, members, declared)
+def keep_clean_commits(pool, g, gid, branch, rnd, start, main, kind, cfg=None, members=(), declared=None,
+                       member_ids=None, allowed_tests=None):
+    """#86 / Q4 (D-148 draft; narrows D-115 item 1): a `decision` or `blocked` round with a clean
+    tree whose branch moved past `start` keeps its clean commits. Each commit of start..HEAD is
+    audited on its own (audit_round over its parent..itself); a merge commit or one the audit
+    refuses is dropped. The clean prefix stays as it is; a later clean commit stays when it
+    cherry-picks cleanly onto the kept ones. With nothing to keep this is drop_round. Otherwise,
+    when something is dropped, HEAD is kept under refs/devloop/dropped/<gid>-r<rnd>; one group
+    event lists kept and dropped commits, allowed test changes of kept commits are recorded
+    (record_test_edits). Returns the sentence the round's page carries."""
+    head = g.sha("HEAD")
+    commits = g.out("rev-list", "--reverse", "--topo-order", "%s..%s" % (start, head)).split()
+    verdicts = []
+    for c in commits:
+        if g.is_merge_commit(c):
+            verdicts.append((c, ["a merge commit"], []))
+            continue
+        refused, allowed = audit_round(g, c + "^", main, cfg, members, declared, member_ids, allowed_tests, head=c)
+        verdicts.append((c, refused, allowed))
+    if not g.is_ancestor(start, head) or not any(not refused for _, refused, _ in verdicts):
+        return drop_round(pool, g, gid, branch, rnd, start, main, kind, cfg)
+    kept, dropped, edits, prefix = [], [], [], True
+    ref = "refs/devloop/dropped/%s-r%d" % (gid, rnd)
+    for c, refused, allowed in verdicts:
+        if refused:
+            if prefix:
+                reset_to(g, branch, g.sha(c + "^"))
+                g.run("update-ref", ref, head)
+                prefix = False
+            dropped.append({"sha": c, "why": refused[0]})
+        elif prefix:
+            kept.append({"sha": c})
+            edits += allowed
+        elif g.run("cherry-pick", c, check=False).ok:
+            kept.append({"sha": c, "as": g.sha("HEAD")})
+            edits += allowed
+        else:
+            g.run("cherry-pick", "--abort", check=False)
+            dropped.append({"sha": c, "why": "does not cherry-pick cleanly onto the kept commits"})
+    if edits:
+        record_test_edits(pool, gid, rnd, edits)
+
+    def subject(c):
+        return "%s %s" % (c[:12], (g.out("log", "-1", "--format=%s", c) or "").strip()[:60])
+
+    def change(tx):
+        group = tx.data.groups.get(gid)
+        if group is not None:
+            event(group, "fixer commits kept from a %s hand-in" % kind, round=rnd, kept=kept, dropped=dropped,
+                  **({"ref": ref} if dropped else {}))
+            tx.put_group(group)
+    try:
+        pool.update(change, "group %s: %d fixer commit(s) kept, %d dropped (hand-in %s)" % (
+            gid, len(kept), len(dropped), kind))
+    except osx.OSFailure as exc:
+        print("auto_fixer: could not record the kept commits: %s" % exc, file=sys.stderr)
+    text = "\n%d of the fixer's %d commit(s) of round %d are kept on %s (the audit refuses nothing in them): %s" % (
+        len(kept), len(commits), rnd, branch, "; ".join(
+            subject(k["sha"]) + (" (cherry-picked as %s)" % k["as"][:12] if k.get("as") else "") for k in kept))
+    if dropped:
+        text += "; %d dropped: %s; the round's HEAD %s is kept under %s" % (
+            len(dropped), "; ".join("%s: %s" % (subject(d["sha"]), d["why"]) for d in dropped[:10]), head[:12], ref)
+    return text + ". The decision below is about what is still red at %s's new head." % branch
+
+
+def refuse_test_changes(pool, g, gid, branch, rnd, start, main, cfg=None, members=(), declared=None,
+                        member_ids=None, allowed_tests=None):
+    """Issue #36 / D-110 / #58 / Q1: check a `done` round against its real diff (audit_round). When
+    it changed a case, or a test the rules do not allow, keep the round's HEAD under
+    refs/devloop/refused/<gid>-r<rnd>, put `branch` back on `start`, write one decision page and
+    return True (the group stops). Case and test changes the rules allow are recorded
+    (record_test_edits)."""
+    found, allowed = audit_round(g, start, main, cfg, members, declared, member_ids, allowed_tests)
     if not found:
         if allowed:
             record_test_edits(pool, gid, rnd, allowed)
         return False
     head = g.sha("HEAD")
     ref = "refs/devloop/refused/%s-r%d" % (gid, rnd)
+    reset_to(g, branch, start)
     g.run("update-ref", ref, head)
-    g.run("reset", "-q", "--hard", start)
     pool.report("decision", gid, chain.with_behind(
         "group %s: fix round %d refused: its commits change acceptance cases or tests, which the fixer may "
         "not change (only an old test a member ticket's acceptance item redefines, listed in that ticket's "
@@ -1015,6 +1309,21 @@ def ruling_section(group):
             "This ruling is the only thing that allows you to go beyond the tickets' text: where it says so, "
             "you may change code in a way a frozen ticket does not say. It never allows changing a test or "
             "an acceptance case.\n" % text)
+
+
+def grants_section(group):
+    """The prompt section for the tests a person granted this group's fixer (`tickets ready gN
+    --allow-test`, or a page answered with its grant), "" without any."""
+    refs = []
+    for a in group.get("allow_tests") or []:
+        path, case = _grant_ref(a)
+        if path and path + ("::" + case if case else "") not in refs:
+            refs.append(path + ("::" + case if case else ""))
+    if not refs:
+        return ""
+    return ("## Tests the main session lets you change\n\n%s\n\nYou may rewrite these (a `path::Case` only that "
+            "case) to what the tickets say now, without declaring them; never delete, skip or disable one or "
+            "remove a test. Each change is recorded and shown to the user.\n" % "\n".join("- " + r for r in refs))
 
 
 def _record_cost(pool, gid, cost):
