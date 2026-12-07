@@ -217,7 +217,7 @@ class TreeInUseUnits(LoopCase):
         os.makedirs(os.path.join(path, "sub"))
         repo = Git(self.proj)
         locked = []
-        real_lock = repo._worktree_lock
+        real_lock = repo.repo_lock
 
         @contextlib.contextmanager
         def lock():
@@ -232,7 +232,7 @@ class TreeInUseUnits(LoopCase):
         def spy(p):
             seen.append((p, list(locked)))
             return []
-        with mock.patch.object(repo, "_worktree_lock", lock), \
+        with mock.patch.object(repo, "repo_lock", lock), \
                 mock.patch.object(gitx, "delete_leftover", lambda p: None), \
                 mock.patch.object(gitx, "holders", spy):
             with self.assertRaises(gitx.TreeInUse):
