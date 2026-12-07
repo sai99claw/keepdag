@@ -2648,12 +2648,40 @@ The release checkout is new for every run, so nothing a build needs that git doe
 - `DEVLOOP_RELEASE_SHA`: the landing commit; `DEVLOOP_GROUP`: the group id; `DEVLOOP_TICKETS`: the tickets the group landed; `DEVLOOP_REMOTE`: the project's `devloop.remote`.
 - `DEVLOOP_RELEASE_DIR` = `<worktrees>/runs/release/<group>/`: created before the command and never emptied by devloop; the place for anything the release must keep, because the checkout is removed.
 - `DEVLOOP_SLOT` / `DEVLOOP_MACHINE`: set with `devloop.machine_slots`.
+- `DEVLOOP_RELEASE_RESUME` / `DEVLOOP_RELEASE_DONE`: see **Resuming**; unset otherwise (never inherited).
 - Limit: `devloop.release_timeout_seconds` (default 3600).
 - Kept output: `<worktrees>/runs/release/<group>.log` (stdout and stderr), replaced by each run.
+- Ledger: `$DEVLOOP_RELEASE_DIR/attempts.jsonl`, one JSON row appended per run and never rewritten: `{sha, started, ended, ran, rc, timed_out, ok, stages, deployed, by}`. `stages` are the run's stage lines in the order printed, `ran` says whether the command started (false when the slot wait ran out or `worktree_setup` failed), `rc` is null when the command did not end by itself, `by` names the process (`prog`, `pid`, `host`). Leave the file where it is.
 
 ### Stage lines
 
-Print a line `devloop-stage: <text>` (at the start of the line) before each step. The board's live release row shows the last one as its step. A failed release's page says `last step: <text>` of the last such line, or `last step: (none printed)` when there is none, followed by the last 15 lines of the log.
+Print a line `devloop-stage: <text>` (at the start of the line) before each step. The board's live release row shows the last one as its step. A failed release's page says `last step: <text>` of the last such line, or `last step: (none printed)` when there is none, followed by the last 15 lines of the log. The page reads the stages from the ledger's last row, so it is right even after the next run replaced the log.
+
+### Resuming (#89)
+
+When the ledger's last row whose command started is the same sha, failed, printed at least one stage and did not print `deployed`, the next run of that sha gets `DEVLOOP_RELEASE_RESUME` = the last stage it printed (where it failed) and `DEVLOOP_RELEASE_DONE` = the stages it printed before that one, each once, comma separated (stage texts should not contain commas). Every rerun gets them alike: the rc 1 run once more at landing, `actl tickets release gN`, and the board's release option, since all go through the same `core/release.run`. devloop does not know what a stage means and skips nothing: the command decides, and only it can check that what an earlier stage left is still good (the build for `$DEVLOOP_RELEASE_SHA` is in `$DEVLOOP_RELEASE_DIR`, staging still runs that sha). A command that ignores the two variables runs every stage as before. The gate stays the command's: a step that must pass before prod (such as the release test) is the one a failed run stopped at, so it runs again.
+
+```sh
+done_stage() { case ",$DEVLOOP_RELEASE_DONE," in *",$1,"*) return 0;; esac; return 1; }
+build="$DEVLOOP_RELEASE_DIR/build-$DEVLOOP_RELEASE_SHA.tar"
+echo "devloop-stage: build"
+if done_stage build && [ -f "$build" ]; then
+  echo "build kept from the failed run"
+else
+  make build && cp out.tar "$build" || exit 1
+fi
+echo "devloop-stage: staging"
+if done_stage staging && [ "$(curl -s https://staging.example/version)" = "$DEVLOOP_RELEASE_SHA" ]; then
+  echo "staging already runs this sha"
+else
+  ./deploy staging "$build" || exit 86
+fi
+echo "devloop-stage: release-test"; ./release-test || exit 1
+echo "devloop-stage: prod"; ./deploy prod "$build" || exit 86
+echo "devloop-stage: deployed"
+```
+
+Print a stage's line also when you skip its work, as above: the ledger row of this run then still lists it, so a run after this one, should it fail too, can skip it again. Check what the stage left (as above), not only the variables.
 
 ### Exit codes
 
