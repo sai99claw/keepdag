@@ -1575,5 +1575,239 @@ class OpenerGroupChoice(LoopCase):
         self.assertIn("prompt", causes)
 
 
+def fake_revision(res):
+    """agents.start's stand-in for one revising opener that hands in `res`."""
+    hand = mock.Mock(too_large=None, cost=None, result=res, log="")
+    hand.problem.return_value = None
+    pend = mock.Mock()
+    pend.finish.return_value = hand
+    return pend
+
+
+class CasesDropUnderTheTicketLock(LoopCase):
+    """F-03: the opener drops t/<N>-cases (cases_wrong) only while it holds the ticket's issuer lock,
+    so an issuer started between the ready write and the drop cannot lose its verifier's new cases."""
+
+    def setUp(self):
+        super().setUp()
+        import ticket_creator
+        from core.config import Config
+        self.tc, self.cfg = ticket_creator, Config(self.proj)
+        git(self.proj, "branch", "t/1-cases", "main")
+        self.add(1, state="stuck", cases={"branch": "t/1-cases", "run": ["case_1"]})
+
+    def issuer_after(self, real):
+        """user_reset, then an issuer that starts at once: it takes the ticket lock (one try) and,
+        when it got it, its verifier writes new cases on t/1-cases."""
+        import fcntl
+        from core import ticketlock
+        seen = {}
+
+        def reset(*a, **kw):
+            real(*a, **kw)
+            lock = ticketlock.path(self.cfg, "1")
+            os.makedirs(os.path.dirname(lock), exist_ok=True)
+            fh = open(lock, "a")
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                seen["issuer"] = False
+                fh.close()
+                return
+            seen["issuer"] = True
+            git(self.proj, "commit", "-q", "--allow-empty", "-m", "the new verifier's cases")
+            git(self.proj, "branch", "-f", "t/1-cases", "HEAD")
+            seen["cases"] = git(self.proj, "rev-parse", "t/1-cases")
+            fh.close()
+        return reset, seen
+
+    def test_a_new_issuers_cases_survive_the_user_revision(self):
+        reset, seen = self.issuer_after(self.tc.user_reset)
+        res = {"kind": "revised", "ticket": {"acceptance": ["b"]}, "cases_wrong": True, "note": "n"}
+        with mock.patch.object(self.tc, "user_reset", reset), \
+                mock.patch.object(self.tc.agents, "start", return_value=fake_revision(res)), \
+                mock.patch.object(self.tc.memory, "collect"):
+            rc = self.tc.revise(self.cfg, self.pool, "1", "user", "drop item 2")
+        self.assertEqual(rc, 0)
+        if seen.get("issuer"):
+            self.assertEqual(git(self.proj, "branch", "--list", "t/1-cases").strip(), "t/1-cases",
+                             "the issuer that started after the ready write lost its verifier's cases")
+            self.assertEqual(git(self.proj, "rev-parse", "t/1-cases"), seen["cases"])
+        else:
+            self.assertEqual(git(self.proj, "branch", "--list", "t/1-cases"), "")
+
+    def test_a_live_issuer_keeps_the_drop_to_itself_on_a_worker_revision(self):
+        """A ticket that is not running whose lock is held (its issuer is still exiting, or one just
+        started): the revision is written and the drop is left to the issuer (cases_thrown_out)."""
+        from core import ticketlock
+        held = ticketlock.take(self.cfg, "1")
+        self.addCleanup(os.close, held)
+        res = {"kind": "revised", "ticket": {"acceptance": ["b"]}, "cases_wrong": True, "note": "n"}
+        with mock.patch.object(self.tc.agents, "start", return_value=fake_revision(res)), \
+                mock.patch.object(self.tc.memory, "collect"):
+            rc = self.tc.revise(self.cfg, self.pool, "1", "worker", "x")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.snap().ticket("1")["cases"], None)
+        self.assertEqual(git(self.proj, "branch", "--list", "t/1-cases").strip(), "t/1-cases")
+
+
+class LockTakeRetries(LoopCase):
+    """U2: ticketlock.take and take_keeper wait about a second for a lock another process holds for
+    a moment (the controller's held() probe) instead of failing at once; held() itself does not wait."""
+
+    def setUp(self):
+        super().setUp()
+        from core.config import Config
+        self.cfg = Config(self.proj)
+
+    def hold(self, path, seconds):
+        code = ("import fcntl, sys, time; fh = open(sys.argv[1], 'a'); fcntl.flock(fh, fcntl.LOCK_EX); "
+                "print('held', flush=True); time.sleep(float(sys.argv[2]))")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        proc = subprocess.Popen([sys.executable, "-c", code, path, str(seconds)], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (proc.wait(timeout=10), proc.stdout.close()))
+        self.assertEqual(proc.stdout.readline().strip(), "held")
+
+    def test_take_waits_out_a_probe(self):
+        from core import ticketlock
+        for take, path in ((lambda: ticketlock.take(self.cfg, "1"), ticketlock.path(self.cfg, "1")),
+                           (lambda: ticketlock.take_keeper(self.cfg), ticketlock.keeper_path(self.cfg))):
+            with self.subTest(path=path):
+                self.hold(path, 0.05)
+                fd = take()
+                self.assertIsNotNone(fd, "a lock held for 50 ms made take() give up")
+                os.close(fd)
+
+    def test_held_does_not_wait(self):
+        from core import ticketlock
+        self.hold(ticketlock.path(self.cfg, "1"), 3)
+        started = time.monotonic()
+        self.assertTrue(ticketlock.held(self.cfg, "1"))
+        self.assertLess(time.monotonic() - started, 0.5)
+
+
+class ReviseChecksTheMergedTicket(LoopCase):
+    """U9: a 'revised' hand-in is refused (nothing written) when the ticket's code already sits in
+    its target (core.merged.in_target) or when it would make the ticket fail a new ticket's check."""
+
+    def setUp(self):
+        super().setUp()
+        import ticket_creator
+        from core.config import Config
+        self.tc, self.cfg = ticket_creator, Config(self.proj)
+
+    def test_a_ticket_whose_branch_is_in_its_target_is_refused(self):
+        base = git(self.proj, "rev-parse", "main")
+        git(self.proj, "branch", "t/1", "main")
+        git(self.proj, "commit", "-q", "--allow-empty", "-m", "the ticket's work")
+        git(self.proj, "branch", "-f", "t/1", "HEAD")
+        git(self.proj, "branch", "int/g1", "t/1")
+        git(self.proj, "reset", "-q", "--hard", base)
+        self.add(1, state="stuck", group="g1", target="int/g1", branch_base={"t/1": base})
+        before = self.snap().ticket("1")
+        res = {"kind": "revised", "ticket": {"acceptance": ["b"]}, "note": "n"}
+        with self.assertRaises(self.tc.dagedit.Refused):
+            self.tc.apply_revised(self.cfg, self.pool, "1", "worker", res, "revise-x")
+        self.assertEqual(self.snap().ticket("1"), before)
+
+    def test_a_revision_that_breaks_a_new_ticket_check_is_refused(self):
+        self.add(1, state="stuck", token_estimate=1000)
+        before = self.snap().ticket("1")
+        for bad in ({"acceptance": []}, {"complexity": "hard"}, {"token_estimate": -3}, {"title": " "}):
+            with self.subTest(bad=bad):
+                res = {"kind": "revised", "ticket": bad, "note": "n"}
+                with self.assertRaises(self.tc.dagedit.Refused):
+                    self.tc.apply_revised(self.cfg, self.pool, "1", "worker", res, "revise-x")
+                self.assertEqual(self.snap().ticket("1"), before)
+
+    def test_an_old_ticket_missing_a_field_can_still_be_revised(self):
+        self.add(1, state="stuck")          # no token_estimate: older than that rule
+        res = {"kind": "revised", "ticket": {"acceptance": ["b"]}, "note": "n"}
+        self.assertEqual(self.tc.apply_revised(self.cfg, self.pool, "1", "worker", res, "revise-x"),
+                         {"acceptance": ["b"]})
+
+
+class OldValueTestsListed(LoopCase):
+    """A new ticket whose acceptance changes a quoted literal from an old value lists every test file
+    under the project's tests that asserts the old value in "updates_tests", or declines it with a
+    reason in "updates_tests_declined"; otherwise check_new returns it to the opener."""
+
+    def setUp(self):
+        super().setUp()
+        import ticket_creator
+        from core.config import Config
+        self.tc = ticket_creator
+        os.makedirs(os.path.join(self.proj, "tests"))
+        os.makedirs(os.path.join(self.proj, "web"))
+        for rel, text in (("tests/test_home.py", "assert '#stHomeWindowRow' in page\n"),
+                          ("tests/test_pool.py", "assert '超支說明舊字' in page\n"),
+                          ("web/home.js", "row = '#stHomeWindowRow'\n"),
+                          ("tests/test_other.py", "assert 'unrelated' in page\n")):
+            with open(os.path.join(self.proj, rel), "w") as fh:
+                fh.write(text)
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "tests")
+        self.cfg = Config(self.proj)
+
+    def hand_in(self, acceptance, **extra):
+        t = {"key": "new-1", "title": "t", "objective": "o", "acceptance": acceptance,
+             "needs_verifier": True, "complexity": "simple", "token_estimate": 1000}
+        t.update(extra)
+        return {"kind": "tickets", "tickets": [t], "dag": {"new-1": {"depends_on": [], "group": "new-g1"}}}
+
+    def problems(self, result):
+        return self.tc.check_new(result, self.snap(), self.cfg)
+
+    def test_an_unlisted_test_of_the_old_value_returns_the_ticket(self):
+        for acc in ("the home row's id changes from `#stHomeWindowRow` to `#stHomeWin`",
+                    "the row is `#stHomeWin` instead of `#stHomeWindowRow`",
+                    "首頁那列的 id「#stHomeWindowRow」改成「#stHomeWin」"):
+            with self.subTest(acc=acc):
+                got = self.problems(self.hand_in([acc]))
+                self.assertEqual(len(got), 1, got)
+                self.assertIn("#stHomeWindowRow", got[0])
+                self.assertIn("tests/test_home.py", got[0])
+                self.assertNotIn("web/home.js", got[0])
+                self.assertIn("updates_tests_declined", got[0])
+
+    def test_chinese_quotes_and_a_declared_old_value(self):
+        got = self.problems(self.hand_in(["超支說明從「超支說明舊字」換成「超支說明新字」"]))
+        self.assertTrue(got and "tests/test_pool.py" in got[0], got)
+        ut = [{"path": "tests/test_other.py", "acceptance": "x", "old": "超支說明舊字"}]
+        got = self.problems(self.hand_in(["x"], updates_tests=ut))
+        self.assertTrue(got and "tests/test_pool.py" in got[0], got)
+
+    def test_listed_or_declined_tests_pass(self):
+        acc = ["the home row's id changes from `#stHomeWindowRow` to `#stHomeWin`"]
+        ut = [{"path": "tests/test_home.py::Home::test_row", "acceptance": acc[0], "old": "#stHomeWindowRow"}]
+        self.assertEqual(self.problems(self.hand_in(acc, updates_tests=ut)), [])
+        no = [{"path": "tests/test_home.py", "why": "it asserts the desktop page, which keeps the old id"}]
+        self.assertEqual(self.problems(self.hand_in(acc, updates_tests_declined=no)), [])
+        self.assertIn("updates_tests_declined", self.tc.EDITABLE)
+
+    def test_a_declined_entry_needs_a_reason(self):
+        acc = ["the home row's id changes from `#stHomeWindowRow` to `#stHomeWin`"]
+        for bad in ([{"path": "tests/test_home.py"}], [{"path": "tests/test_home.py", "why": " "}],
+                    "tests/test_home.py"):
+            with self.subTest(bad=bad):
+                got = self.problems(self.hand_in(acc, updates_tests_declined=bad))
+                self.assertTrue(any("updates_tests_declined" in p for p in got), got)
+
+    def test_plain_quotes_without_a_change_are_not_checked(self):
+        self.assertEqual(self.problems(self.hand_in(["the page shows `#stHomeWindowRow` with the total"])), [])
+
+    def test_the_file_list_is_capped_with_a_note(self):
+        cap = getattr(self.tc, "OLD_VALUE_FILES", 20)
+        for k in range(cap + 3):
+            with open(os.path.join(self.proj, "tests", "test_many_%02d.py" % k), "w") as fh:
+                fh.write("assert 'oldLabelText' in page\n")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "many")
+        got = self.problems(self.hand_in(["the label reads `newLabelText` instead of `oldLabelText`"]))
+        self.assertEqual(len(got), 1, got)
+        self.assertEqual(got[0].count("tests/test_many_"), cap)
+        self.assertIn("3 more", got[0])
+
+
 if __name__ == "__main__":
     unittest.main()

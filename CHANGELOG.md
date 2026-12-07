@@ -123,6 +123,14 @@ All notable changes to KeepDAG are recorded here. The format follows
   project" with the main session's checklist.
 
 ### Fixed
+- Ticket worktrees (cluster E): the opener drops a thrown-out t/<N>-cases only while it holds the
+  ticket's issuer lock, so an issuer started in between keeps its verifier's cases (F-03);
+  `ticketlock.take` / `take_keeper` try for about a second before giving up, `held()` still tries
+  once (U2); a revision is refused when the ticket's code is already in its target or when it would
+  break a new ticket's check (U9); the reviser prompt says the three page keys go together, 200
+  characters a line (F-14a). The opener's check refuses a ticket whose acceptance changes a quoted
+  value while a test file that contains the old value is in neither `updates_tests` nor the new
+  `updates_tests_declined` (one retry with the file list).
 - Page lifecycle (cluster D): a page's question, recommendation and consequences longer than 200
   characters are clipped instead of dropping every option, and a structurally bad option set keeps
   its valid options plus the subject kind's default commands (`(options repaired: …)`, T-d); each

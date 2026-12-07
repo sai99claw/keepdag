@@ -16,8 +16,9 @@
 
 Opening: the creator prompt devloop/prompts/creator.md (its role card first), the reference
 ticket devloop/prompts/ticket.example.json and the live part of the DAG go to the opener agent. Its hand-in is
-validated here (fields, DAG references, no cycles, and the soft cap devloop.max_tickets_per_request:
-more tickets need a "split_reason", shown on the created page, #73) and written to the pool in one
+validated here (fields, DAG references, no cycles, the soft cap devloop.max_tickets_per_request:
+more tickets need a "split_reason", shown on the created page, #73, and every test file holding an
+old value the acceptance changes listed in updates_tests or updates_tests_declined) and written to the pool in one
 push; one retry with the validation errors if it is wrong. Every ticket and opener page of one
 request records the same request_id. Anything that touches direction, business logic or
 user experience the request does not settle comes back as a question for the main session.
@@ -54,7 +55,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import agents, cooldown, inflight, memory, osx, pages, phase, worktrees  # noqa: E402
+from core import agents, cooldown, inflight, memory, osx, pages, phase, ticketlock, worktrees  # noqa: E402
+from core import cases as casesmod  # noqa: E402
 from core.gitx import Git  # noqa: E402
 from core import chain as chainmod  # noqa: E402
 from core import dag as dagmod  # noqa: E402
@@ -68,7 +70,7 @@ from core.pool import (Snapshot, close_pages, event, frozen_reason, leave_group,
 PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts")
 TEXT_FIELDS = ("title", "objective", "outline", "test_plan", "notes")
 EDITABLE = TEXT_FIELDS + ("acceptance", "needs_verifier", "verify", "complexity", "effort", "token_estimate",
-                          "token_basis", "hard_block_approval", "updates_tests")
+                          "token_basis", "hard_block_approval", "updates_tests", "updates_tests_declined")
 
 
 def editable(cfg):
@@ -271,13 +273,150 @@ def updates_tests_problems(value, where):
     return out
 
 
+def declined_problems(value, where):
+    """Problems with a ticket's `updates_tests_declined`: a list of objects, each with a non-empty
+    "path" (a test file that contains an old value the acceptance changes) and "why" (why that
+    test keeps passing unchanged)."""
+    shape = ("%s: \"updates_tests_declined\" must be a list of {\"path\": test file, \"why\": why it keeps "
+             "passing with the change}" % where)
+    if not isinstance(value, list):
+        return [shape]
+    out = []
+    for k, item in enumerate(value):
+        if not isinstance(item, dict):
+            out.append("%s; item %d is not an object" % (shape, k))
+            continue
+        for f in ("path", "why"):
+            if not isinstance(item.get(f), str) or not item.get(f).strip():
+                out.append("%s: \"updates_tests_declined\"[%d] needs a non-empty \"%s\"" % (where, k, f))
+    return out
+
+
 def revised_changes(cfg, res):
-    """The fields a kind 'revised' hand-in changes: editable ones only, and an `updates_tests`
-    of the wrong shape (updates_tests_problems) left out, so the ticket keeps its old one."""
+    """The fields a kind 'revised' hand-in changes: editable ones only, and an `updates_tests` or
+    `updates_tests_declined` of the wrong shape left out, so the ticket keeps its old one."""
     changes = {k: v for k, v in (res.get("ticket") or {}).items() if k in editable(cfg)}
     if "updates_tests" in changes and updates_tests_problems(changes["updates_tests"], "ticket"):
         changes.pop("updates_tests")
+    if "updates_tests_declined" in changes and declined_problems(changes["updates_tests_declined"], "ticket"):
+        changes.pop("updates_tests_declined")
     return changes
+
+
+# A quoted literal in an acceptance item: `x`, "x", “x”, ‘x’, 「x」 or 『x』.
+QUOTED = re.compile(r'`([^`\n]+)`|"([^"\n]+)"|“([^”\n]+)”|‘([^’\n]+)’|「([^」\n]+)」|『([^』\n]+)』')
+# Words right before a quoted literal that make it the old value: "instead of `a`", "replaces `a`",
+# "no longer shows `a`", "removes `a`", "(was `a`)", 取代「a」, 不再出現「a」, 原本的「a」, 舊字「a」, 拿掉「a」.
+OLD_BEFORE = re.compile(
+    r"(?:\binstead\s+of|\brather\s+than|\bin\s+place\s+of|\breplac(?:e|es|ing)(?:\s+\S+){0,2}"
+    r"|\bno\s+longer(?:\s+\S+){0,2}|\bremov(?:e|es|ing)(?:\s+\S+){0,2}"
+    r"|\((?:was|old|formerly|previously):?|取代(?:掉)?|不再\w{0,4}|原本\w{0,3}|原來\w{0,3}|原為"
+    r"|(?<!依)舊\w{0,3}[:：]?|拿掉|刪掉|刪除|移除)\s*$", re.IGNORECASE)
+# Words between two quoted literals that make the first the old value: "`a` to `b`", "`a` -> `b`",
+# 「a」改成「b」, 「a」換成「b」.
+OLD_TO_NEW = re.compile(r"^\s*(?:(?:is\s+|gets\s+)?(?:renamed\s+|changed\s+)?(?:to|into)|->|→|=>|⇒"
+                        r"|改成|改為|換成|變成|改名為|改叫|替換為)\s*$", re.IGNORECASE)
+# Words right after a quoted literal that make it the old value: "`a` is replaced", 「a」被移除.
+OLD_AFTER = re.compile(r"^\s*(?:(?:is|are|gets)\s+)?(?:replaced|renamed|removed|dropped)\b"
+                       r"|^\s*被?(?:取代|移除|拿掉|刪除)", re.IGNORECASE)
+OLD_VALUE_FILES = 20     # test files named per old value; the rest are counted
+
+
+def old_values(t):
+    """The old values a ticket changes, in order, without repeats: quoted literals of its acceptance
+    items that the words around them mark as old (OLD_BEFORE, OLD_TO_NEW, OLD_AFTER), and the "old"
+    of each `updates_tests` entry. A value shorter than three characters or without a letter or
+    digit (an operator such as `||`) is left out: it would match half the tests."""
+    out = []
+    for text in t.get("acceptance") if isinstance(t.get("acceptance"), list) else []:
+        if not isinstance(text, str):
+            continue
+        spans = list(QUOTED.finditer(text))
+        for k, m in enumerate(spans):
+            value = next(g for g in m.groups() if g is not None)
+            before = text[spans[k - 1].end() if k else 0:m.start()][-40:]
+            after = text[m.end():spans[k + 1].start() if k + 1 < len(spans) else len(text)]
+            if (OLD_BEFORE.search(before) or OLD_AFTER.match(after)
+                    or (k + 1 < len(spans) and OLD_TO_NEW.match(after))):
+                out.append(value)
+    for entry in t.get("updates_tests") if isinstance(t.get("updates_tests"), list) else []:
+        if isinstance(entry, dict) and isinstance(entry.get("old"), str):
+            out.append(entry["old"])
+    seen = set()
+    return [v for v in out if len(v.strip()) >= 3 and re.search(r"\w", v) and not (v in seen or seen.add(v))]
+
+
+def _test_file(path):
+    path = str(path).split("::")[0].strip().replace("\\", "/")
+    return path[2:] if path.startswith("./") else path
+
+
+def old_value_problems(t, where, cfg):
+    """Every test file (core.cases.is_test_path with the project's test roots) of the project's
+    tracked tree that contains an old value the ticket changes (old_values; git grep -F) must be
+    in its "updates_tests" or "updates_tests_declined": one sentence per old value naming the files
+    that are in neither (at most OLD_VALUE_FILES, the rest counted)."""
+    root = getattr(cfg, "root", None)
+    values = old_values(t)
+    if not root or not values:
+        return []
+    named = {_test_file(e.get("path")) for f in ("updates_tests", "updates_tests_declined")
+             for e in (t.get(f) if isinstance(t.get(f), list) else []) if isinstance(e, dict) and e.get("path")}
+    roots = casesmod.test_roots(cfg)
+    repo = Git(root)
+    out = []
+    for value in values:
+        res = repo.run("grep", "-z", "-l", "-F", "-e", value, check=False)
+        if not res.ok:
+            continue
+        missing = sorted(p for p in res.out.split("\0")
+                         if p and casesmod.is_test_path(p, roots) and p not in named)
+        if not missing:
+            continue
+        more = len(missing) - OLD_VALUE_FILES
+        out.append(
+            "%s: its acceptance changes %s (the old value), and these test files still contain it but are in "
+            "neither \"updates_tests\" nor \"updates_tests_declined\": %s%s. List each test that asserts the old "
+            "value in \"updates_tests\" (the worker updates it with the change), or put the file in "
+            "\"updates_tests_declined\" as {\"path\": ..., \"why\": why it keeps passing}" % (
+                where, json.dumps(value, ensure_ascii=False), ", ".join(missing[:OLD_VALUE_FILES]),
+                " (and %d more not listed: git grep -lF the value under the test folders)" % more if more > 0 else ""))
+    return out
+
+
+def ticket_problems(t, where, cfg=None):
+    """Problems with one ticket's own fields (not its key or DAG entry), as sentences: what check_new
+    asks of every new ticket and apply_revised of a revised one."""
+    out = []
+    for f in ("title", "objective"):
+        if not isinstance(t.get(f), str) or not t.get(f).strip():
+            out.append("%s: \"%s\" is required" % (where, f))
+    acc = t.get("acceptance")
+    if not isinstance(acc, list) or not acc or not all(isinstance(a, str) and a.strip() for a in acc):
+        out.append(where + ": \"acceptance\" must be a non-empty list of checkable sentences")
+    est = t.get("token_estimate")
+    if not isinstance(est, int) or isinstance(est, bool) or est <= 0:
+        out.append(where + ": \"token_estimate\" must be a positive whole number of tokens")
+    if not isinstance(t.get("needs_verifier"), bool):
+        out.append(where + ": \"needs_verifier\" must be true or false")
+    if t.get("verify", "tests") not in VERIFY_MODES:
+        out.append(where + ": \"verify\" must be \"tests\" or \"manual\", or left out")
+    elif t.get("verify") == "manual" and t.get("needs_verifier") is not False:
+        out.append(where + ": \"verify\": \"manual\" has no verifier: set \"needs_verifier\" to false")
+    if t.get("complexity") not in ("simple", "complex"):
+        out.append(where + ": \"complexity\" must be \"simple\" or \"complex\"")
+    if t.get("effort") is not None and t.get("effort") not in agents.EFFORTS:
+        out.append(where + ": \"effort\" must be one of %s, or left out" % ", ".join(agents.EFFORTS))
+    for f in sorted((cfg.required_fields if cfg else None) or {}):
+        if not isinstance(t.get(f), str) or not t.get(f).strip():
+            out.append("%s: \"%s\" is required by this project" % (where, f))
+    if "updates_tests" in t:
+        out.extend(updates_tests_problems(t.get("updates_tests"), where))
+    if "updates_tests_declined" in t:
+        out.extend(declined_problems(t.get("updates_tests_declined"), where))
+    if cfg is not None:
+        out.extend(_hard_block_problems(t, where, cfg))
+    return out
 
 
 def check_new(result, snap, cfg=None):
@@ -297,32 +436,9 @@ def check_new(result, snap, cfg=None):
         if not key or key in snap.tickets:
             out.append(where + ": \"key\" must be a new placeholder like \"new-1\"")
         keys.append(key)
-        for f in ("title", "objective"):
-            if not isinstance(t.get(f), str) or not t.get(f).strip():
-                out.append("%s: \"%s\" is required" % (where, f))
-        acc = t.get("acceptance")
-        if not isinstance(acc, list) or not acc or not all(isinstance(a, str) and a.strip() for a in acc):
-            out.append(where + ": \"acceptance\" must be a non-empty list of checkable sentences")
-        est = t.get("token_estimate")
-        if not isinstance(est, int) or isinstance(est, bool) or est <= 0:
-            out.append(where + ": \"token_estimate\" must be a positive whole number of tokens")
-        if not isinstance(t.get("needs_verifier"), bool):
-            out.append(where + ": \"needs_verifier\" must be true or false")
-        if t.get("verify", "tests") not in VERIFY_MODES:
-            out.append(where + ": \"verify\" must be \"tests\" or \"manual\", or left out")
-        elif t.get("verify") == "manual" and t.get("needs_verifier") is not False:
-            out.append(where + ": \"verify\": \"manual\" has no verifier: set \"needs_verifier\" to false")
-        if t.get("complexity") not in ("simple", "complex"):
-            out.append(where + ": \"complexity\" must be \"simple\" or \"complex\"")
-        if t.get("effort") is not None and t.get("effort") not in agents.EFFORTS:
-            out.append(where + ": \"effort\" must be one of %s, or left out" % ", ".join(agents.EFFORTS))
-        for f in sorted((cfg.required_fields if cfg else None) or {}):
-            if not isinstance(t.get(f), str) or not t.get(f).strip():
-                out.append("%s: \"%s\" is required by this project" % (where, f))
-        if "updates_tests" in t:
-            out.extend(updates_tests_problems(t.get("updates_tests"), where))
+        out.extend(ticket_problems(t, where, cfg))
         if cfg is not None:
-            out.extend(_hard_block_problems(t, where, cfg))
+            out.extend(old_value_problems(t, where, cfg))
         if key and key not in dag:
             out.append("dag has no entry for %s" % key)
     out.extend(cap_problems(result, cfg))
@@ -777,9 +893,17 @@ def with_dag(body, ident, part, why):
     return change
 
 
-def user_reset(pool, ident, state, note, changes=None, cases_wrong=False, by=None, dag=None):
+def revision_problems(cfg, row, changes):
+    """The ticket_problems that `changes` would add to ticket `row` (U9): a revision may not break
+    a check a new ticket passes; what an older ticket already lacked is not held against it."""
+    before = set(ticket_problems(row, "ticket", cfg))
+    return [p for p in ticket_problems(dict(row, **changes), "ticket", cfg) if p not in before]
+
+
+def user_reset(pool, ident, state, note, changes=None, cases_wrong=False, by=None, dag=None, cfg=None):
     """The user decided: the ticket goes back to ready (round 0) or is cancelled. `dag` is the
-    opener's 'dag' part (with_dag); a refusal raises dagedit.Refused, nothing written."""
+    opener's 'dag' part (with_dag); a refusal raises dagedit.Refused, nothing written. Opener
+    `changes` that would break a new ticket's check (revision_problems, with `cfg`) are refused too."""
     def body(tx):
         row = tx.ticket(ident)
         frozen = mergedmod.refusal(pool.root, ident, row, state)
@@ -787,6 +911,9 @@ def user_reset(pool, ident, state, note, changes=None, cases_wrong=False, by=Non
             raise osx.OSFailure(frozen)
         if row.get("state") == "running":
             raise osx.OSFailure("#%s is %s; it cannot be changed now" % (ident, row.get("state")))
+        broken = revision_problems(cfg, row, changes) if changes else []
+        if broken:
+            raise dagedit.Refused("the revision would leave #%s invalid: %s" % (ident, "; ".join(broken)))
         row.update(changes or {})
         if cases_wrong:
             row["cases"] = None
@@ -839,7 +966,9 @@ def decide(cfg, pool, ident, decision, text, via, page, by=None):
 def apply_revised(cfg, pool, ident, source, res, run_name, applied_by=None):
     """Write the opener's kind 'revised' hand-in `res` into the pool; returns the fields it changed.
     `run_name` is the revise-* directory the hand-in came from (it is the event's run field).
-    A 'dag' part is applied in the same write (with_dag); its refusal raises dagedit.Refused."""
+    A 'dag' part is applied in the same write (with_dag); its refusal raises dagedit.Refused, and so
+    does a ticket whose code already sits in its target (core.merged.refusal) or a revision that
+    breaks a new ticket's check (revision_problems): nothing is written."""
     changes = revised_changes(cfg, res)
 
     def body(tx):
@@ -847,6 +976,12 @@ def apply_revised(cfg, pool, ident, source, res, run_name, applied_by=None):
         frozen = frozen_reason(ident, row.get("state"))
         if frozen:
             raise osx.OSFailure(frozen)
+        merged = mergedmod.refusal(cfg.root, ident, row, "ready")   # U9: its code is in its target already
+        if merged:
+            raise dagedit.Refused(merged)
+        broken = revision_problems(cfg, row, changes)
+        if broken:
+            raise dagedit.Refused("the revision would leave #%s invalid: %s" % (ident, "; ".join(broken)))
         row.update(changes)
         if res.get("cases_wrong"):
             row["cases"] = None
@@ -888,6 +1023,25 @@ def drop_cases(cfg, ident):
     if sha and ref:
         repo.run("branch", "-D", branch, check=False)
     return ref
+
+
+def drop_unless_issued(cfg, pool, ident):
+    """drop_cases after a 'revised' event with cases_wrong, unless an issuer owns the ticket: a
+    running ticket's issuer (this process, when it ran the revision) drops them once its agents
+    stopped, and a live issuer of a ticket that is not running (its lock held: one exiting, or one
+    just started) drops them at its next round start (cases_thrown_out). F-03: the state is read
+    and the cases dropped while this process holds the ticket's lock, so no issuer starts between."""
+    if (pool.snapshot().tickets.get(str(ident)) or {}).get("state") == "running":
+        return None
+    lock = ticketlock.take(cfg, ident)
+    if lock is None:
+        return None
+    try:
+        if (pool.snapshot().tickets.get(str(ident)) or {}).get("state") == "running":
+            return None
+        return drop_cases(cfg, ident)
+    finally:
+        os.close(lock)
 
 
 # A file's mtime comes from a coarser clock than time.time() (a kernel tick; whole seconds on some
@@ -1020,15 +1174,30 @@ def _revise(cfg, pool, ident, source, reason, via, by, cur, outcome):
         return rejected(pool, ident, res.get("text"), via)
     if source == "user" and res.get("kind") in ("revised", "unchanged"):
         changes = revised_changes(cfg, res) if res.get("kind") == "revised" else {}
-        try:
-            user_reset(pool, ident, "ready", res.get("note") or "", changes, bool(res.get("cases_wrong")), by=by,
-                       dag=res.get("dag") if res.get("kind") == "revised" else None)
-        except dagedit.Refused as exc:
-            outcome.update(kind="failed", why=str(exc))
-            print("REVISE FAILED: %s" % exc)
-            return 1
+        lock = None
         if res.get("cases_wrong"):
-            drop_cases(cfg, ident)
+            # F-03: the ready write and the drop of t/<N>-cases under the ticket's issuer lock, so no
+            # issuer starts between them and loses its verifier's new cases (ticket lock, then pool lock)
+            lock = ticketlock.take(cfg, ident)
+            if lock is None:
+                why = ("#%s's issuer has not exited yet (its lock %s is held); answer again in a moment"
+                       % (ident, ticketlock.path(cfg, ident)))
+                outcome.update(kind="failed", why=why)
+                print("REVISE FAILED: %s" % why)
+                return 1
+        try:
+            try:
+                user_reset(pool, ident, "ready", res.get("note") or "", changes, bool(res.get("cases_wrong")),
+                           by=by, dag=res.get("dag") if res.get("kind") == "revised" else None, cfg=cfg)
+            except dagedit.Refused as exc:
+                outcome.update(kind="failed", why=str(exc))
+                print("REVISE FAILED: %s" % exc)
+                return 1
+            if lock is not None:
+                drop_cases(cfg, ident)
+        finally:
+            if lock is not None:
+                os.close(lock)
         outcome.update(kind="ready", note=res.get("note") or "")
         print("READY AGAIN after your decision: %s" % (res.get("note") or ""))
         dagedit.print_place_hint(pool.snapshot(), ident)
@@ -1054,8 +1223,8 @@ def _revise(cfg, pool, ident, source, reason, via, by, cur, outcome):
             outcome.update(kind="failed", why=str(exc))
             print("REVISE FAILED: %s" % exc)
             return 1
-        if res.get("cases_wrong") and (pool.snapshot().tickets.get(str(ident)) or {}).get("state") != "running":
-            drop_cases(cfg, ident)       # a running ticket's issuer drops them once its agents stopped
+        if res.get("cases_wrong"):
+            drop_unless_issued(cfg, pool, ident)
         outcome.update(kind="revised", note=res.get("note") or "")
         print("REVISED: %s\nChanged: %s%s" % (res.get("note") or "", ", ".join(sorted(changes)) or "nothing",
               "\nThe verifier's cases were judged wrong; they are written again next round."

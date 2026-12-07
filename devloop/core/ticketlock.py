@@ -14,10 +14,15 @@ One auto_fixer per group (#70) uses the same kind of lock on <worktrees>/locks/f
 the fixer holds it from its start until it exits and refuses to run while another holds it; the
 controller treats a held lock as a live fixer of that group whatever the group's job stamp says,
 and starts no fixer for the group while it is held.
+
+take and take_keeper try for about a second (TRIES tenths) before they give up: the controller's
+held() probe holds the lock for a moment, and a process starting right then must not take that for
+a live holder (U2). held() and the other probes try once.
 """
 
 import fcntl
 import os
+import time
 
 from . import osx
 
@@ -32,6 +37,9 @@ def keeper_path(cfg):
 
 def fixer_path(cfg, gid):
     return os.path.join(cfg.worktree_root, "locks", "fixer-%s.lock" % gid)
+
+
+TRIES = 10
 
 
 def _take(p, what):
@@ -51,6 +59,15 @@ def _take(p, what):
     return fd
 
 
+def _take_waiting(p, what):
+    for k in range(TRIES):
+        fd = _take(p, what)
+        if fd is not None or k == TRIES - 1:
+            return fd
+        time.sleep(0.1)
+    return None
+
+
 def _held(fd):
     if fd is None:
         return True
@@ -60,24 +77,25 @@ def _held(fd):
 
 def take(cfg, ident):
     """The held lock's fd (keep it open for as long as the lock must hold), or None when another
-    open file description holds it."""
-    return _take(path(cfg, ident), "issuer")
+    open file description still holds it after TRIES tenths of a second."""
+    return _take_waiting(path(cfg, ident), "issuer")
 
 
 def held(cfg, ident):
-    """True when someone else holds the lock. Takes it for a moment when free (and drops it at
-    once), so never call it for a ticket whose issuer is being started right now."""
-    return _held(take(cfg, ident))
+    """True when someone else holds the lock (one try). Takes it for a moment when free (and drops
+    it at once), so never call it for a ticket whose issuer is being started right now."""
+    return _held(_take(path(cfg, ident), "issuer"))
 
 
 def take_keeper(cfg):
-    """The project's memory_keeper lock: its fd, or None when another keeper holds it."""
-    return _take(keeper_path(cfg), "memory_keeper")
+    """The project's memory_keeper lock: its fd, or None when another keeper still holds it after
+    TRIES tenths of a second."""
+    return _take_waiting(keeper_path(cfg), "memory_keeper")
 
 
 def keeper_held(cfg):
-    """True when a memory_keeper holds the project's keeper lock (taken for a moment when free)."""
-    return _held(take_keeper(cfg))
+    """True when a memory_keeper holds the project's keeper lock (one try; taken for a moment when free)."""
+    return _held(_take(keeper_path(cfg), "memory_keeper"))
 
 
 def take_fixer(cfg, gid):
