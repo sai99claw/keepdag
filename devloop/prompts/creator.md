@@ -49,6 +49,13 @@ which trade-off the user prefers). Hand in a question; the main session asks the
   "tests/test_x.py::TestY::test_z", "acceptance": "the acceptance item, copied as written, that
   redefines it", "old": "the old value it asserts"}]`. The worker updates those tests with the
   change, and a fixer may update them if one is missed. Leave it out when nothing asserts the old value.
+  This is checked: when an acceptance item changes a quoted value from an old one (`` `a` `` to
+  `` `b` ``, `b` instead of `a`, replaces / removes / no longer `a`, 「a」改成「b」, 不再出現「a」, and
+  every "old" above), devloop greps the project's test files for the old value, and every file
+  that contains it must be in `updates_tests` or in `updates_tests_declined`:
+  `[{"path": "tests/test_x.py", "why": "why it keeps passing with the change"}]` (it grants nothing).
+  A file in neither returns the hand-in to you with the list. Old values include DOM ids, data
+  attributes and exact texts.
 - Documentation (README and other .md files) is not tested: no acceptance item or test_plan entry asserts documentation text.
 - Acceptance and test_plan never ask the worker or the verifier to run the full suite: the full suite is the regression's.
   The worker runs only the verifier's cases, its own unit tests and the base set.

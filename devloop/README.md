@@ -977,8 +977,9 @@ ticket (`group gK is stuck`); `tickets ready gN` drops `fixer_decision`.
 A controller stopped with SIGTERM or SIGINT leaves its issuers, regressions, fixers and release jobs
 running, and the next controller adopts them (#124). An issuer holds a BSD flock on
 `<worktrees>/locks/issuer-<N>.lock` (never deleted or replaced) from before its claim until it
-exits; a second `ticket_issuer.py --id N` while it is held exits 2 with one line naming the lock
-and changes nothing. The controller treats a held lock as a live issuer whatever the stamp says:
+exits; a second `ticket_issuer.py --id N` that still finds it held after about a second (ten
+tries a tenth of a second apart, `core/ticketlock.py` `take`: the controller's probe holds it only
+for a moment, U2) exits 2 with one line naming the lock and changes nothing. The controller treats a held lock as a live issuer whatever the stamp says:
 it neither releases a running ticket nor dispatches a ready one while another process holds its
 lock (#130). One fixer per group (#70): auto_fixer.py holds `<worktrees>/locks/fixer-<gid>.lock` the
 same way from its start until it exits; a second fixer of the group exits 5 at once and writes
@@ -1945,6 +1946,17 @@ Platform notes:
   its ticket and updates those tests with its change without listing them in `tests_changed`; a
   fixer of the group may update them too (#58, the fix round check above). `actl tickets show N`
   prints it with the rest of the ticket.
+- Old values: when a new ticket's acceptance changes a quoted literal (`x`, "x", “x”, 「x」,
+  『x』) from an old value (the words around it say so: "instead of", "rather than", "replaces",
+  "no longer", "removes", "(was …)", "`a` to `b`", "`a` -> `b`", "`a` is replaced/removed",
+  取代, 不再, 原本, 原來, 舊, 拿掉, 刪除, 移除, 「a」改成/換成/變成「b」; a value under three characters
+  or without a letter or digit is skipped), and for every `updates_tests` "old",
+  `ticket_creator.check_new` runs `git grep -lF` for the value in the project's tracked tree and
+  keeps the test files (`is_test_path` with the project's test roots). Each must be in the ticket's
+  `updates_tests` or in `updates_tests_declined` (`[{"path": test file, "why": why it keeps
+  passing}]`, both non-empty; it grants nothing); otherwise the hand-in is refused like any invalid
+  one, one sentence per old value naming at most 20 files (the rest counted), and the opener's one
+  retry gets them. A revision is not checked this way.
 - The worker runs the verifier's cases, its own unit tests and the base set (`devloop.base_tests`,
   default `tests.unittest.base`) before handing in; the full suite is the regression's.
 - Before merging, the issuer runs, in one test slot, the verifier's cases and then the worker's unit
@@ -2323,7 +2335,7 @@ edit memory; a hand-in may carry `"lessons": [{"layer", "text"}]`, which the scr
 There is no size cap (D-108): the contract tells the consolidator to keep a line only when its value to those readers is worth what it costs them, to keep a rare line whose mistake is expensive, to order by importance and to merge and sharpen. It is also given the prompt files of the file's readers (`prompts/<role>.md`; the creator's are `creator.md` and `reviser.md`), so it sees what the prompt already says.
 What belongs in which layer, and the scope of each memory file (a role file by that role's card, the first section of its prompt; the model and project files), is written once, in `prompts/consolidator.md` (D-112: role = how this role works on this project, project = design reasons and invariants every role needs). A line outside the file's scope is moved, not kept or dropped: the hand-in's `"moved": [{"layer", "name", "text"}]` entries (checked like lessons: a known layer, a role of the known roles, a non-empty text, not the file itself, at most 50) are queued in `memory/inbox/` as lessons for that file, their source naming the consolidation.
 `devloop.memory_reweigh_days` (default 14; null = off): a file not consolidated for that many days (a file never consolidated: since its modification time) is due even with no lesson waiting, and the keeper re-weighs it as it stands. The keeper may start while a group's regression runs; only one keeper at a time, a memory shortage (`min_free_memory_gib`) or a pending #227 restart hold it back.
-One keeper per project (#49): the keeper holds the flock `<worktrees>/memory-keeper.lock` from its start until it exits and refuses to run (exit 2) while another keeper holds it. The controller records the keeper it starts in `memory/state.json` `job` (with its stamp); a restarted controller adopts the recorded keeper while its stamp is alive or the lock is held (a stamp can read dead while the process lives, e.g. a changed hostname or boot id), clears the record only when both say it is gone, and starts no keeper while any keeper holds the lock. A keeper whose record was cleared or now names another keeper notices at its next wait step (each `devloop.poll_seconds` of a quota wait) and exits 5, stopping its agent and writing nothing. A consolidator chain parked only by `no_credit` or `needs_login` records is not waited for: the keeper records the attempt as failed (`parked` lists the records) and exits 3, the lessons stay and the controller tries again after the usual 24 hours. Keepers started by an older devloop hold no lock and do not check the record: stop them by hand once (`ps` shows `memory_keeper.py` with ppid 1).
+One keeper per project (#49): the keeper holds the flock `<worktrees>/memory-keeper.lock` from its start until it exits and refuses to run (exit 2) while another keeper still holds it after about a second of tries. The controller records the keeper it starts in `memory/state.json` `job` (with its stamp); a restarted controller adopts the recorded keeper while its stamp is alive or the lock is held (a stamp can read dead while the process lives, e.g. a changed hostname or boot id), clears the record only when both say it is gone, and starts no keeper while any keeper holds the lock. A keeper whose record was cleared or now names another keeper notices at its next wait step (each `devloop.poll_seconds` of a quota wait) and exits 5, stopping its agent and writing nothing. A consolidator chain parked only by `no_credit` or `needs_login` records is not waited for: the keeper records the attempt as failed (`parked` lists the records) and exits 3, the lessons stay and the controller tries again after the usual 24 hours. Keepers started by an older devloop hold no lock and do not check the record: stop them by hand once (`ps` shows `memory_keeper.py` with ppid 1).
 A consolidation commit is no code change: when main moved only in the memory folder (a path inside the project root), landing merges main in without a second regression, whatever `no_reverify_paths` says; and when KeepDAG's HEAD moved only in `memory/` (or the memory folder inside it), the controller takes the new sha as its own instead of beginning the #227 restart. Since D-109 the local repository is gitignored and main never carries a memory commit, so these two rules no longer fire for it (they stay, harmless); a seed edit in KeepDAG's `memory/` still counts for the #227 rule.
 `tickets.py init` (and the first use) seeds the
 folder with the files it lacks, never overwriting: a role or model file starts as KeepDAG's
@@ -2681,7 +2693,17 @@ The release runs in a checkout of the landing commit and should leave its tracke
   code already reached its target while its 'merged' write was lost (`core/merged.py` `in_target`)
   is refused cancel and ready with the same sentences (`core/pool.py` `frozen_refusal`, one
   function for `tickets.py ready|cancel N` and every user answer); the issuer's stuck write on
-  such a ticket writes 'merged' instead (D-126 re-review item 2).
+  such a ticket writes 'merged' instead (D-126 re-review item 2). A worker's, verifier's or red
+  check's revision (`apply_revised`) is refused the same way, and any revision (that one or a
+  user's) is refused when it would make the ticket fail a check a new ticket passes (U9; a check
+  the ticket already failed before the revision is not held against it): `REVISE FAILED`, nothing
+  written.
+- **Thrown-out cases** (`cases_wrong`): the opener drops t/<N>-cases (kept under
+  `refs/devloop/dropped/t<N>-cases-thrown-<n>`) only while it holds the ticket's issuer lock, so no
+  issuer starts between the revision and the drop (F-03). A user answer takes the lock before its
+  ready write and fails (`REVISE FAILED`, exit 1, nothing written) when an issuer still holds it;
+  another revision leaves the drop to the issuer when the ticket is running or its lock is held
+  (the issuer drops them once its agents stopped or at its next round start).
 - **Pages**: a decision or env page may carry `question` (one line, at most 200 characters),
   `options` and `recommendation` (one line, the reason for the recommendation), all three or none
   (`core/pages.py`). Each option is `{action, note, consequence}`; there are 2-4 of them, or exactly
