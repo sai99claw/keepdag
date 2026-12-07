@@ -137,13 +137,7 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
     def memory_short(self):
         """#145: the available bytes when they are below devloop.min_free_memory_gib, else None.
         An unknown reading or a null setting is never short. Reads the machine each call."""
-        gib = self.cfg.values.get("min_free_memory_gib")
-        if gib is None:
-            return None
-        avail = host.memory_available()
-        if avail is None or avail >= gib * GIB:
-            return None
-        return avail
+        return host.short_memory(self.cfg)
 
     def check_home(self):
         """#227: begin the restart (once) when KeepDAG's HEAD moved from the sha recorded at

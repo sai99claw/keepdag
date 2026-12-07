@@ -300,6 +300,7 @@ before it is out of quota or parked. In depth:
 | `devloop.regression_exclusive` | bool | `false` | A regression takes the whole machine. Needs `machine_slots`. |
 | `devloop.slot_wait_seconds` | int? | `3600` | Longest wait for a machine slot; null = no limit. |
 | `devloop.min_free_memory_gib` | number? | `1` | Below this much free memory no new agent or regression starts; null = off. |
+| `devloop.max_load_per_cpu` | number? | null = off | `core/host.pressure()` reports pressure when load1 / cpus is above this; null = no load check. Memory pressure uses `min_free_memory_gib`. Nothing else reads it yet (#89). |
 | `devloop.host_sample_seconds` | int? | `60` | Machine samples for the dashboard every N seconds; null = off. |
 | `devloop.max_unmeasured_red_checks` | int | `2` | Red checks in a row that could not run before the ticket stops as `env`. |
 | `devloop.max_same_red_checks` | int | `2` | Same red-check rejection this many rounds in a row sends the ticket to the opener. |
