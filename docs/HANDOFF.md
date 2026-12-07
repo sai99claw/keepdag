@@ -1039,3 +1039,8 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 給 T 觀察：開題者「舊值測試」檢查的誤判率(T 舊票 39/823 會被標出)。誤判多就放寬字詞模式。
 - 還沒做(第三波):L2 發版歸屬(F-01、F-07)、L6 其餘(D-148 第 5 點「先跑案例、綠了才覆核」、F-18b、U5、F-13、U1、F-14b)、L8 文件漂移(CLAUDE.md「發版失敗不重試」改成 D-122 的說法、U8)。計畫:`scratchpad/neon/plan.md` 與 `addendum.md`(可能被清；要點已在 D-148/D-149)。
 - 本機 `.claude/worktrees/agent-*` 是這個 session 的 agent worktree,內容都已合入 main;被 harness 鎖住，session 結束後可 `git worktree remove -f -f` 清掉。
+
+## 2026-12-07 第三波(L2 L6 其餘 L8)直接模式合入：稽核計畫做完
+- 內容見 D-150。Neon 稽核與 T 的需求，計畫裡要做的都做完了；計畫判定不做的(F-17、F-19a/b、U3、U7、F-02 完整隔離)沒做，理由在 `scratchpad/neon/plan.md` 第 6 節(可能被清)。
+- 還開著:#47(T11 原始症狀與幾個負載 flake 沒重現，等下次紅了看新的卡住文字)、#48(stable 階段其餘開關，沒排)。
+- 已知取捨：開題者「舊值測試」檢查會誤判(T 舊票 39/823),請 T 回報；reviewer 退件但 worker 沒改動時，下一輪仍會在同一個 HEAD 重跑案例(沒做跳過)。
