@@ -2462,8 +2462,14 @@ that says whether the machine is under pressure: None when calm, else one senten
 above `max_load_per_cpu`, and/or available memory below `min_free_memory_gib`; an unknown reading or a
 null setting is never pressure). `core/host.wait_calm(cfg, deadline)` polls it every 15 seconds and
 returns None once calm, or the last sentence when `time.time()` reaches `deadline`. The controller's
-memory hold uses the same memory comparison (`host.short_memory`). Nothing waits on the load limit
-yet: later changes make a project's own regression, release and test runs wait for calm.
+memory hold uses the same memory comparison (`host.short_memory`). A release waits
+for calm too, only when `max_load_per_cpu` is set: before its command starts (up to
+`regression_timeout_seconds`; then it is not started, the failure text says why and who else runs, and
+it is not an `rc 1`), and, after an rc 1, between opening the fix ticket (D-122 #3 order is kept) and
+the run once more when the failed run's ledger row recorded pressure. Each ledger row of
+`runs/release/<gid>/attempts.jsonl` also carries `host` (a host sample at its end), `pressure` and
+`others` (`machine.others_line()`); the fix ticket's request names the pressure and who else ran.
+Waiting on the load limit for regression and test runs comes with other changes.
 
 ## Dashboard
 

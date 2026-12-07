@@ -2,8 +2,9 @@
 pool's release is paused, and what its result leads to (a page, a fix ticket, one re-run)."""
 
 import os
+import time
 
-from core import chain, osx, pages, release, release_pause
+from core import chain, host, machine, osx, pages, release, release_pause
 from core import dag as dagmod
 from core.pool import event, page_in
 
@@ -251,6 +252,8 @@ class ReleaseMixin:
             if mark == RECLAIMED:
                 return
             if mark is None:
+                if self.cfg.values.get("max_load_per_cpu") is not None and self.pressure_of(gid) is not None:
+                    host.wait_calm(self.cfg, time.time() + self.cfg.regression_timeout_seconds)
                 self.start_release(gid, sha, ids, rerun=rerun)
             else:
                 self.release_held(gid, sha, ids, mark, first, release.with_checkout(
@@ -300,6 +303,10 @@ class ReleaseMixin:
             page_in(tx, kind, gid, with_flaky(text, grp, fix), **ask)
         self.pool.update(change, "group %s: release %s" % (gid, "ok" if released else "failed"))
 
+    def pressure_of(self, gid):
+        """The pressure sentence the group's last ledger row recorded (None = calm or no row)."""
+        return (release.last_attempt(release.attempts_path(self.cfg, gid)) or {}).get("pressure")
+
     def release_fix(self, g, sha, rel_log, rel_text):
         """Issue #1: the release exited 1 (the product failed a check). Unless a fix ticket for a
         release is still open, the opener opens one (the caller then runs the release once more on
@@ -314,12 +321,16 @@ class ReleaseMixin:
         if fix_open:
             line = "fix ticket already open: " + ", ".join("#" + i for i in fix_open)
         else:
+            pressure = self.pressure_of(gid)
+            others = machine.others_line()
             request = "\n".join([
                 "Release red at landing: group %s's release exited 1 (the product failed a check)." % gid,
                 "group: %s" % gid,
                 "sha: %s" % sha,
                 "tickets: %s" % ", ".join("#" + i for i in g.get("members") or [])]
-                + [line for line in [release.checkout_line(self.cfg, gid, sha)] if line is not None] + [
+                + [line for line in [release.checkout_line(self.cfg, gid, sha)] if line is not None]
+                + (["The machine was under pressure while it ran (%s), so this may be the load and not the "
+                    "product." % pressure + (" " + others if others else "")] if pressure else []) + [
                 release.failure_text(rel_log, rel_text),
                 "release log: %s (the next release run of this group replaces it)" % rel_log,
                 "Find the cause in the product (or its tests) and fix it so the release passes. Do not "

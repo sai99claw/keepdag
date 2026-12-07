@@ -34,7 +34,7 @@ import os
 import sys
 import time
 
-from . import inflight, logtail, machine, osx, slots, worktrees
+from . import host, inflight, logtail, machine, osx, slots, worktrees
 from .gitx import Git
 
 
@@ -280,6 +280,11 @@ def _run(cfg, group, sha, cmd):
     try:
         out_dir = os.path.abspath(cfg.runs_dir("release", gid))
         run_env = env(cfg, group, sha, out_dir)
+        why = wait_calm(cfg)
+        if why is not None:
+            with open(log, "a") as f:
+                f.write(why + "\n")
+            return False, why
         if cfg.machine_slots is not None:     # take_* decide whether this process needs anything
             hold, busy = _take(cfg, gid, sha, log, live_name)
             if hold is None:
@@ -329,12 +334,28 @@ def _run(cfg, group, sha, cmd):
             hold.release()
 
 
+def wait_calm(cfg):
+    """None when the release may start: devloop.max_load_per_cpu is null, or host.wait_calm saw the
+    machine calm within devloop.regression_timeout_seconds. Else the sentence saying it never got calm
+    (the pressure and who else runs); the release does not start."""
+    if cfg.values.get("max_load_per_cpu") is None:
+        return None
+    why = host.wait_calm(cfg, time.time() + cfg.regression_timeout_seconds)
+    if why is None:
+        return None
+    others = machine.others_line()
+    return "release not started: the machine stayed under pressure for %s s: %s%s" % (
+        cfg.regression_timeout_seconds, why, "\n" + others if others else "")
+
+
 def _record(cfg, gid, log, attempt):
     """Append this run's ledger row; rc None when the command never ran or was stopped."""
     stages = logtail.stages(log) or []
+    sample = host.sample(cfg)
     _append_attempt(attempts_path(cfg, gid), dict(
         attempt, ended=osx.now(), ok=attempt["rc"] == 0 and not attempt["timed_out"], stages=stages,
-        deployed=DEPLOYED_STAGE in stages,
+        deployed=DEPLOYED_STAGE in stages, host=sample, pressure=host.pressure(cfg, sample),
+        others=machine.others_line() or None,
         by={"prog": os.path.basename(sys.argv[0] or ""), "pid": os.getpid(), "host": osx.host()}))
 
 
