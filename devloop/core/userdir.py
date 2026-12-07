@@ -15,10 +15,21 @@ created or written.
 
 import os
 import pwd
+import re
 import sys
 
 NAME = ".keepdag"
 OLD_NAME = ".agent-control"     # D-128: the folder of the old project name, read only by migrate()
+
+OLD_VAR_PREFIX = "AC_"          # D-128: the environment variables of the old project name (doctor, testiface)
+NEW_VAR_PREFIX = "KEEPDAG_"     # what they are called now; no fallback
+OLD_VAR_RE = re.compile(r"\b" + OLD_VAR_PREFIX + r"[A-Z][A-Z0-9_]*\b")
+
+
+def renamed_var(name):
+    """The KEEPDAG_* name of an old variable name."""
+    return NEW_VAR_PREFIX + name[len(OLD_VAR_PREFIX):]
+
 
 WARNED_MARKER = ".old-folder-warned"    # T-j: the both-folders warning was printed; not printed again
 

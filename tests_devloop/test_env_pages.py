@@ -337,7 +337,7 @@ class DoctorLine(Case):
 
 class RealProbe(Case):
     """T-h / R5: a login page only after one real, minimal agent call in the same environment fails.
-    T's page 20261206T190450Z-env-login-agy_franksai: the project's availability row said
+    T's page 20261206T190450Z-env-login-agy_acct: the project's availability row said
     {"account": ..., "score": 0.08, "usable": true} (no "state": "ok", a quota score), the re-probe
     counted that as "not ok" and parked the account, although a minimal call worked."""
 

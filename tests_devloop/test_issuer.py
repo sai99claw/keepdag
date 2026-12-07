@@ -5235,7 +5235,7 @@ class GateBudgetsAndUnfinished(LoopCase):
 class AffectedLandedCaseFiles(LoopCase):
     """T-c / R1 (the issuer's earlier net): an existing acceptance-case file of another ticket that
     names what this ticket changed runs that ticket's recorded case ids in the affected run, even
-    when the project's `select` maps the case file only to guard modules (tabby_pool maps
+    when the project's `select` maps the case file only to guard modules (a downstream pool maps
     verify/*.py to test_load_time_clock / test_verify_api), so the stale case reaches the worker."""
 
     SELECT = ("import os, sys\n"

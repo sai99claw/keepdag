@@ -14,8 +14,8 @@ chain, a started group behind one not started when sequential, a group with runn
 tickets and no branch - and a warning row per warning), devloop.large_read_bytes and
 devloop.bash_max_output with what each agent CLI gets (#71), the devloop.availability probe run once (#53: its row count, or a warning
 with why it failed), how a login failure is re-probed (#79: one info row, probe or minimal call per chain
-command, or off), a warning per file that still reads an AC_* variable (#80) and for the old
-~/.agent-control folder (T-j), an info row per open group whose integration branch's board/config.json differs
+command, or off), a warning per file that still reads a variable of the old project name (#80) and for the old
+per-user folder (T-j), an info row per open group whose integration branch's board/config.json differs
 from the project's in a setting that says how things run (#76: the project's is in force), a warning when the pool
 lies inside KeepDAG's checkout with no remote (#226), and a warning when the project's test
 files are not test files under its tests config (#50), the test tooling agents are given
@@ -246,8 +246,8 @@ def login_probe_rows(root, probed=None):
 
 
 def legacy_name_rows(root):
-    """#80, T-j: a warning per file (board/config.json, the scripts tests.* names) that mentions an AC_*
-    variable, which D-128 renamed KEEPDAG_* with no fallback; one for the old ~/.agent-control folder
+    """#80, T-j: a warning per file (board/config.json, the scripts tests.* names) that mentions a variable
+    of the old project name, which D-128 renamed KEEPDAG_* with no fallback; one for the old per-user folder
     that still sits beside ~/.keepdag (the stderr warning is given once, this row every time)."""
     rows = []
     try:
@@ -256,7 +256,7 @@ def legacy_name_rows(root):
         conf = {}
     for rel, names in testiface.legacy_names(root, conf):
         rows.append(("warning", "%s reads %s, which D-128 renamed %s: no fallback, so the value is unset" % (
-            rel, ", ".join(names), ", ".join(n.replace("AC_", "KEEPDAG_", 1) for n in names)),
+            rel, ", ".join(names), ", ".join(userdir.renamed_var(n) for n in names)),
             "rename them (docs/MIGRATING-TO-KEEPDAG.md lists every name)"))
     old = userdir.stale_old_folder()
     if old:

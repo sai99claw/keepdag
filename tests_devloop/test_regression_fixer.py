@@ -1636,13 +1636,13 @@ class T81Acceptance(LoopCase):
         # the page text is as today
         self.assertEqual(row["text"], "group g1: the fixer needs your decision: %s" % hand["text"])
 
-    def test_item1_bad_option_set_is_dropped_with_a_line(self):
+    def test_item1_bad_option_set_is_repaired_with_a_line(self):
+        # T-d / cluster D: a bad option is repaired (valid ones kept, defaults appended), not dropped.
         row, hand = self.stuck_on("decision_bad_options")
         self.assertEqual(hand["options"][2]["action"], "revise")
-        for key in self.KEYS:
-            self.assertNotIn(key, row)
+        self.assertNotIn(hand["options"][2], row.get("options") or [])   # #81: the bad one never reaches the page
         self.assertIn(hand["text"], row["text"])
-        self.assertIn("(options dropped:", row["text"])
+        self.assertIn("(options repaired:", row["text"])
 
     def test_item2_rejected_web_note_page_carries_one_ack(self):
         self.add(1)

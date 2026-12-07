@@ -99,6 +99,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import status  # noqa: E402  reports_dir, the D-019 row shape, ENV_SUSPECT_RC
 import testids  # noqa: E402  the one "id covers id" rule (dotted and pytest `::` ids)
+sys.path.append(os.path.join(os.path.dirname(HERE), "devloop"))
+from core import userdir  # noqa: E402  the old names of D-128 live only there
 
 event = status.event
 
@@ -416,13 +418,13 @@ def covers(passed, got):
     return testids.ids_overlap(passed, got)
 
 
-LEGACY_RE = re.compile(r"\bAC_[A-Z][A-Z0-9_]*\b")      # D-128: the names before KEEPDAG_*, no fallback (#80)
+LEGACY_RE = userdir.OLD_VAR_RE      # D-128: the names before KEEPDAG_*, no fallback (#80)
 SCRIPT_RE = re.compile(r"[\w./-]+\.(?:sh|py|js|mjs|rb|ts)\b")
 SCAN_LIMIT = 1 << 20
 
 
 def legacy_names(root, conf):
-    """#80: [(path relative to root, [AC_* names it mentions])] for board/config.json and the script
+    """#80: [(path relative to root, [old-name variables it mentions])] for board/config.json and the script
     files the tests.* command strings name (and the scripts those name, two levels), as `actl
     doctor` and the "result.json missing" hint read them. Unreadable files are skipped."""
     seen, found, queue = set(), [], [("board/config.json", 0)]
@@ -454,11 +456,12 @@ def legacy_names(root, conf):
 
 
 def legacy_hint(root, conf):
-    """The sentence added to "result.json missing" when an adapter script reads AC_TEST_OUT, else ""."""
+    """The sentence added to "result.json missing" when an adapter script reads the old TEST_OUT variable, else ""."""
+    old = userdir.OLD_VAR_PREFIX + "TEST_OUT"
     for rel, names in legacy_names(root, conf):
-        if "AC_TEST_OUT" in names:
-            return ("; %s reads AC_TEST_OUT, which D-128 renamed KEEPDAG_TEST_OUT with no fallback "
-                    "(docs/MIGRATING-TO-KEEPDAG.md)" % rel)
+        if old in names:
+            return ("; %s reads %s, which D-128 renamed %s with no fallback "
+                    "(docs/MIGRATING-TO-KEEPDAG.md)" % (rel, old, userdir.renamed_var(old)))
     return ""
 
 

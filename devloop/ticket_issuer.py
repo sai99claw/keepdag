@@ -1864,7 +1864,7 @@ class Issuer:
         """(ids, paths): the recorded case ids (`cases.run`) of the other tickets whose acceptance
         cases (T<n>Acceptance) are in `paths`, and the paths that gave some. The project's `select`
         maps a changed test file to the tests guarding it, which need not be the file's own cases
-        (tabby_pool maps verify/*.py to its guard modules), so an old case naming what this ticket
+        (a downstream pool maps verify/*.py to its guard modules), so an old case naming what this ticket
         changed would not run before the merge (T-c)."""
         snap = self.pool.snapshot()
         ids, covered = [], []

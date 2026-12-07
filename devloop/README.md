@@ -1157,10 +1157,10 @@ under `reports_dir`, or the caller's when it is empty), lists the files nothing 
 exits 3 when no test maps at all. The group regression itself runs `tests.full`, which has no
 selection: this is the narrowest run that still covers the files.
 
-If a test command's `result.json` is missing and a script it names reads `AC_TEST_OUT`, the
-unmeasured line says so (D-128 renamed the variable `KEEPDAG_TEST_OUT` and keeps no fallback, #80);
+If a test command's `result.json` is missing and a script it names reads the old `TEST_OUT` variable, the
+unmeasured line says so (D-128 renamed it `KEEPDAG_TEST_OUT` and keeps no fallback, #80);
 `actl doctor` warns for every file (board/config.json, the scripts `tests.*` names) that still reads
-an `AC_*` name, and for the old `~/.agent-control` folder while it sits beside `~/.keepdag` (the
+a variable of the old project name, and for the old per-user folder while it sits beside `~/.keepdag` (the old names are in docs/MIGRATING-TO-KEEPDAG.md; the
 stderr warning of the first command is given once, marker `~/.keepdag/.old-folder-warned`).
 
 ### Test files
