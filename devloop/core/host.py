@@ -19,13 +19,13 @@ import sys
 import threading
 import time
 
-from . import config, osx, slots
+from . import config, machine, osx, slots
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"      # the pool's format (osx.now)
 KEEP_SECONDS = 7 * 86400                 # lines kept
 PRUNE_AFTER_SECONDS = 8 * 86400          # the first line this old (or unreadable) triggers a rewrite
 KEYS = ("at", "host", "load1", "load5", "cpus", "mem_available", "disk_free", "agents",
-        "slots_used", "slots")
+        "slots_used", "slots", "runs")
 
 _hostinfo = None
 
@@ -166,6 +166,7 @@ def sample(cfg, now=None):
         "agents": agents_running(),
         "slots_used": slots_in_use(cfg) if slot_count is not None else None,
         "slots": slot_count,
+        "runs": [{"project": d.get("project"), "what": d.get("what")} for d in machine.others()],
     }
 
 

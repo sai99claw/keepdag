@@ -25,7 +25,7 @@ import os
 import sys
 import time
 
-from . import inflight, logtail, osx, slots, worktrees
+from . import inflight, logtail, machine, osx, slots, worktrees
 from .gitx import Git
 
 
@@ -193,7 +193,7 @@ def _run(cfg, group, sha, cmd):
         os.remove(checked)
     except OSError:
         pass
-    hold = None
+    hold, presence = None, machine.Registration()
     try:
         out_dir = os.path.abspath(cfg.runs_dir("release", gid))
         run_env = env(cfg, group, sha, out_dir)
@@ -211,6 +211,8 @@ def _run(cfg, group, sha, cmd):
             _copy_setup_log(cfg, tree, log, ok=False)
             raise
         _copy_setup_log(cfg, tree, log, ok=True)
+        presence = machine.register(cfg.name, "release")
+        run_env.update({machine.RUN_ENV: presence.path} if presence.path else {})
         proc = osx.spawn(["sh", "-c", cmd], cwd=tree, env=run_env, log_path=log)
         try:
             inflight.put(cfg, live_name, {
@@ -236,6 +238,7 @@ def _run(cfg, group, sha, cmd):
             repo.remove_worktree(tree)
         except osx.OSFailure:
             pass
+        presence.release()
         if hold is not None:
             hold.release()
 

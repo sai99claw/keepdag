@@ -85,6 +85,12 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hostinfo import available_bytes, read_text, run_tool, vm_stat_bytes  # noqa: E402,F401
+_DEVLOOP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "devloop")
+sys.path.append(_DEVLOOP)
+from core import machine  # noqa: E402  presence (#88)
+sys.path.remove(_DEVLOOP)
+for _name in [n for n in sys.modules if n == "core" or n.startswith("core.")]:
+    del sys.modules[_name]      # a project under test may have its own `core`
 import status  # noqa: E402  D-019 row shape, the declared-row parser, event (config / roots)
 import testids  # noqa: E402  the one "id covers id" rule (dotted and pytest `::` ids)
 
@@ -1075,9 +1081,12 @@ def cmd_run(args):
     # Every thread's stack on fd 2 at SIGUSR1 (a shard's console.txt: its parent signals it
     # before stopping it for time), registered before any test module loads.
     faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True)
+    registered = machine.Registration() if args.shard else machine.register(
+        os.path.basename(os.environ.get("KEEPDAG_ROOT") or root), "tests " + args.command)
     try:
         return run_command(args, root, conf, dirs, out_dir, log_name)
     finally:
+        registered.release()
         faulthandler.cancel_dump_traceback_later()
         faulthandler.unregister(signal.SIGUSR1)
 

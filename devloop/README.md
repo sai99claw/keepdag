@@ -1359,6 +1359,22 @@ machine is not free in time) and its run gets `regression_timeout_seconds` from 
 holds a share of `slots/tests`; `regression_exclusive` decides only whether this project's
 regressions and releases take the whole machine.
 
+## Machine presence
+
+Every project on the machine can see which runs are going, whether or not it holds a slot (#88). A run
+declares itself with `core/machine.register(project, what)`: a file `<machine folder>/runs/<id>.json`
+(`pid`, `host`, `project`, `what`, `started`, `cwd`) that its owner keeps a `flock` on until it ends; a
+file nobody locks belongs to a dead owner and is removed the next time anyone lists. Registering
+never waits and never refuses (a machine folder that cannot be written only loses the record), and
+it blocks nothing: `machine_slots` null still passes freely, and no run waits because of another
+project's registration. The places that register: `scripts/testiface.py` for `quick`, `run`, `full`
+and `regression` (`what` = `tests <command>`), `scripts/adapter-unittest.py full` / `run` when run
+directly (not its `--shard` children), `regression.py` (`regression`) and a release command
+(`release`). A run nested in a registered one (the environment names it in `KEEPDAG_MACHINE_RUN`)
+adds nothing. `core/machine.others()` lists the live registrations of other runs and
+`others_line()` says them in one sentence ("" when none); the host sample's `runs` field carries
+them to the board's host tab.
+
 ## Time limits
 
 Each limit, its key and its default:
@@ -2417,7 +2433,7 @@ average, null when unavailable), `cpus`, `mem_available` (bytes: cgroup limit mi
 `MemAvailable`, else macOS `vm_stat` - the unittest adapter's function in `scripts/hostinfo.py`, with
 its `KEEPDAG_CGROUP_ROOT` / `KEEPDAG_MEMINFO` / `KEEPDAG_VM_STAT` / `KEEPDAG_SYSCTL` overrides; null when unknown),
 `disk_free` (bytes free on the worktree root's filesystem), `agents`, `slots_used` and `slots`
-(`devloop.machine_slots`; both null when that is null). `agents` is the number of distinct
+(`devloop.machine_slots`; both null when that is null) and `runs` (the other registered runs on the machine, `[{project, what}]`; see Machine presence). `agents` is the number of distinct
 `DEVLOOP_RUN_DIR` values among processes whose environment has `DEVLOOP_ROLE` (from
 `/proc/<pid>/environ`, or `ps -A -E -ww -o command=` where there is no `/proc`; null when `ps` fails).
 `slots_used` probes each slot file with a non-blocking `LOCK_EX` on a fresh fd closed at once: a slot
