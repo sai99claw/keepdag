@@ -1,8 +1,8 @@
 """logtail : read the end of a log the way the board and the release-failed pages do.
 
 lines() reads at most the last TAIL_BYTES of a file; tail() is its last lines as one text;
-stage() is the text after the last 'devloop-stage:' line a release printed; has_stage() says
-whether any such line of the whole file names a given stage.
+stages() is the text after each 'devloop-stage:' line of the whole file in the order printed; stage()
+is the last of them and has_stage() says whether any of them is a given stage.
 """
 
 import os
@@ -33,25 +33,29 @@ def tail(path, count):
     return "\n".join(got[-count:]) if got else ""
 
 
-def stage(path):
-    """The text after 'devloop-stage:' on the log's last line that starts with it; None when there is none."""
-    for line in reversed(lines(path) or []):
-        if line.startswith(STAGE_MARK):
-            return line[len(STAGE_MARK):].strip()
-    return None
-
-
-def has_stage(path, text):
-    """True when some line of the whole file starts with STAGE_MARK and the rest of it, stripped,
-    is exactly `text`; False when none does or the file cannot be read."""
+def stages(path):
+    """The text after 'devloop-stage:', stripped, of every line of the whole file that starts with it,
+    in file order; None when the file cannot be read."""
     if not isinstance(path, str) or not path:
-        return False
+        return None
+    out = []
     try:
         with open(path, "rb") as fh:
             for raw in fh:
                 line = raw.decode("utf-8", "replace").rstrip("\r\n")
-                if line.startswith(STAGE_MARK) and line[len(STAGE_MARK):].strip() == text:
-                    return True
+                if line.startswith(STAGE_MARK):
+                    out.append(line[len(STAGE_MARK):].strip())
     except OSError:
-        return False
-    return False
+        return None
+    return out
+
+
+def stage(path):
+    """The last of stages(); None when there is none or the file cannot be read."""
+    got = stages(path)
+    return got[-1] if got else None
+
+
+def has_stage(path, text):
+    """True when stages() has `text`; False when it does not or the file cannot be read."""
+    return text in (stages(path) or [])

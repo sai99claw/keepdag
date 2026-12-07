@@ -16,11 +16,20 @@ stderr interleaved, also what was printed before a timeout) is kept in
 After the command ended (exit or timeout stop) and before the checkout is removed, run() writes what
 `git status --porcelain --untracked-files=no` reports there to <worktrees>/runs/release/<group>.checkout.json
 (checkout_path); checkout_line() turns it into the line release pages carry.
+Every _run appends one row to the group's ledger <DEVLOOP_RELEASE_DIR>/attempts.jsonl (attempts_path;
+never rewritten): {sha, started, ended, ran, rc, timed_out, ok, stages, deployed, by}, stages being the
+'devloop-stage:' lines of that run's log in order and ran whether the command was started. When the
+ledger's last row with ran is the same sha, failed,
+printed a stage and has no deployed stage, env() adds DEVLOOP_RELEASE_RESUME (its last stage) and
+DEVLOOP_RELEASE_DONE (the stages before it, comma separated); the project's command decides what it
+skips. failure_text() and deployed() read the ledger's last row, so they still answer after the next
+run replaced the log.
 One release runs per project at a time: run() first takes the flock <worktrees>/release.lock
 (lock_path; osx.PidLock), waiting at most devloop.release_timeout_seconds, before it touches the log,
 the checkout record or the worktree, and holds it until it returns.
 """
 
+import json
 import os
 import sys
 import time
@@ -90,12 +99,77 @@ def with_checkout(text, cfg, gid, sha):
     return first + "\n" + line + (sep + rest if sep else "")
 
 
+ATTEMPTS = "attempts.jsonl"
+RESUME_ENV, DONE_ENV = "DEVLOOP_RELEASE_RESUME", "DEVLOOP_RELEASE_DONE"
+
+
+def attempts_path(cfg, gid):
+    """Absolute path of the group's release ledger: one row per run, appended, never rewritten."""
+    return os.path.abspath(os.path.join(cfg.worktree_root, "runs", "release", gid, ATTEMPTS))
+
+
+def _attempts_of(log):
+    """The ledger beside a release log: <runs>/release/<gid>.log -> <runs>/release/<gid>/attempts.jsonl."""
+    return os.path.join(os.path.splitext(log)[0], ATTEMPTS) if isinstance(log, str) and log else None
+
+
+def last_attempt(path, ran=False):
+    """The ledger's last row as a dict (with `ran`, the last whose command was started); None when
+    there is none or the ledger cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            rows = fh.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError):
+        return None
+    for line in reversed(rows):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and (row.get("ran") or not ran):
+            return row
+    return None
+
+
+def _append_attempt(path, row):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        print("release: cannot write %s: %s" % (path, exc), file=sys.stderr)
+
+
+def resume_from(row, sha):
+    """(resume, done) for a run at `sha` after the ledger row `row`: the stage the failed run of the
+    same sha printed last and the ones it printed before it (comma separated, each once); (None, None)
+    when `row` is another sha, ok, deployed, or printed no stage."""
+    if not isinstance(row, dict) or row.get("sha") != sha or row.get("ok") is not False or row.get("deployed"):
+        return None, None
+    stages = [s for s in row.get("stages") or [] if isinstance(s, str) and s]
+    if not stages:
+        return None, None
+    resume, done = stages[-1], []
+    for s in stages[:-1]:
+        if s != resume and s not in done:
+            done.append(s)
+    return resume, ",".join(done)
+
+
 def env(cfg, group, sha, out_dir=None):
-    """The release command's environment."""
-    return cfg.env(DEVLOOP_RELEASE_SHA=sha, DEVLOOP_GROUP=group["id"],
-                   DEVLOOP_TICKETS=",".join(group.get("members") or []),
-                   DEVLOOP_REMOTE=cfg.values.get("remote"),
-                   DEVLOOP_RELEASE_DIR=out_dir)
+    """The release command's environment; DEVLOOP_RELEASE_RESUME and DEVLOOP_RELEASE_DONE only as
+    resume_from() gives them for the group's last ledger row whose command was started (a run that
+    waited out its slot or failed its setup changed nothing), never inherited."""
+    resume, done = resume_from(last_attempt(attempts_path(cfg, group["id"]), ran=True), sha)
+    out = cfg.env(DEVLOOP_RELEASE_SHA=sha, DEVLOOP_GROUP=group["id"],
+                  DEVLOOP_TICKETS=",".join(group.get("members") or []),
+                  DEVLOOP_REMOTE=cfg.values.get("remote"),
+                  DEVLOOP_RELEASE_DIR=out_dir)
+    out.pop(RESUME_ENV, None)
+    out.pop(DONE_ENV, None)
+    if resume is not None:
+        out.update({RESUME_ENV: resume, DONE_ENV: done})
+    return out
 
 
 def _write(path, text):
@@ -118,17 +192,25 @@ FAILURE_TAIL_LINES = 15
 DEPLOYED_STAGE = "deployed"     # the stage a release prints right after it changed prod
 
 
+def _stages(log):
+    """The stages of the last run: its ledger row's when the ledger beside `log` has one, else the log's."""
+    row = last_attempt(_attempts_of(log))
+    if row is not None and isinstance(row.get("stages"), list):
+        return row["stages"]
+    return logtail.stages(log) or []
+
+
 def deployed(log):
-    """True when the release log has the deployed stage line: prod has this release."""
-    return logtail.has_stage(log, DEPLOYED_STAGE)
+    """True when the last run printed the deployed stage line: prod has this release."""
+    return DEPLOYED_STAGE in _stages(log)
 
 
 def failure_text(log, first):
     """The block of a release-failed page: the first line of run()'s failure text, the last
     stage the release printed, a line saying prod has it when the log has the deployed stage line,
     and the last lines of its log."""
-    stage = logtail.stage(log)
-    head = [first.split("\n")[0], "last step: %s" % (stage if stage is not None else "(none printed)")]
+    stages = _stages(log)
+    head = [first.split("\n")[0], "last step: %s" % (stages[-1] if stages else "(none printed)")]
     if deployed(log):
         head.append("deployed: yes (the release printed '%s %s' before it failed): prod has this release "
                     "and devloop does not run it again by itself" % (logtail.STAGE_MARK, DEPLOYED_STAGE))
@@ -188,6 +270,7 @@ def _run(cfg, group, sha, cmd):
     log = log_path(cfg, gid)
     live_name = "release-" + gid
     checked = checkout_path(cfg, gid)
+    attempt = {"sha": sha, "started": osx.now(), "ran": False, "rc": None, "timed_out": False}
     _write(log, "")
     try:
         os.remove(checked)
@@ -212,6 +295,7 @@ def _run(cfg, group, sha, cmd):
             raise
         _copy_setup_log(cfg, tree, log, ok=True)
         proc = osx.spawn(["sh", "-c", cmd], cwd=tree, env=run_env, log_path=log)
+        attempt["ran"] = True
         try:
             inflight.put(cfg, live_name, {
                 "kind": "release", "group": gid, "sha": sha, "log": log, "result": None,
@@ -221,6 +305,7 @@ def _run(cfg, group, sha, cmd):
         except BaseException:               # a signal or a failed live-record write stops the command too
             osx.kill_tree(proc.pid)
             raise
+        attempt.update(rc=rc, timed_out=timed_out)
         _check_checkout(tree, sha, checked)
         text = _read(log).strip()[-2000:]
         if rc == 0 and not timed_out:
@@ -231,6 +316,7 @@ def _run(cfg, group, sha, cmd):
             f.write(str(exc) + "\n")
         return False, str(exc)
     finally:
+        _record(cfg, gid, log, attempt)
         inflight.drop(cfg, live_name)
         try:
             repo.remove_worktree(tree)
@@ -238,6 +324,15 @@ def _run(cfg, group, sha, cmd):
             pass
         if hold is not None:
             hold.release()
+
+
+def _record(cfg, gid, log, attempt):
+    """Append this run's ledger row; rc None when the command never ran or was stopped."""
+    stages = logtail.stages(log) or []
+    _append_attempt(attempts_path(cfg, gid), dict(
+        attempt, ended=osx.now(), ok=attempt["rc"] == 0 and not attempt["timed_out"], stages=stages,
+        deployed=DEPLOYED_STAGE in stages,
+        by={"prog": os.path.basename(sys.argv[0] or ""), "pid": os.getpid(), "host": osx.host()}))
 
 
 SETUP_HEADER = "devloop: devloop.worktree_setup ran in the release checkout (its own log: %s):"

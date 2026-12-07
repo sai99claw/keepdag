@@ -202,7 +202,7 @@ the test named at the top. Only `devloop.release` is required.
 
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `devloop.release` | string | none | **Required.** Shell command run once per landing in a throwaway checkout of the landed commit. Use `"true"` when there is nothing to ship. Contract: [Release contract](../devloop/README.md#release-contract). |
+| `devloop.release` | string | none | **Required.** Shell command run once per landing in a throwaway checkout of the landed commit. Use `"true"` when there is nothing to ship. A run of the same sha after a failed one gets `DEVLOOP_RELEASE_RESUME` (the stage it failed at) and `DEVLOOP_RELEASE_DONE` (the stages before it); the command decides what to skip, see [Resuming](../devloop/README.md#resuming-89). Contract: [Release contract](../devloop/README.md#release-contract). |
 | `devloop.release_timeout_seconds` | number | `3600` | Time limit of the release command. |
 | `devloop.main_branch` | string | `"main"` | The branch the controller fast-forwards. (The top-level `main_branch` is not read; see [Keys typed but not read](#keys-typed-but-not-read).) |
 | `devloop.remote` | string? | `"origin"` | Remote main is pushed to after a landing, when the repository has it; null = never push. |
