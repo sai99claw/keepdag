@@ -1694,21 +1694,57 @@ class T30Acceptance(LoopCase):
         self.assertIsInstance(out, str)
         self.assertTrue(out.startswith("verifier cases:"), out)
 
+    def release_when_the_worker_waited(self, fh, seconds):
+        """Close `fh` (the slot this test holds) once the worker's live record has said for `seconds`
+        that it waits for a slot. Returns [when the wait was seen, when the slot was freed]."""
+        live = os.path.join(self.tmp, "wt", "runs", "live", "*.json")
+        stop = threading.Event()
+        seen = []
+
+        def waiting():
+            for path in glob.glob(live):
+                try:
+                    with open(path) as rec:
+                        r = json.load(rec)
+                except (OSError, ValueError):
+                    continue
+                if str(r.get("role")).startswith("worker") and r.get("state") == "slot":
+                    return True
+            return False
+
+        def hold():
+            while not waiting():
+                if stop.wait(0.05):
+                    return
+            seen.append(time.time())
+            if not stop.wait(seconds):
+                seen.append(time.time())
+                fh.close()
+        th = threading.Thread(target=hold, daemon=True)
+        th.start()
+        self.addCleanup(th.join, 5)
+        self.addCleanup(stop.set)
+        return seen
+
     def test_end_to_end_a_ticket_lands_though_the_only_slot_is_held_past_the_issuer_timeout(self):
         import fcntl
-        import threading
-        self.config(machine_slots=1, issuer_timeout_seconds=12)
+        # The issuer's counted work (git, worktrees, the fake agents: about 3 s on an idle host, past
+        # 8 s in a loaded full run) must fit in what the cases gate leaves of the limit: the limit less
+        # a quarter kept for the merge, less 1 s. The slot is held from the worker's slot wait on, so
+        # the wait passes the limit however long the controller and the issuer took to get there.
+        limit = 32
+        self.config(machine_slots=1, issuer_timeout_seconds=limit)
         self.add(1)
         slot_dir = os.path.join(self.tmp, "machine", "slots")
         os.makedirs(slot_dir, exist_ok=True)
         fh = open(os.path.join(slot_dir, "slot-0"), "a")
         self.addCleanup(fh.close)
         fcntl.flock(fh, fcntl.LOCK_EX)
-        timer = threading.Timer(14, fh.close)
-        timer.start()
-        self.addCleanup(timer.cancel)
+        held = self.release_when_the_worker_waited(fh, limit + 1)
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(len(held), 2, "the worker never waited for the slot")
+        self.assertGreater(held[1] - held[0], limit)
         t = self.snap().ticket("1")
         self.assertEqual((t["state"], t["round"]), ("landed", 1), t.get("stuck") or t.get("history"))
 
