@@ -468,7 +468,7 @@ def render_tickets_tab(cfg, snap, key, query, now):
     for name, p in pages:
         out.append("<div class='page k-%s'><div class='ph'>%s</div><pre>%s</pre>" % (
             e(p.get("kind")), e(page_head(p, name)), e(p.get("text"))))
-        if key:
+        if key and p.get("audience") != "main":     # F-15: the main session alone acks its pages
             subject = "" if p.get("ref") is None else str(p.get("ref"))
             out.append('<form method="post" action="act" class="act">'
                        '<input type="hidden" name="subject" value="%s">'

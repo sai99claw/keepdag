@@ -233,6 +233,7 @@ class Pool:
                 self._sync_locked()
                 tx = Tx(self)
                 result = change(tx)
+                _stamp_subjects(tx)
                 if not tx.touched:
                     return result
                 self.git.run("add", "-A")
@@ -285,8 +286,9 @@ class Pool:
     def report(self, kind, ref, text, once=False, **extra):
         """Leave a page for the main session (kinds: created, landed, decision, env, cancelled,
         idle - a run without --forever ended with work left). A decision or env page may pass
-        question, options and recommendation (core/pages.py, built with pages.ask); a set that
-        fails pages.problems() is dropped and the text gets '(options dropped: <problem>)'.
+        question, options and recommendation (core/pages.py, built with pages.ask); pages.fit()
+        clips long lines, and a set still bad keeps its valid options plus the subject kind's
+        default ones, the text getting '(options repaired: <problem>)'.
         With `once`, nothing is written (and nothing pushed) while an unread page of the same kind
         and ref is in the inbox; its name is returned instead (#49). A page that belongs to a state
         change is written with page_in() inside that change instead (one commit for both)."""
@@ -315,8 +317,9 @@ class Pool:
     def remind(self, hours, most):
         """Push every unread decision or env page again (through notify) when `hours` have passed
         since its last push, at most `most` times; the push times go in the row's `reminded`.
-        A page whose subject (ticket or group) is landed or cancelled is not pushed again.
-        Nothing else on the page changes. Returns the reminded page names."""
+        A page whose subject is finished (pages.subject_finished: landed or cancelled, but not a
+        landed group whose release failed) is not pushed again. Nothing else on the page changes.
+        Returns the reminded page names."""
         if self.notify is None or hours is None:
             return []
         if not _due_reminders(self.snapshot(), hours, most, osx._epoch(osx.now())):
@@ -340,12 +343,33 @@ class Pool:
             self._notify(row.get("kind"), row.get("ref"), text, name)
         return [name for name, _, _ in sent]
 
+    def close_answered(self):
+        """The controller's sweep (T-e): ack every page pages.answered() says is answered (its subject
+        moved on, or a ticket was opened from its request), acked_by 'moved on' with the reason in its
+        closed_note. No write when there is none. Returns the closed page names."""
+        if not pages.answered_pages(self.snapshot()):
+            return []
 
-def _page_order(name, row):
-    try:
-        return (osx._epoch(row.get("at")), name)
-    except (TypeError, ValueError):
-        return (0, name)
+        def change(tx):
+            done = []
+            for name, note in pages.answered_pages(tx.data):
+                row = tx.data.inbox[name]
+                row.update(acked=True, acked_at=osx.now(), acked_by="moved on", closed_note=note)
+                tx.write("inbox/%s.json" % name, row)
+                done.append(name)
+            return done
+        return self.update(change, "inbox: answered pages closed")
+
+
+def _stamp_subjects(tx):
+    """Before the commit of `tx`: each decision page it wrote about a ticket or group records what
+    that subject waits on (pages.subject_waits, after the whole change), so the sweep can tell
+    later that the subject moved on (pages.answered)."""
+    for kind, ref, _, name in tx.paged:
+        row = tx.data.inbox.get(name)
+        waits = pages.subject_waits(tx.data, ref) if kind == "decision" else None
+        if row is not None and waits is not None and row.get("subject_waits") != waits:
+            tx.write("inbox/%s.json" % name, dict(row, subject_waits=waits))
 
 
 def _due_reminders(data, hours, most, clock):
@@ -353,28 +377,13 @@ def _due_reminders(data, hours, most, clock):
     Snapshot) whose next reminder is due at `clock` and whose subject is not done (remind())."""
     due = []
     inbox = data.inbox
-    opened_rids = {t.get("request_id") for t in data.tickets.values() if t.get("request_id")}
-    opened_rids.update(p.get("request_id") for p in inbox.values()
-                       if p.get("kind") == "created" and p.get("request_id"))
-    latest_by_rid = {}
-    for p_name, p_row in inbox.items():
-        rid = p_row.get("request_id")
-        if not rid:
-            continue
-        order = _page_order(p_name, p_row)
-        if rid not in latest_by_rid or order > latest_by_rid[rid][0]:
-            latest_by_rid[rid] = (order, p_name)
     for name in sorted(inbox):
         row = inbox[name]
         if row.get("kind") not in ("decision", "env") or row.get("acked") is True or row.get("audience") == MAIN:
             continue
-        ref = str(row.get("ref"))
-        if ref == "request":
-            rid = row.get("request_id")
-            if rid and (rid in opened_rids or (latest_by_rid.get(rid) or (None, None))[1] != name):
-                continue
-        subject = data.tickets.get(ref) or data.groups.get(ref) or {}
-        if subject.get("state") in ("landed", "cancelled"):
+        if str(row.get("ref")) == "request" and pages.request_settled(data, name, row):
+            continue
+        if pages.subject_finished(data, row):
             continue
         reminded = row.get("reminded") or []
         if len(reminded) >= most:
@@ -397,20 +406,19 @@ MAIN = "main"
 
 
 def page_in(tx, kind, ref, text, once=False, **extra):
-    """Write one page (Pool.report's rules: options checked, `once`) inside the caller's change(tx),
+    """Write one page (Pool.report's rules: options fitted, `once`) inside the caller's change(tx),
     so a state change and the page that tells of it are one commit: no crash can leave the one
     without the other (audit F3). The notify command runs after that commit. Returns the page's
     name (with `once` and an unread page of the same kind and ref: that page's name, nothing written)."""
     extra = dict(extra)
     if any(k in extra for k in pages.KEYS):
-        bad = pages.problems(ref, extra)
+        keys, bad = pages.fit(kind, ref, extra, tx.data.groups.get(str(ref)))
+        for k in pages.KEYS:
+            extra.pop(k, None)
+        extra.update(keys)
         if bad:
-            for k in pages.KEYS:
-                extra.pop(k, None)
-            text = "%s%s(options dropped: %s)" % (text, "" if str(text).endswith("\n") else "\n", bad[0])
-        else:
-            extra["options"] = [{"action": o["action"], "note": o.get("note", ""),
-                                 "consequence": o["consequence"]} for o in extra["options"]]
+            text = "%s%s(options %s: %s)" % (text, "" if str(text).endswith("\n") else "\n",
+                                             "repaired" if keys else "dropped", bad)
     if once:
         for name, row in sorted(tx.data.inbox.items()):
             if row.get("kind") == kind and str(row.get("ref")) == str(ref) and not row.get("acked"):

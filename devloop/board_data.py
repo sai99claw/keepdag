@@ -198,23 +198,7 @@ def pool_seconds(stamp):
         return None
 
 
-def page_subject_finished(snap, p):
-    """True when the ticket(s) or group named by `p['ref']` are all landed or cancelled
-    (except a landed group whose release failed, which still needs a release decision)."""
-    ref = "" if p.get("ref") is None else str(p.get("ref"))
-    if not ref:
-        return False
-    row = snap.tickets.get(ref)
-    if row is not None:
-        return row.get("state") in ("landed", "cancelled")
-    row = snap.groups.get(ref)
-    if row is not None:
-        return (row.get("state") in ("landed", "cancelled")
-                and not (row.get("state") == "landed" and row.get("release") == "failed"))
-    if "," in ref:
-        ids = [s.strip() for s in ref.split(",") if s.strip()]
-        return bool(ids) and all((snap.tickets.get(i) or {}).get("state") in ("landed", "cancelled") for i in ids)
-    return False
+page_subject_finished = pagemod.subject_finished    # the rule lives in core/pages.py (F-10)
 
 
 def page_subject(snap, p):

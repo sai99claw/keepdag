@@ -19,7 +19,8 @@ Warnings do not block (doctor rows only):
   - an open group that has not started and is not the chain's head already has its integration
     branch, and the branch lacks main: dispatch makes the branch from main only when it is absent
     (controller/dispatch.make_branch), so its tickets would start from the old main;
-  - an unread decision or env page whose ticket or group is landed or cancelled;
+  - an unread decision or env page whose ticket or group is landed or cancelled (core/pages.
+    subject_finished: a landed group whose release failed still waits for its release decision);
   - a ready ticket with a group field that names no open group (D-097 3: it waits for the main
     session);
   - a running ticket or a group job whose recorded process is gone (the controller's next tick
@@ -42,7 +43,7 @@ is_ancestor); `git` None skips the rules and warnings that need it.
 import collections
 import types
 
-from . import chain, osx
+from . import chain, osx, pages
 from . import dag as dagmod
 
 Finding = collections.namedtuple("Finding", "code key text fix")
@@ -161,7 +162,7 @@ def warnings(snap, git=None, main_branch="main"):
             continue
         ref = str(row.get("ref"))
         subject = snap.tickets.get(ref) or snap.groups.get(ref)
-        if subject is not None and subject.get("state") in ("landed", "cancelled"):
+        if subject is not None and pages.subject_finished(snap, row):
             out.append(Finding("page", "page:" + name,
                                "page %s (%s) is about %s, which is %s" % (name, row.get("kind"),
                                                                           ("#" + ref) if ref in snap.tickets else ref,

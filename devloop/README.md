@@ -627,7 +627,8 @@ non-`done` hand-in, or a merge git refuses for another reason (untracked files i
 decision page with `audience: "main"` that names the failing tickets and tests and the kept ref,
 and auto_fixer exits 3 (stuck, `fixer_decision`). A page with `audience: "main"` is the main
 session's to settle: it is in the inbox (`tickets inbox` marks it `(for the main session)`, the
-board labels it 給主線), but `devloop.notify` does not push it and it gets no reminder. Its answer:
+board labels it 給主線 and shows it without a form; a web ack of it is refused), but `devloop.notify`
+does not push it and it gets no reminder. Its answer:
 `tickets ready gN --note "<how the two sides combine>"` (the next merger gets the note as its
 ruling, and every edit the ruling names is the merger's to make), a kept merge checked by hand and
 moved onto the branch (`git update-ref refs/heads/int/gN <kept sha> <head>`) then `tickets ready
@@ -2436,7 +2437,7 @@ box and buttons (POST `act` with the card's subject and page) that run what the 
 | stuck group gN | 帶著我的話重驗 | `tickets.py ready gN` (with `--note <text> --via web` when there is text) |
 | stuck group gN | 取消這組 | `tickets.py cancel gN --why <text>` |
 | paused group gN (not stuck) | 環境修好了,重跑 | `tickets.py rerun gN --why <text>` |
-| any card with a page | 知道了 (last) | `tickets.py ack <page>` |
+| any card with a page, not for the main session | 知道了 (last) | `tickets.py ack --via web <page>` |
 | a page option on landed group gN | 重跑發版 | `tickets.py release gN` |
 
 A decision or env page that carries a question (`question`, `options`, `recommendation`, valid by
@@ -2597,8 +2598,17 @@ The release runs in a checkout of the landing commit and should leave its tracke
   (`core/pages.py`). Each option is `{action, note, consequence}`; there are 2-4 of them, or exactly
   one when it is `ack`, and the recommended one is first. Actions: revise, retry, cancel (a ticket), approve (a ticket; a hard_block stop only, answered in the main session),
   group-ready, group-cancel, rerun, release (a group), ack (any page); each maps to one answer
-  command that inbox prints. `Pool.report` checks the set when the page is written: a bad set is
-  dropped and the text gets a last line `(options dropped: <the first problem>)`.
+  command that inbox prints. `Pool.report` fits the set when the page is written (`pages.fit`):
+  `question`, `recommendation` and each `consequence` are clipped to one line of 200 characters;
+  a set still bad (an unknown action, an action for the other kind of subject, a wrong count, a
+  missing key) keeps its valid options and gets the subject kind's defaults added, up to 4 - a
+  ticket's revise, retry, cancel; a group's group-ready, group-cancel (rerun, group-cancel on an env
+  page; release, ack once it is landed); one ack for anything else - with `<ref>: what now?` and
+  `the first option` where the question or recommendation is unusable, and the text gets a last
+  line `(options repaired: <the first problem>)`. A decision page about a ticket or group also
+  records `subject_waits`, what its subject waited on a person for when the page was written
+  (`pages.subject_waits`: a ticket's stuck, parked, approval, no group; a group's stuck, paused,
+  merge_wait, manual_wait, release failed).
 - **Pages close with their subject**: an unread decision or env page whose `ref` is a ticket or group
   is acked (`acked_at`, `acked_by`, no event) in the same pool write that handles that subject; the
   `--page` page keeps `--by` (else `answer`). `tickets.py ready N|gN` acks as `tickets ready`,
@@ -2611,6 +2621,24 @@ The release runs in a checkout of the landing commit and should leave its tracke
   job for a group (the group's pages), lands a group (the group's and each landed ticket's pages that
   existed when the landing began; its push-failed and release pages stay unread), and sets a group
   cancelled (the group's pages). Created, landed, cancelled and idle pages are never acked this way.
+- **Pages close when their subject moved on** (T-e): every controller tick sweeps the inbox
+  (`Pool.close_answered`, rule `pages.answered`) and acks, as `moved on` with the reason in its
+  `closed_note`, each unread decision page that was answered some other way: a page whose
+  `subject_waits` was not empty and whose ticket or group now waits on nothing, with an event since
+  the page (the note names the last one); and an opener page (ref `request`) once a ticket with its
+  `request_id` was opened after it. A page for the main session (`audience: main`), a page without
+  `subject_waits` (written before this rule, or while its subject waited on nobody, such as a
+  push-failed page on a landed group) and a page whose subject still waits (a failed release, a
+  manual check, a hard_block stop, stuck again) are never closed by the sweep.
+- **Finished subjects** (`pages.subject_finished`, F-10): a page's ticket(s) or group are finished
+  when all are landed or cancelled, except a landed group whose release failed. Reminders skip a
+  finished subject's pages, `actl doctor` warns about them, and the dashboard leaves them out; a
+  failed release keeps being reminded and is not a doctor warning.
+- **Main-session pages on the dashboard** (F-15): a page with `audience: main` is shown (要你判 and
+  the inbox list) without any answer or 知道了 form, `POST act` with `ack` on it is refused (400),
+  and `tickets.py ack --via web` (what the board runs) refuses it; `actl tickets ack P` in the main
+  session acks it. One web job per page (U4): while the board's job answering page P has not
+  ended, another `POST request` or `POST act` for P starts nothing and shows the first job's card.
 
 ## Tests
 

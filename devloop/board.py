@@ -71,6 +71,8 @@ ACTIONS = ("revise", "retry", "cancel", "group-ready", "group-cancel", "rerun", 
 TICKET_ACTIONS = ("revise", "retry", "cancel")
 GROUP_ACTIONS = ("group-ready", "group-cancel", "rerun", "release")
 OPTION_VALUES = ("1", "2", "3", "4")
+MAIN_AUDIENCE = "main"      # issue #67, F-15: a page for the main session; the web shows it but does not ack it
+MAIN_ACK_REFUSED = "page %s is for the main session: it acks it there (actl tickets ack <page>), not the board"
 
 
 def page_problem(page):
@@ -126,7 +128,7 @@ def act_command(action, subject, page, text, by):
     if action == "release":
         return "tickets.py", ["release", subject] + who + on_page
     if action == "ack":
-        return "tickets.py", ["ack"] + who + ["--", page]
+        return "tickets.py", ["ack"] + who + ["--via", "web", "--", page]
     raise ValueError("unknown action %r" % action)
 
 
@@ -327,6 +329,20 @@ def serve(cfg, pool, host, port, key):
         settings = {}
     header = settings.get("trusted_user_header")
     served = set()      # filled once the server has bound its port (--port 0 picks one)
+    answering = {}      # U4: page name -> the folder of the web job that answers it
+    jobs_lock = threading.Lock()
+
+    def one_job(page, start):
+        """Run start() (a submit) unless a web job for `page` still runs (job_state has no rc): one
+        job per page, so a second press or a second tab shows the first job's card instead."""
+        with jobs_lock:
+            folder = answering.get(page) if page else None
+            if folder is not None and job_state(folder)[1] is None:
+                return None
+            folder = start()
+            if page:
+                answering[page] = folder
+            return folder
 
     class Handler(BaseHTTPRequestHandler):
         user = None     # the allowed_users entry a local proxy vouched for (who submits: next ticket)
@@ -422,7 +438,8 @@ def serve(cfg, pool, host, port, key):
                     argv = ["--request-file", "{input}", "--via", "web"]
                     if page:
                         argv.extend(["--page", page])
-                        submit(cfg, "回答並交代", argv, text, by=self.user, act=("request", page, "request"))
+                        one_job(page, lambda: submit(cfg, "回答並交代", argv, text, by=self.user,
+                                                     act=("request", page, "request")))
                         sent, where = act_draft("request", page), "./?tab=decide&sent="
                     else:
                         submit(cfg, "新需求", argv, text, by=self.user)
@@ -434,11 +451,14 @@ def serve(cfg, pool, host, port, key):
                     if problem:
                         self._send(400, problem)
                         return
+                    if action == "ack" and (pool.snapshot().inbox.get(page) or {}).get("audience") == MAIN_AUDIENCE:
+                        self._send(400, MAIN_ACK_REFUSED % page)
+                        return
                     by = self.user or "user"     # D-093 item 3: the trusted user's entry, else 'user'
                     script, argv = act_command(action, subject, page, text, by)
                     label = "#" + subject if re.fullmatch(r"[0-9]+", subject) else subject
-                    submit(cfg, "%s %s" % (label, ACT_LABELS[action]), argv, text, by=by, script=script,
-                           act=(subject, page, action), add_by=False)
+                    one_job(page, lambda: submit(cfg, "%s %s" % (label, ACT_LABELS[action]), argv, text, by=by,
+                                                 script=script, act=(subject, page, action), add_by=False))
                     sent = act_draft(subject, page) + ("-o" + option if option else "")
                     where = "./?tab=decide&sent="
                 else:

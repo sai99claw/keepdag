@@ -254,6 +254,7 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
         snap = self.pool.snapshot()
         self.follow_phase(snap)
         self.finish_jobs(snap)
+        self.pool.close_answered()   # T-e: decision pages whose subject moved on (core/pages.answered)
         snap = self.pool.snapshot()
         self.advance_groups(snap)
         snap = self.pool.snapshot()

@@ -1004,8 +1004,9 @@ class PageQuestionPieces(LoopCase):
         self.assertEqual((row["question"], row["recommendation"]), ("q?", "because"))
         name = self.pool.report("decision", "8", "stuck", question="q?")
         row = self.snap().inbox[name]
-        self.assertFalse(set(pages.KEYS) & set(row))
-        self.assertTrue(row["text"].startswith("stuck\n(options dropped: "), row["text"])
+        self.assertEqual(pages.problems("8", row), [])      # cluster D: repaired with the defaults
+        self.assertEqual([o["action"] for o in row["options"]], ["revise", "retry", "cancel"])
+        self.assertTrue(row["text"].startswith("stuck\n(options repaired: "), row["text"])
         name = self.pool.report("decision", "9", "plain")
         self.assertEqual(self.snap().inbox[name]["text"], "plain")
 
@@ -1345,16 +1346,18 @@ class T78Acceptance(LoopCase):
         first = pages.problems("8", bad)[0]
         name = self.pool.report("decision", "8", "line one\nline two", **bad)
         row = self.snap().inbox[name]
-        for key in ("question", "options", "recommendation"):
-            self.assertNotIn(key, row)
-        self.assertEqual(row["text"].splitlines(), ["line one", "line two", "(options dropped: %s)" % first])
+        # cluster D (T-d): a bad set keeps its valid options and gets the ticket's defaults
+        self.assertEqual([o["action"] for o in row["options"]], ["retry", "revise", "cancel"])
+        self.assertEqual((row["question"], row["recommendation"]), ("q", "r"))
+        self.assertEqual(row["text"].splitlines(), ["line one", "line two", "(options repaired: %s)" % first])
 
         alone = {"question": "q"}
         first = pages.problems("9", alone)[0]
         name = self.pool.report("env", "9", "env text", **alone)
         row = self.snap().inbox[name]
-        self.assertNotIn("question", row)
-        self.assertEqual(row["text"].splitlines(), ["env text", "(options dropped: %s)" % first])
+        self.assertEqual(row["question"], "q")
+        self.assertEqual(pages.problems("9", row), [])
+        self.assertEqual(row["text"].splitlines(), ["env text", "(options repaired: %s)" % first])
 
         name = self.pool.report("decision", "10", "plain")
         row = self.snap().inbox[name]
@@ -2303,6 +2306,295 @@ class T161Acceptance(LoopCase):
         self.assertEqual(page_after, page_before)
         self.assertIs(page_after.get("acked"), False)
         self.assertEqual(self.state(1), "stuck")
+
+
+
+class ClusterDPageLifecycle(LoopCase):
+    """Plan cluster D (T-d, T-e, F-10, F-15, U4): a page always carries runnable options, a decision
+    page closes once its subject moved on, failed-release pages keep reminding, main-only pages
+    have no web ack, and one web job runs per page."""
+
+    def setUp(self):
+        super().setUp()
+        for key in ("DEVLOOP_TICKET", "DEVLOOP_GROUP", "DEVLOOP_SLOT"):
+            self.env.pop(key, None)
+
+    @staticmethod
+    def ago(seconds):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds))
+
+    def put(self, **rows):
+        """Write tickets ('t<id>') and groups ('g<n>') rows in one pool write."""
+        def change(tx):
+            for key, row in rows.items():
+                if key.startswith("t"):
+                    tx.put_ticket(dict(row, id=key[1:]))
+                else:
+                    tx.put_group(dict(row, id=key))
+        self.pool.update(change, "test: subjects")
+
+    def move(self, ref, what, **fields):
+        """Change a subject the way no answering command does (a hand edit), with one event."""
+        def change(tx):
+            row = tx.data.tickets.get(ref) or tx.data.groups[ref]
+            row.update(fields)
+            pool_mod.event(row, what)
+            (tx.put_ticket if ref in tx.data.tickets else tx.put_group)(row)
+        self.pool.update(change, "test: move %s" % ref)
+
+    # ------------------------------------------------------------ T-d / R3
+
+    def test_a_long_recommendation_is_clipped_and_the_options_kept(self):
+        opts = [pages.option("retry", "runs again"), pages.option("cancel", "dropped")]
+        name = self.pool.report("decision", "7", "stuck", question="q" * 230, options=opts,
+                                recommendation="r" * 260)
+        row = self.snap().inbox[name]
+        self.assertEqual([o["action"] for o in row["options"]], ["retry", "cancel"])
+        self.assertEqual(row["recommendation"], "r" * 200)
+        self.assertEqual(row["question"], "q" * 200)
+        self.assertEqual(row["text"], "stuck")
+        self.assertEqual(pages.problems("7", row), [])
+
+    def test_a_long_consequence_is_clipped(self):
+        opts = [{"action": "group-ready", "consequence": "c" * 300}, pages.option("group-cancel", "x")]
+        name = self.pool.report("decision", "g2", "red", question="q?", options=opts, recommendation="r")
+        row = self.snap().inbox[name]
+        self.assertEqual(row["options"][0]["consequence"], "c" * 200)
+        self.assertEqual(pages.problems("g2", row), [])
+
+    def test_structurally_bad_options_get_the_subject_kinds_default_commands(self):
+        cases = {
+            "7": ([pages.option("retry", "again")], ["retry", "revise", "cancel"]),
+            "g3": ([pages.option("push", "?"), pages.option("retry", "ticket action")], ["group-ready", "group-cancel"]),
+            "controller": ([pages.option("retry", "?"), pages.option("cancel", "?")], ["ack"]),
+        }
+        for ref, (opts, want) in cases.items():
+            with self.subTest(ref=ref):
+                name = self.pool.report("decision", ref, "text", question="q?", options=opts, recommendation="r")
+                row = self.snap().inbox[name]
+                self.assertEqual([o["action"] for o in row.get("options", [])], want)
+                self.assertEqual(pages.problems(ref, row), [])
+                self.assertIn("(options repaired: ", row["text"])
+                self.assertTrue(pages.lines(name, row), "inbox prints a runnable command")
+
+    def test_a_question_alone_gets_options_and_a_recommendation(self):
+        name = self.pool.report("decision", "8", "stuck", question="what now?")
+        row = self.snap().inbox[name]
+        self.assertEqual(row.get("question"), "what now?")
+        self.assertEqual([o["action"] for o in row.get("options", [])], ["revise", "retry", "cancel"])
+        self.assertTrue(row.get("recommendation"))
+        self.assertEqual(pages.problems("8", row), [])
+
+    def test_a_landed_groups_default_options_are_release_and_ack(self):
+        self.put(g4={"state": "landed", "release": "failed", "members": [], "history": []})
+        name = self.pool.report("decision", "g4", "release failed", question="q?",
+                                options=[pages.option("bogus", "?")], recommendation="r")
+        row = self.snap().inbox[name]
+        self.assertEqual([o["action"] for o in row.get("options", [])], ["release", "ack"])
+
+    # ------------------------------------------------------------ T-e / R4: the sweep
+
+    def test_a_page_closes_once_its_ticket_moved_on(self):
+        self.put(t5={"state": "stuck", "stuck": {"reason": "rounds"}, "history": []})
+        name = self.pool.report("decision", "5", "#5 is stuck")
+        self.assertEqual(self.pool.close_answered(), [], "still stuck: nothing closes")
+        self.move("5", "set ready by hand", state="ready", stuck=None)
+        self.assertEqual(self.pool.close_answered(), [name])
+        row = self.snap().inbox[name]
+        self.assertTrue(row["acked"])
+        self.assertEqual(row["acked_by"], "moved on")
+        self.assertIn("set ready by hand", row["closed_note"])
+        self.assertEqual(self.pool.close_answered(), [])
+
+    def test_a_group_page_closes_when_its_merge_wait_is_gone(self):
+        self.put(g2={"state": "open", "merge_wait": "abc", "members": [], "history": []})
+        name = self.pool.report("decision", "g2", "merge of main stopped")
+        self.move("g2", "merged main by hand", merge_wait=None)
+        self.assertEqual(self.pool.close_answered(), [name])
+
+    def test_the_sweep_leaves_pages_whose_subject_still_waits_or_never_waited(self):
+        self.put(g1={"state": "landed", "release": "failed", "members": [], "history": []},
+                 g2={"state": "stuck", "manual_wait": "sha", "members": [], "history": []},
+                 g3={"state": "landed", "members": [], "history": []},
+                 t6={"state": "stuck", "stuck": {"reason": "hard_block"}, "history": []},
+                 t9={"state": "running", "history": []})
+        keep = [self.pool.report("decision", "g1", "release failed"),
+                self.pool.report("decision", "g2", "manual check"),
+                self.pool.report("decision", "g3", "push failed"),
+                self.pool.report("decision", "6", "hard block", hard_block={"rule": "x"}),
+                self.pool.report("decision", "9", "escalated"),
+                self.pool.report("env", "6", "env page")]
+        for ref in ("g1", "g2", "g3", "6", "9"):
+            self.move(ref, "unrelated event")
+        self.move("9", "merged", state="merged")
+        self.assertEqual(self.pool.close_answered(), [])
+        inbox = self.snap().inbox
+        self.assertFalse(any(inbox[n]["acked"] for n in keep))
+
+    def test_a_main_page_and_an_unstamped_page_are_left_to_their_reader(self):
+        self.put(t5={"state": "stuck", "history": []}, t6={"state": "stuck", "history": []})
+        main = self.pool.report("decision", "5", "for the main session", audience="main")
+        self.pool.update(lambda tx: tx.write("inbox/old.json", {"kind": "decision", "ref": "6", "text": "old",
+                                                                "at": self.ago(60), "acked": False}), "test")
+        self.move("5", "ready", state="ready")
+        self.move("6", "ready", state="ready")
+        self.assertEqual(self.pool.close_answered(), [])
+        self.assertFalse(self.snap().inbox[main]["acked"])
+
+    def test_an_opener_page_closes_when_a_ticket_was_opened_from_its_request(self):
+        def pages_(tx):
+            for name, rid in (("q1", "r-1"), ("q2", "r-2")):
+                tx.write("inbox/%s.json" % name, {"kind": "decision", "ref": "request", "text": "question",
+                                                  "cause": "question", "request_id": rid, "at": self.ago(600),
+                                                  "acked": False})
+        self.pool.update(pages_, "test")
+        self.put(t11={"state": "ready", "request_id": "r-1", "created": self.ago(60), "history": []},
+                 t12={"state": "ready", "request_id": "r-2", "created": self.ago(6000), "history": []})
+        self.assertEqual(self.pool.close_answered(), ["q1"])
+        self.assertIn("#11", self.snap().inbox["q1"]["closed_note"])
+        self.assertFalse(self.snap().inbox["q2"]["acked"], "a ticket opened before the page answers nothing")
+
+    def test_the_controller_tick_sweeps(self):
+        self.put(t5={"state": "stuck", "history": []})
+        name = self.pool.report("decision", "5", "#5 is stuck")
+        self.move("5", "cancelled by hand", state="cancelled")
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.snap().inbox[name].get("acked_by"), "moved on")
+
+    # ------------------------------------------------------------ F-10
+
+    def test_a_failed_release_page_on_a_landed_group_is_reminded_and_not_stale(self):
+        from core import runnable
+        from core.config import Config, pool_for
+        self.config(notify="true")
+        pool = pool_for(Config(self.proj))
+
+        def change(tx):
+            tx.put_group({"id": "g1", "state": "landed", "release": "failed", "members": [], "history": []})
+            tx.put_group({"id": "g2", "state": "landed", "release": "ok", "members": [], "history": []})
+            for name, ref in (("pf", "g1"), ("pl", "g2")):
+                tx.write("inbox/%s.json" % name, {"kind": "decision", "ref": ref, "text": "t",
+                                                  "at": self.ago(3 * 3600), "acked": False})
+        pool.update(change, "test")
+        self.assertTrue(pages.subject_finished(pool.snapshot(), {"ref": "g2"}))
+        self.assertFalse(pages.subject_finished(pool.snapshot(), {"ref": "g1"}))
+        warned = [w.key for w in runnable.warnings(pool.snapshot())]
+        self.assertIn("page:pl", warned)
+        self.assertNotIn("page:pf", warned)
+        with mock.patch("core.osx.spawn"):
+            self.assertEqual(pool.remind(2, 3), ["pf"])
+
+    # ------------------------------------------------------------ F-15
+
+    def main_page(self):
+        self.put(g5={"state": "stuck", "members": [], "history": []})
+        return self.pool.report("decision", "g5", "the fixer could not merge", audience="main")
+
+    def test_the_dashboard_shows_a_main_page_without_an_ack_form(self):
+        import board_render
+        from core.config import Config
+        name = self.main_page()
+        user = self.pool.report("decision", "controller", "for the user")
+        out = board_render.render_tickets_tab(Config(self.proj), self.snap(), "k", {}, time.time())
+        self.assertIn(html.escape(name), out, "the main page is shown as information")
+        self.assertNotIn('name="page" value="%s"' % html.escape(name), out)
+        self.assertIn('name="page" value="%s"' % html.escape(user), out)
+
+    def test_a_web_ack_of_a_main_page_is_refused(self):
+        name = self.main_page()
+        res = self.run_py("tickets.py", "ack", "--by", "user", "--via", "web", "--", name)
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertIn("main session", res.stderr)
+        self.assertFalse(self.snap().inbox[name]["acked"])
+        res = self.run_py("tickets.py", "ack", name)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(self.snap().inbox[name]["acked"])
+
+    def test_the_boards_ack_carries_via_web(self):
+        import board
+        self.assertEqual(board.act_command("ack", "g5", "p1", "", "user"),
+                         ("tickets.py", ["ack", "--by", "user", "--via", "web", "--", "p1"]))
+
+    # ------------------------------------------------------------ U4
+
+    def serve_in_thread(self):
+        """A board server in this process (submit mocked); returns (port, submit mock, job folder)."""
+        import socket
+        import board
+        from core.config import Config, pool_for
+        started = {}
+        real = board.ThreadingHTTPServer
+
+        def make(*a, **k):
+            started["server"] = real(*a, **k)
+            return started["server"]
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        folder = os.path.join(self.tmp, "job")
+        os.makedirs(folder)
+        osx.write_json(os.path.join(folder, "job.json"), {"what": "x"})
+        osx.write_json(os.path.join(folder, "stamp.json"), osx.stamp())    # this process: alive, no rc
+        submit = mock.MagicMock(return_value=folder)
+        for p in (mock.patch("board.ThreadingHTTPServer", side_effect=make), mock.patch("board.submit", submit)):
+            p.start()
+            self.addCleanup(p.stop)
+        cfg = Config(self.proj)
+        thread = threading.Thread(target=board.serve, args=(cfg, pool_for(cfg), "127.0.0.1", port, "k3y"),
+                                  daemon=True)
+        with mock.patch("sys.stdout", io.StringIO()):
+            thread.start()
+            deadline = time.time() + 5
+            while "server" not in started and time.time() < deadline:
+                time.sleep(0.02)
+            time.sleep(0.2)
+        self.addCleanup(lambda: (started["server"].shutdown(), started["server"].server_close()))
+        return port, submit, folder
+
+    def post(self, port, path, **form):
+        import http.client
+        import urllib.parse
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.request("POST", path, body=urllib.parse.urlencode(form),
+                         headers=own_origin(port, {"Content-Type": "application/x-www-form-urlencoded",
+                                                   "X-Board-Key": "k3y"}))
+            resp = conn.getresponse()
+            return resp.status, resp.getheader("Location"), resp.read().decode()
+        finally:
+            conn.close()
+
+    def test_two_answers_to_one_request_page_start_one_job(self):
+        self.pool.update(lambda tx: tx.write("inbox/preq.json", {"kind": "decision", "ref": "request",
+                                                                 "cause": "question", "text": "q",
+                                                                 "at": osx.now(), "acked": False}), "t")
+        port, submit, folder = self.serve_in_thread()
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(self.post(port, "/request", text="yes", page="preq")))
+                   for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual([r[0] for r in results], [303, 303])
+        self.assertEqual(submit.call_count, 1, "one opener for one page")
+        self.assertEqual(self.post(port, "/act", subject="request", page="preq", action="ack")[0], 303)
+        self.assertEqual(submit.call_count, 1, "the page's job still runs")
+        with open(os.path.join(folder, "rc"), "w") as fh:
+            fh.write("0\n")
+        self.assertEqual(self.post(port, "/request", text="again", page="preq")[0], 303)
+        self.assertEqual(submit.call_count, 2, "the job ended: the page takes a new one")
+
+    def test_a_web_ack_of_a_main_page_is_refused_by_the_board(self):
+        name = self.main_page()
+        port, submit, _ = self.serve_in_thread()
+        status, _, body = self.post(port, "/act", subject="g5", page=name, action="ack")
+        self.assertEqual(status, 400, body)
+        self.assertIn("main session", body)
+        self.assertEqual(submit.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
