@@ -2,7 +2,10 @@
 
 import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -96,6 +99,50 @@ class TestConfigKey(LoopCase):
     def test_keepdag_own_config_sets_1_5(self):
         with open(BOARD_CONFIG, encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["devloop"]["max_load_per_cpu"], 1.5)
+
+
+class TestTestifaceWaitsForCalm(unittest.TestCase):
+    """#89: scripts/testiface.py, not nested in a registered run, waits for calm before quick / run /
+    full / regression when the project sets devloop.max_load_per_cpu. A limit far below any real load
+    with slot_wait_seconds 0 makes the wait run out at once."""
+
+    IFACE = os.path.join(os.path.dirname(BOARD_CONFIG), "..", "scripts", "testiface.py")
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="calm-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.proj = os.path.join(self.tmp, "proj")
+        os.makedirs(os.path.join(self.proj, "board"))
+        subprocess.run(["git", "init", "-q", self.proj], check=True)
+        self.marker = os.path.join(self.tmp, "ran")
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("KEEPDAG_", "DEVLOOP_"))}
+        self.env.update(KEEPDAG_MACHINE_DIR=os.path.join(self.tmp, "machine"), KEEPDAG_ROOT=self.proj,
+                        KEEPDAG_CODE_ROOT=self.proj)
+
+    def full(self, devloop, **extra):
+        result = ("touch %s; printf '%%s' '{\"schema\": 1, \"ids\": [{\"id\": \"a\", \"status\": \"pass\"}], "
+                  "\"environment_suspect\": []}' > \"$KEEPDAG_TEST_OUT/result.json\"" % self.marker)
+        with open(os.path.join(self.proj, "board", "config.json"), "w") as handle:
+            json.dump({"tests": {"full": result, "adapter": "unittest"}, "devloop": devloop}, handle)
+        return subprocess.run([sys.executable, self.IFACE, "full"], cwd=self.proj, env=dict(self.env, **extra),
+                              capture_output=True, text=True, timeout=60)
+
+    def test_under_pressure_at_the_deadline_is_unmeasured_and_nothing_runs(self):
+        done = self.full({"max_load_per_cpu": 1e-9, "slot_wait_seconds": 0})
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("unmeasured: machine still under pressure", done.stderr)
+        self.assertIn("load1", done.stderr)
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_nested_or_no_threshold_runs_as_before(self):
+        for devloop, extra in (({"max_load_per_cpu": 1e-9, "slot_wait_seconds": 0},
+                                {"KEEPDAG_MACHINE_RUN": os.path.join(self.tmp, "outer.json")}),
+                               ({"slot_wait_seconds": 0}, {})):
+            done = self.full(devloop, **extra)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertNotIn("calm", done.stderr)
+            self.assertTrue(os.path.exists(self.marker))
+            os.unlink(self.marker)
 
 
 if __name__ == "__main__":

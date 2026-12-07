@@ -72,6 +72,12 @@ fail/error row under rc 0, no fail/error row under rc 1, rows under rc 0/1, or r
 `environment_suspect: []`; `preflight` rc 86 without a JSON list of rows on stdout, or any other
 non-zero `preflight` ("preflight itself failed").
 
+## Machine pressure (#89)
+A project whose `board/config.json` sets `devloop.max_load_per_cpu` (null by default = off) runs
+`quick` / `run` / `full` / `regression` only once the machine is calm (core/host.pressure): a run not
+nested in a registered one (#88) first waits, at most `devloop.slot_wait_seconds`; still under
+pressure then is rc 2 (`unmeasured: machine still under pressure …`, naming the other runs here).
+
 ## A row's `finished`
 Optional on any row; `false` says the test did not run or did not finish because the command's own
 time limit kept it out. A command that stops itself at its own deadline, before
@@ -93,6 +99,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -100,7 +107,7 @@ sys.path.insert(0, HERE)
 import status  # noqa: E402  reports_dir, the D-019 row shape, ENV_SUSPECT_RC
 import testids  # noqa: E402  the one "id covers id" rule (dotted and pytest `::` ids)
 sys.path.append(os.path.join(os.path.dirname(HERE), "devloop"))
-from core import machine, userdir  # noqa: E402  userdir: the old names of D-128; machine: presence (#88)
+from core import config, host, machine, userdir  # noqa: E402  userdir: the old names of D-128; machine: presence (#88); host: pressure (#89)
 
 event = status.event
 
@@ -349,6 +356,30 @@ def timeout_line(grace, killed):
 
 
 REGISTERED = ("quick", "run", "full", "regression")      # the commands that declare themselves (#88)
+
+
+def wait_calm(root, command, env):
+    """#89: before a REGISTERED command that is not nested in a registered run, a project whose
+    board/config.json sets devloop.max_load_per_cpu waits for core/host.wait_calm, at most
+    devloop.slot_wait_seconds (null = no limit). None when it may start, else the sentence of a wait
+    that ran out (the pressure and the other runs on this machine)."""
+    if command not in REGISTERED or env.get(machine.RUN_ENV):
+        return None
+    loop = event.config(root).get("devloop")
+    values = dict(config.DEFAULTS, **(loop if isinstance(loop, dict) else {}))
+    if values.get("max_load_per_cpu") is None:
+        return None
+    cfg = types.SimpleNamespace(values=values)
+    why = host.pressure(cfg)
+    if why is None:
+        return None
+    limit = values.get("slot_wait_seconds")
+    say("%s waits for the machine to calm down: %s" % (command, why))
+    why = host.wait_calm(cfg, float("inf") if limit is None else time.time() + limit)
+    if why is None:
+        return None
+    return "; ".join(x for x in ("machine still under pressure after devloop.slot_wait_seconds %s: %s"
+                                 % (limit, why), machine.others_line()) if x)
 
 
 def launch(cmd, args, env, cwd, out, command, timeout, stdin_text, split, grace, note=""):
@@ -691,6 +722,10 @@ def main(argv):
         return GREEN
     stdin_text = (_stdin_override if _stdin_override is not None else sys.stdin.read()) \
         if command in ("select", "loadable") else ""
+    busy = wait_calm(root, command, env)
+    if busy:
+        say("unmeasured: %s" % busy)
+        return UNMEASURED
     started = time.monotonic()
     rc, stdout, stderr = launch(cmd, args, env, code, out, command, timeout, stdin_text,
                                 split=command in ("select", "preflight", "loadable"), grace=timeout_grace(conf),

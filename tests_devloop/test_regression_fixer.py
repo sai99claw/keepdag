@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -4093,6 +4094,204 @@ class FlakyRerunUnits(LoopCase):
                          "flaky (passed when run again): m.slow (first) - fix ticket: #7")
         events = [h for h in self.snap().groups["g1"]["history"] if h["event"].startswith("flaky:")]
         self.assertEqual([e["flaky"] for e in events], [[{"id": "m.slow", "message": "first\nsecond"}]])
+
+
+class PressureSecondLookUnits(unittest.TestCase):
+    """#89: a red stage measured under machine pressure (devloop.max_load_per_cpu set) waits for
+    calm before its second look, reruns every failing id, and is env when the machine never calms;
+    with no pressure (or no threshold) the second look is what it was. host is stubbed."""
+
+    PRESSURE = "load1 52.4 / 10 cpus (limit 1.5 per cpu)"
+
+    def setUp(self):
+        import regression
+        self.regression = regression
+        self.cfg = types.SimpleNamespace(values={"max_load_per_cpu": 1.5, "min_free_memory_gib": 1})
+        self.tmp = tempfile.mkdtemp(prefix="pressure-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.order = []
+        patch = mock.patch.object(regression.machine, "others_line",
+                                  return_value="also running on this machine: other full (pid 7, 3m)")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def look(self, failures, again, pressure, calm=None, cfg=None):
+        from core import testrun
+
+        def fake_run(cfg, tree, command, ids=(), timeout=None, keep_dir=None):
+            self.order.append(("run", list(ids)))
+            return again
+
+        def fake_wait(cfg, deadline):
+            self.order.append(("wait_calm",))
+            return calm
+        first = testrun.Outcome(testrun.RED, failures=failures, log_dir="/l/full", rows=failures)
+        with mock.patch.object(testrun, "run", fake_run), \
+                mock.patch.object(self.regression.host, "wait_calm", fake_wait):
+            return self.regression.second_look(cfg or self.cfg, "/tree", "/l", "full", first,
+                                               time.time() + 100, pressure)
+
+    def test_rerun_comes_after_the_wait_for_calm(self):
+        from core import testrun
+        rows = [{"id": "a", "status": "fail"}, {"id": "b", "status": "fail"}]
+        out, flaky = self.look(rows, testrun.Outcome(testrun.GREEN, rows=[
+            {"id": "a", "status": "pass"}, {"id": "b", "status": "pass"}]), self.PRESSURE)
+        self.assertEqual(self.order, [("wait_calm",), ("run", ["a", "b"])])
+        self.assertEqual(out.status, testrun.GREEN)
+        self.assertEqual(flaky, [{"id": "a", "message": None, "pressure": self.PRESSURE},
+                                 {"id": "b", "message": None, "pressure": self.PRESSURE}])
+
+    def test_under_pressure_every_failing_id_is_rerun_past_the_limit(self):
+        from core import testrun
+        rows = [{"id": c, "status": "fail"} for c in "abcdefgh"]
+        out, flaky = self.look(rows, testrun.Outcome(testrun.GREEN, rows=[
+            {"id": c, "status": "pass"} for c in "abcdefgh"]), self.PRESSURE)
+        self.assertEqual(self.order[1], ("run", list("abcdefgh")))
+        self.assertEqual((out.status, out.failures), (testrun.GREEN, []))
+        self.assertEqual([f["id"] for f in flaky], list("abcdefgh"))
+        self.assertTrue(all(f["pressure"] == self.PRESSURE for f in flaky))
+
+    def test_red_after_a_calm_rerun_is_red(self):
+        from core import testrun
+        rows = [{"id": c, "status": "fail"} for c in "abcdefgh"]
+        out, flaky = self.look(rows, testrun.Outcome(testrun.RED, rows=[
+            {"id": c, "status": "fail"} for c in "abcdefgh"]), self.PRESSURE)
+        self.assertEqual((out.status, out.failures, flaky), (testrun.RED, rows, []))
+
+    def test_no_pressure_keeps_the_limit_and_does_not_wait(self):
+        from core import testrun
+        rows = [{"id": c, "status": "fail"} for c in "abcdefgh"]
+        out, flaky = self.look(rows, testrun.Outcome(testrun.GREEN), None)
+        self.assertEqual((self.order, out.failures, flaky), ([], rows, []))
+        two = [{"id": "a", "status": "fail"}, {"id": "b", "status": "fail"}]
+        out, flaky = self.look(two, testrun.Outcome(testrun.GREEN, rows=[{"id": "a", "status": "pass"}]), None)
+        self.assertEqual(self.order, [("run", ["a", "b"])])
+        self.assertEqual(flaky, [{"id": "a", "message": None}])
+
+    def test_never_calm_by_the_deadline_is_env_not_red(self):
+        from core import testrun
+        rows = [{"id": c, "status": "fail"} for c in "abcdefgh"]
+        out, flaky = self.look(rows, testrun.Outcome(testrun.GREEN), self.PRESSURE, calm=self.PRESSURE)
+        self.assertEqual(self.order, [("wait_calm",)])
+        self.assertEqual((out.status, flaky), (testrun.ENV, []))
+        self.assertIn(self.PRESSURE, out.summary())
+        self.assertIn("also running on this machine: other full", out.summary())
+
+    def test_measure_records_only_with_a_threshold(self):
+        readings = {}
+        with mock.patch.object(self.regression.host, "memory_available", return_value=None), \
+                mock.patch.object(self.regression.os, "getloadavg", return_value=(52.4, 40.0, 30.0)), \
+                mock.patch.object(self.regression.os, "cpu_count", return_value=10):
+            self.assertIsNone(self.regression.measure(
+                types.SimpleNamespace(values={"max_load_per_cpu": None, "min_free_memory_gib": 1}), readings, "full"))
+            self.assertEqual(readings, {})
+            self.assertIsNone(self.regression.measure(None, readings, "full"))
+            self.assertEqual(self.regression.measure(self.cfg, readings, "full"), self.PRESSURE)
+        self.assertEqual(readings["full"]["load1"], 52.4)
+        self.assertEqual(readings["full"]["pressure"], self.PRESSURE)
+        self.assertEqual(readings["full"]["others"], "also running on this machine: other full (pid 7, 3m)")
+
+    def stub_verify(self, cfg, runs, pressure):
+        """Run regression._verify with git, worktrees, inflight, host and testrun stubbed; returns
+        (rc, report, the commands testrun.run got)."""
+        from core import testrun
+        calls = []
+        replies = iter(runs)
+
+        def fake_run(cfg, tree, command, ids=(), timeout=None, keep_dir=None):
+            calls.append((command, list(ids)))
+            return next(replies)
+        repo = types.SimpleNamespace(remove_worktree=lambda tree: None)
+        cfg.worktree_root = self.tmp
+        cfg.runs_dir = lambda *parts: self.tmp
+        cfg.regression_exclusive = False
+        out = os.path.join(self.tmp, "out.json")
+        with mock.patch.object(testrun, "run", fake_run), \
+                mock.patch.object(self.regression.worktrees, "detached_tree", lambda *a: None), \
+                mock.patch.object(self.regression.inflight, "put", lambda *a: None), \
+                mock.patch.object(self.regression.host, "memory_available", return_value=None), \
+                mock.patch.object(self.regression.host, "pressure", side_effect=pressure), \
+                mock.patch.object(self.regression.host, "wait_calm", return_value=None):
+            rc = self.regression._verify(cfg, repo, "int/g1", "abc", out, time.time() + 100)
+        with open(out) as handle:
+            return rc, json.load(handle), calls
+
+    def test_verify_reports_host_and_reruns_eight_under_pressure(self):
+        from core import testrun
+        rows = [{"id": c, "status": "fail"} for c in "abcdefgh"]
+        runs = [testrun.Outcome(testrun.GREEN), testrun.Outcome(testrun.GREEN),
+                testrun.Outcome(testrun.RED, failures=rows, rows=rows),
+                testrun.Outcome(testrun.GREEN, rows=[{"id": c, "status": "pass"} for c in "abcdefgh"])]
+        pressures = iter([None, self.PRESSURE])
+        rc, report, calls = self.stub_verify(self.cfg, runs, lambda cfg, sample=None: next(pressures))
+        self.assertEqual(calls, [("preflight", []), ("quick", []), ("full", []), ("run", list("abcdefgh"))])
+        self.assertEqual((rc, report["status"]), (0, "green"))
+        self.assertEqual(sorted(report["host"]), ["full", "quick"])
+        self.assertIsNone(report["host"]["quick"]["pressure"])
+        self.assertEqual(report["host"]["full"]["pressure"], self.PRESSURE)
+        self.assertEqual(len(report["flaky"]), 8)
+
+    def test_verify_without_a_threshold_is_unchanged(self):
+        from core import testrun
+        rows = [{"id": c, "status": "fail"} for c in "abcdefgh"]
+        runs = [testrun.Outcome(testrun.GREEN), testrun.Outcome(testrun.GREEN),
+                testrun.Outcome(testrun.RED, failures=rows, rows=rows)]
+        cfg = types.SimpleNamespace(values={"max_load_per_cpu": None, "min_free_memory_gib": 1})
+        rc, report, calls = self.stub_verify(cfg, runs, lambda cfg, sample=None: self.fail("no pressure read"))
+        self.assertEqual(calls, [("preflight", []), ("quick", []), ("full", [])])
+        self.assertEqual((rc, report["status"], report["flaky"]), (1, "red", []))
+        self.assertNotIn("host", report)
+
+    def test_verify_waits_for_calm_before_the_slot_and_gives_up_unmeasured(self):
+        cfg = types.SimpleNamespace(values=self.cfg.values, regression_timeout_seconds=60, root=self.tmp,
+                                    regression_exclusive=False, name="p")
+        out = os.path.join(self.tmp, "out.json")
+        stages = []
+        with mock.patch.object(self.regression, "Git", lambda root: types.SimpleNamespace(sha=lambda b: "abc")), \
+                mock.patch.object(self.regression.inflight, "put", lambda c, n, rec: stages.append(rec["stage"])), \
+                mock.patch.object(self.regression.slots, "needed", return_value=True), \
+                mock.patch.object(self.regression.slots, "take_test_run",
+                                  side_effect=AssertionError("no slot before calm")), \
+                mock.patch.object(self.regression.host, "pressure", return_value=self.PRESSURE), \
+                mock.patch.object(self.regression.host, "wait_calm", return_value=self.PRESSURE) as wait:
+            rc = self.regression.verify(cfg, "int/g1", out)
+        with open(out) as handle:
+            report = json.load(handle)
+        self.assertEqual((rc, report["status"], stages), (2, "unmeasured", ["calm"]))
+        self.assertTrue(wait.call_args.args[1] <= time.time() + 60)
+        self.assertIn(self.PRESSURE, report["summary"])
+        self.assertIn("also running on this machine: other full", report["summary"])
+
+    def test_flaky_event_and_line_carry_the_pressure(self):
+        import ticket_controller
+        g = {"history": [{"event": "flaky: a", "flaky": [{"id": "a", "message": None, "pressure": self.PRESSURE}],
+                          "pressure": self.PRESSURE}]}
+        self.assertEqual(ticket_controller.flaky_line(g, "#3"),
+                         "flaky (passed when run again): a - measured under pressure: %s - fix ticket: #3"
+                         % self.PRESSURE)
+
+
+class PressureFlakyEvent(LoopCase):
+    """#89: after_regression writes the flaky items' pressure onto the flaky: event."""
+
+    def test_after_regression_flaky_event_has_pressure(self):
+        import ticket_controller
+        from core.config import Config
+        why = PressureSecondLookUnits.PRESSURE
+        git(self.proj, "branch", "int/g1", "main")
+        sha = git(self.proj, "rev-parse", "main")
+        out = os.path.join(self.tmp, "report.json")
+        with open(out, "w") as fh:
+            json.dump({"status": "green", "sha": sha, "summary": "green", "failures": [],
+                       "flaky": [{"id": "a", "message": None, "pressure": why}]}, fh)
+        g = {"id": "g1", "branch": "int/g1", "state": "verifying", "members": [], "job": {"kind": "regression"}}
+        self.pool.update(lambda tx: tx.put_group(g), "test: group g1")
+        ctl = ticket_controller.Controller(Config(self.proj), self.pool)
+        ctl.land = lambda grp: None
+        ctl.after_regression("g1", {"kind": "regression", "out": out}, 0)
+        events = [h for h in self.snap().groups["g1"]["history"] if h["event"].startswith("flaky:")]
+        self.assertEqual([(e["flaky"], e.get("pressure")) for e in events],
+                         [([{"id": "a", "message": None, "pressure": why}], why)])
 
 
 class FlakyFixUnits(LoopCase):

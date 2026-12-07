@@ -22,11 +22,21 @@ as red. All flaky: the stage is green (a flaky quick goes on to full). Some stil
 those. 6 or more failing rows, or a rerun that cannot answer (rc 86, 2): no change. The rerun is the
 gate's one second look, not a fix: no agent hides a flaky test with sleeps or retries in the test.
 
+Machine pressure (#89), only when the project sets devloop.max_load_per_cpu (unset, all of this is
+skipped and the regression is what it was): it waits for core/host.wait_calm before taking its slot
+(stage "calm"; not calm within regression_timeout_seconds: unmeasured, naming the pressure and the
+other runs on this machine). Each quick and full that ran is sampled when it ends, into the report's
+"host" {stage: {"at", "load1", "cpus", "mem_available", "pressure", "others"}}. A red stage that
+ended under pressure waits for calm (within the time left) before its second look, and that look
+reruns every failing id however many (RERUN_AT_MOST is for a calm machine); its flaky entries carry
+"pressure", the sentence measured. Still not calm at the deadline: the stage is env (summary: the
+pressure and the other runs), not red, so no fixer is sent for it. Red after a calm rerun is red.
+
 Exit: 0 green · 1 red · 86 environment not usable · 2 could not measure. The same outcome is
-written to --out as {"status", "sha", "summary", "failures", "flaky"}: failures are the first run's
-rows of the still-red cases (the summary names only those), flaky is [{"id", "message"}, ...] of the
-cases that passed on a rerun (quick's first, then full's; message from the first run, null when it
-had none), [] when none did.
+written to --out as {"status", "sha", "summary", "failures", "flaky"} (and "host", above): failures
+are the first run's rows of the still-red cases (the summary names only those), flaky is
+[{"id", "message"}, ...] of the cases that passed on a rerun (quick's first, then full's; message from the first run, null when it
+had none, "pressure" as above), [] when none did.
 
 SIGTERM, SIGINT or SIGHUP stops it: the worktree is removed, the slot (or machine) released, the
 live record dropped, and --out says {"status": "unmeasured", "signal": "<SIGNAME>", "summary":
@@ -43,7 +53,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import agents, inflight, machine, osx, slots, testrun, worktrees  # noqa: E402
+from core import agents, host, inflight, machine, osx, slots, testrun, worktrees  # noqa: E402
 from core.config import Config  # noqa: E402
 from core.gitx import Git  # noqa: E402
 
@@ -67,12 +77,47 @@ def put_live(cfg, branch, sha, out_path, stage, stamp=None):
         "result": out_path, "stage": stage, "since": osx.now()})
 
 
+def watching(cfg):
+    """True when the project set devloop.max_load_per_cpu: only then does pressure weigh in (#89)."""
+    return getattr(cfg, "values", {}).get("max_load_per_cpu") is not None
+
+
+def not_calm(why):
+    """The sentence of a wait for calm that ran out: the pressure, and who else runs here."""
+    return "; ".join(x for x in ("the machine was still under pressure at the deadline: " + why,
+                                 machine.others_line()) if x)
+
+
+def measure(cfg, readings, stage):
+    """When watching: sample the machine as `stage` ends into `readings` and return its pressure
+    sentence (None = calm). Not watching: None, nothing recorded."""
+    if not watching(cfg):
+        return None
+    try:
+        load1 = os.getloadavg()[0]
+    except (OSError, AttributeError):
+        load1 = None
+    reading = {"at": osx.now(), "load1": load1, "cpus": os.cpu_count(), "mem_available": host.memory_available()}
+    reading["pressure"] = host.pressure(cfg, reading)
+    reading["others"] = machine.others_line()
+    readings[stage] = reading
+    return reading["pressure"]
+
+
 def verify(cfg, branch, out_path):
     repo = Git(cfg.root)
     sha = repo.sha(branch)
     if not sha:
         raise osx.OSFailure("branch %s does not exist" % branch)
     began = time.time()
+    if watching(cfg) and host.pressure(cfg) is not None:
+        put_live(cfg, branch, sha, out_path, "calm")
+        why = host.wait_calm(cfg, began + cfg.regression_timeout_seconds)
+        if why is not None:
+            osx.write_json(out_path, {"status": testrun.UNMEASURED, "sha": sha,
+                                      "summary": "could not measure: " + not_calm(why),
+                                      "failures": [], "flaky": [], "at": osx.now()})
+            return CODES[testrun.UNMEASURED]
     if slots.needed(cfg):
         stage = "machine" if cfg.regression_exclusive else "slot"
     else:
@@ -107,19 +152,26 @@ def passed_again(ident, rows):
     return bool(mine) and all(r.get("status") == "pass" for r in mine)
 
 
-def second_look(cfg, tree, logs, stage, outcome, deadline):
+def second_look(cfg, tree, logs, stage, outcome, deadline, pressure=None):
     """Rerun a red `stage`'s 1..RERUN_AT_MOST failing ids once; returns (outcome, flaky) where
-    outcome keeps only the still-red first-run rows (GREEN when none) and flaky lists the rest."""
+    outcome keeps only the still-red first-run rows (GREEN when none) and flaky lists the rest.
+    `pressure` (the sentence measured as the stage ended): wait for calm first and rerun every
+    failing id; not calm by `deadline` = ENV."""
     ids = [r.get("id") for r in outcome.failures]
-    if (outcome.status != testrun.RED or not 1 <= len(ids) <= RERUN_AT_MOST
+    if (outcome.status != testrun.RED or not ids or (pressure is None and len(ids) > RERUN_AT_MOST)
             or not all(isinstance(i, str) and i for i in ids)):
         return outcome, []
+    if pressure is not None:
+        still = host.wait_calm(cfg, deadline)
+        if still is not None:
+            return testrun.Outcome(testrun.ENV, detail=not_calm(still), log_dir=outcome.log_dir), []
     again = testrun.run(cfg, tree, "run", ids, timeout=max(1, deadline - time.time()),
                         keep_dir=os.path.join(logs, stage + "-rerun"))
     if again.status not in (testrun.GREEN, testrun.RED):   # rc 86 / 2 / timeout: no answer
         return outcome, []
     red = [r for r in outcome.failures if not passed_again(r["id"], again.rows)]
-    flaky = [{"id": r["id"], "message": r.get("message")} for r in outcome.failures if r not in red]
+    flaky = [dict({"id": r["id"], "message": r.get("message")}, **({} if pressure is None else {"pressure": pressure}))
+             for r in outcome.failures if r not in red]
     if not flaky:
         return outcome, []
     status = testrun.RED if red else testrun.GREEN
@@ -135,7 +187,7 @@ def _verify(cfg, repo, branch, sha, out_path, deadline):
                                   "failures": [], "flaky": [], "at": osx.now()})
         return CODES[testrun.ENV]
     logs = cfg.runs_dir("regression", branch.replace("/", "-"))
-    summary, flaky = None, []
+    summary, flaky, readings = None, [], {}
     try:
         put_live(cfg, branch, sha, out_path, "preflight")
         result = testrun.run(cfg, tree, "preflight",
@@ -147,21 +199,25 @@ def _verify(cfg, repo, branch, sha, out_path, deadline):
             put_live(cfg, branch, sha, out_path, "quick")
             result = testrun.run(cfg, tree, "quick", timeout=max(1, deadline - time.time()),
                                  keep_dir=os.path.join(logs, "quick"))
-            result, flaky = second_look(cfg, tree, logs, "quick", result, deadline)
+            result, flaky = second_look(cfg, tree, logs, "quick", result, deadline,
+                                        measure(cfg, readings, "quick"))
             if result.status != testrun.GREEN:   # a red quick ends it before the full suite
                 summary = "quick: " + result.summary()
             else:
                 put_live(cfg, branch, sha, out_path, "full")
                 result = testrun.run(cfg, tree, "full", timeout=max(1, deadline - time.time()),
                                      keep_dir=os.path.join(logs, "full"))
-                result, more = second_look(cfg, tree, logs, "full", result, deadline)
+                result, more = second_look(cfg, tree, logs, "full", result, deadline,
+                                           measure(cfg, readings, "full"))
                 flaky += more
     finally:
         repo.remove_worktree(tree)
-    osx.write_json(out_path, {"status": result.status, "sha": sha,
-                              "summary": result.summary() if summary is None else summary,
-                              "failures": result.failures, "flaky": flaky, "logs": result.log_dir,
-                              "at": osx.now()})
+    report = {"status": result.status, "sha": sha,
+              "summary": result.summary() if summary is None else summary,
+              "failures": result.failures, "flaky": flaky, "logs": result.log_dir, "at": osx.now()}
+    if readings:
+        report["host"] = readings
+    osx.write_json(out_path, report)
     return CODES[result.status]
 
 
