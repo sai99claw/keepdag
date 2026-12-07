@@ -1021,3 +1021,15 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
   4. `adapter-unittest.py wait_child`:輪詢固定睡 0.5 秒會超過 deadline;改成不超過剩餘時間。
 - 測試自己的問題(T):`/proc` 讀取改用 `loop_harness.proc_started/proc_argv`(Linux 讀 /proc、macOS 用 ps);`/private` 路徑比對用 realpath;T214 自建 PATH(不假設機器沒裝 codex);T66 用固定時間(跨午夜會紅);T180/T31/T30 的計時(T31、T30 把 issuer 時限放寬並寫明理由)。
 - worker:agy-jp、agy-franksai(codex 額度到 12/10)。一次 agy 在 headless 模式被拒絕讀檔、沒做事就結束，重跑就好，原因不明。
+
+## 2026-12-07 角色衝突稽核 + T 實測：第一波(L1 L4 L6-0 L10)直接模式合入
+- 來源與裁示見 D-148。計畫全文(Fable):`/private/tmp/claude-501/s/120626063713/scratchpad/neon/plan.md`,裁示與 T 的補充：同目錄 `addendum.md`(scratchpad 可能被清，要緊的都已寫進 D-148 與本節)。
+- 已合入:
+  - L1 fixer 回合契約:Q1 案例授權(`case_grant`、`--allow-test`)、#86 逐 commit 保留(`keep_clean_commits`)、#85 `blocked_tests` 由碼組選項、F-06 回合標記拆開、F-16 exit 9 `NOTHING_KEPT`、F-12、F-02 `reset_to`/`BranchMoved`、`ready gN` 記「main session changed int/gN」。
+  - L4 頁的生命週期：選項裁短不丟、壞選項補預設、controller 每輪關掉「主體已不等人」的頁(靠寫頁時的 `subject_waits`,舊頁沒有這個欄位不會自動關)、主線頁看板只顯示不給 ack、同頁一次一個工作。
+  - L6 第 0 項:affected run 會跑「選到的檔裡別張已落地票的案例」。
+  - L10:登入頁前真的呼叫一次最小指令;`actl test select|run --changed|--since`;舊資料夾警告只印一次;doctor 警告舊變數名;`tickets list` 顯示跑中的 regression。
+- 全套 3206 id:3204 pass、2 skip(pytest 沒裝、bwrap 只有 Linux),rc 0;`tests/` OK。
+- 還沒做(依計畫):第二波 L3(沒人管的組狀態)、L5(票 worktree 歸屬 + 開題者對「改了引用字串」列 updates_tests 的規則)、L7(memory_keeper)、L9(#47 flaky);
+  L6 第 0 項沒處理的兩件(10 檔上限不擋帶案例標記的檔、改到的檔名當 token);第三波 L2(發版歸屬)、L6 其餘(含 D-148 第 5 點先案例後覆核)、L8(文件漂移，含 CLAUDE.md「發版失敗不重試」)。
+- T 那邊：不用改設定;舊的未讀決定頁要手動 ack 一次(沒有 `subject_waits`,不會被自動關)。
