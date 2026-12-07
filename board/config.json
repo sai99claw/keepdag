@@ -70,6 +70,7 @@
             "test_groups",
             "test_groups_in_parallel",
             "test_handoff",
+            "test_host_pressure",
             "test_idle_main_wait",
             "test_issuer",
             "test_keeper_single",
@@ -149,6 +150,7 @@
             "test_groups",
             "test_groups_in_parallel",
             "test_handoff",
+            "test_host_pressure",
             "test_idle_main_wait",
             "test_issuer",
             "test_keeper_single",
@@ -346,6 +348,7 @@
   "devloop": {
     "pool_branch": "pool/keepdag",
     "release": "sh scripts/release.sh",
+    "max_load_per_cpu": 1.5,
     "required_fields": {
       "vision": "which item of docs/VISION.md and which of its four metrics this ticket improves, and roughly by how much",
       "removes": "which gate, rule or step this ticket removes (VISION: add one, remove one); 'none' only with the reason"

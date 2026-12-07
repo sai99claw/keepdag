@@ -2440,6 +2440,15 @@ The live record `hold-memory.json` (see Live records) says so while it lasts. A 
 after the heading, also on stderr: `memory short: <x.x> GiB available, below
 devloop.min_free_memory_gib <setting>: no new agent or regression is started until more is free`.
 
+Host pressure (#89): `devloop.max_load_per_cpu` (default null = off; otherwise a number > 0, int or
+float, not a bool) is the load1-per-cpu limit. `core/host.pressure(cfg, sample=None)` is the one place
+that says whether the machine is under pressure: None when calm, else one sentence (load1 / cpus
+above `max_load_per_cpu`, and/or available memory below `min_free_memory_gib`; an unknown reading or a
+null setting is never pressure). `core/host.wait_calm(cfg, deadline)` polls it every 15 seconds and
+returns None once calm, or the last sentence when `time.time()` reaches `deadline`. The controller's
+memory hold uses the same memory comparison (`host.short_memory`). Nothing waits on the load limit
+yet: later changes make a project's own regression, release and test runs wait for calm.
+
 ## Dashboard
 
 `board.py` reads the pool only: the four VISION numbers (tokens and time per landed ticket,
