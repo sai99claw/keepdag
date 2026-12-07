@@ -20,16 +20,44 @@ def release_ask(gid, main, sha12):
 
 
 CLI_CLAIM = "tickets release"   # the `by` of the job `tickets release` claims for its run
+RECLAIMED = "release outcome not recorded: the job was re-claimed"
+
+
+def owns(grp, job):
+    """True when `job` is still `grp`'s job: only that job's collector writes the release outcome (F-01)."""
+    return (grp.get("job") or {}).get("stamp") == job.get("stamp")
+
+
+def landed_ids(snap, gid):
+    """The members of gid written landed by its landing (the release's --tickets)."""
+    return [i for i in snap.groups[gid].get("members") or []
+            if (snap.tickets.get(i) or {}).get("state") == "landed"
+            and (snap.tickets.get(i) or {}).get("group") == gid]
+
+
+def hold_paused(tx, grp, mark, rerun=None):
+    """Inside the caller's change(tx): hold `grp`'s release, not started, under the pause `mark`:
+    no job, no queue entry, `rerun` (the one run more after rc 1) kept as release_rerun. Writes the
+    group; returns release_pause.hold's `first`."""
+    first = release_pause.hold(tx, grp, mark)
+    grp["job"] = None
+    grp.pop("release_queued", None)
+    if rerun is not None:
+        grp["release_rerun"] = rerun    # the resumed run is still the one run more
+    event(grp, "release held", pause=mark["id"], **({"line": rerun["line"]} if rerun is not None else {}))
+    tx.put_group(grp)
+    return first
 
 
 class ReleaseMixin:
     """Controller step 2, the release after landing; mixed into ticket_controller.Controller."""
 
-    def release_held(self, gid, sha, ids, mark, first, head):
+    def release_held(self, gid, sha, ids, mark, first, head, fix=True):
         """After a write that held gid's release under the pause `mark`: the flaky fix as after a
-        release, and, when gid is the first group held under that pause, its one landed page."""
+        release (unless `fix` is False: it ran when the group was held before), and, when gid is the
+        first group held under that pause, its one landed page."""
         g = self.pool.snapshot().groups[gid]
-        fix = self.flaky_fix(g, sha, landing=ids)
+        fix = self.flaky_fix(g, sha, landing=ids) if fix else None
         if first:
             self.pool.report("landed", gid, with_flaky("\n".join([head] + release_pause.page_lines(mark, gid)), g, fix))
 
@@ -58,7 +86,9 @@ class ReleaseMixin:
         While another group's release job lives, nothing starts: the group is queued
         (release_queued keeps `rerun` and `release`) and finish_jobs starts it once none runs.
         The job is written only when the group has no live release job (a `tickets release` run
-        claimed it meanwhile): otherwise the spawned job is stopped and nothing is written."""
+        claimed it meanwhile): otherwise the spawned job is stopped and nothing is written. When
+        releases were paused after the caller's snapshot, the spawned job is stopped and the
+        release is held under that pause instead (F-01), as if the group had landed paused."""
         other = self.release_running(self.pool.snapshot(), but=gid)
         if other is not None:
             fields = {"release": release} if release is not None else {}
@@ -85,20 +115,32 @@ class ReleaseMixin:
             grp = tx.data.groups[gid]
             held = grp.get("job") or {}
             if held.get("by") == CLI_CLAIM and not osx.stamp_dead(held.get("stamp"), grace_seconds=6 * 3600):
-                return False                    # `tickets release` claimed it after the snapshot
+                return False, None, False, False    # `tickets release` claimed it after the snapshot
+            mark = release_pause.paused(tx.data)
+            if mark is not None:                    # paused after the snapshot: held, not started
+                was = grp.get("release") == "held"  # resumed: its flaky fix ran when it was held
+                return False, mark, hold_paused(tx, grp, mark, rerun), was
             grp.update(fields, job=job)
             grp.pop("release_queued", None)
             event(grp, why)
             tx.put_group(grp)
-            return True
+            return True, None, False, False
         try:
-            started = self.pool.update(change, "group %s: %s" % (gid, why))
+            started, mark, first, was = self.pool.update(change, "group %s: %s" % (gid, why))
         except BaseException:
             self.drop_child(key)
             raise
         if not started:
             self.drop_child(key)
+        if mark is not None:
+            self.release_held(gid, sha, ids, mark, first, self.held_head(gid, sha, ids, rerun), fix=not was)
         return started
+
+    def held_head(self, gid, sha, ids, rerun):
+        """The first line(s) of the page of a release held under a pause before it started."""
+        head = "group %s landed: #%s (%s); its release%s is held because releases are paused" % (
+            gid, ", #".join(ids), sha[:12], " run once more after rc 1" if rerun is not None else "")
+        return head + ("\n" + rerun["line"] if rerun is not None else "")
 
     def drop_child(self, key):
         """Stop a job this controller spawned whose group write did not happen, and forget it."""
@@ -108,24 +150,41 @@ class ReleaseMixin:
 
     def start_queued_release(self):
         """finish_jobs: the first queued release in chain order starts once no release job lives;
-        one the phase or a pause holds now is held instead (D-114: release_auto)."""
+        one the phase holds now is held instead (D-114: release_auto). While releases are paused,
+        every queued release is held under the pause at once (F-07), whether or not a release job
+        lives, so resume supersedes it like any other held group."""
         snap = self.pool.snapshot()
         queued = [gid for gid in chain.sequence(snap)
                   if (snap.groups[gid].get("release_queued") is not None and not snap.groups[gid].get("job")
                       and snap.groups[gid].get("state") == "landed")]
-        if not queued or self.restart_to is not None or self.release_running(snap) is not None:
+        if not queued or self.restart_to is not None:
+            return
+        if self.rules.release_auto and release_pause.paused(snap) is not None:
+            for gid in queued:
+                self.hold_queued(gid, landed_ids(snap, gid))
+            return
+        if self.release_running(snap) is not None:
             return
         gid = queued[0]
         if not self.rules.release_auto:
             self.hold_for_phase(gid)
             return
-        if release_pause.paused(snap) is not None:
-            return                              # waits until the pause ends
         g, q = snap.groups[gid], snap.groups[gid]["release_queued"]
-        ids = [i for i in g.get("members") or []
-               if (snap.tickets.get(i) or {}).get("state") == "landed"
-               and (snap.tickets.get(i) or {}).get("group") == gid]
-        self.start_release(gid, g["landed_sha"], ids, rerun=q.get("rerun"), release=q.get("release"))
+        self.start_release(gid, g["landed_sha"], landed_ids(snap, gid), rerun=q.get("rerun"), release=q.get("release"))
+
+    def hold_queued(self, gid, ids):
+        """F-07: a queued release while releases are paused is held under the pause (its rerun kept)."""
+        def change(tx):
+            grp, mark = tx.data.groups[gid], release_pause.paused(tx.data)
+            q = grp.get("release_queued")
+            if mark is None or q is None or grp.get("job"):
+                return None, False, None
+            rerun = q.get("rerun")
+            return mark, hold_paused(tx, grp, mark, rerun), rerun
+        mark, first, rerun = self.pool.update(change, "group %s: queued release held" % gid)
+        if mark is not None:
+            sha = self.pool.snapshot().groups[gid]["landed_sha"]
+            self.release_held(gid, sha, ids, mark, first, self.held_head(gid, sha, ids, rerun))
 
     def hold_for_phase(self, gid):
         """D-114: a release about to start (resumed after a pause, or queued) while the phase in
@@ -158,7 +217,8 @@ class ReleaseMixin:
     def after_release(self, gid, job, rc):
         """Collect a release job (rc None when adopted): its --out decides the release and the page.
         A first run that exited 1 gets the fix ticket and one run more instead, unless its log has
-        the deployed stage line: prod has it, so it is not run again and its page says so."""
+        the deployed stage line: prod has it, so it is not run again and its page says so. When
+        `job` is no longer the group's job (re-claimed by `tickets release`), only an event is written."""
         try:
             # a `tickets release` claim has no out: its process died without its outcome
             res = (osx.read_json(job["out"], {}) or {}) if job.get("out") else {}
@@ -180,15 +240,16 @@ class ReleaseMixin:
 
             def hold(tx):
                 grp, mark = tx.data.groups[gid], release_pause.paused(tx.data)
+                if not owns(grp, job):          # `tickets release` claimed it while the opener ran
+                    event(grp, RECLAIMED)
+                    tx.put_group(grp)
+                    return RECLAIMED, False
                 if mark is None:
                     return None, False
-                first = release_pause.hold(tx, grp, mark)
-                grp["job"] = None
-                grp["release_rerun"] = rerun    # the resumed run is still the one run more
-                event(grp, "release held", pause=mark["id"], line=rerun["line"])
-                tx.put_group(grp)
-                return mark, first
+                return mark, hold_paused(tx, grp, mark, rerun)
             mark, first = self.pool.update(hold, "group %s: release held" % gid)
+            if mark == RECLAIMED:
+                return
             if mark is None:
                 self.start_release(gid, sha, ids, rerun=rerun)
             else:
@@ -224,6 +285,10 @@ class ReleaseMixin:
 
         def change(tx):
             grp = tx.data.groups[gid]
+            if not owns(grp, job):              # a `tickets release` run claimed the group since
+                event(grp, RECLAIMED)
+                tx.put_group(grp)
+                return
             grp["release"], grp["job"] = "ok" if released else "failed", None
             grp.pop("release_rerun", None)
             grp.pop("release_held", None)

@@ -422,5 +422,161 @@ class Hold(LoopCase):
         self.assertNotIn("release_held", self.snap().groups["g1"])
 
 
+class ReleaseOwnership(LoopCase):
+    """F-01, F-07: only the job whose stamp is the group's job writes that release's outcome; a pause
+    committed after a snapshot holds the release instead of starting it; a queued release under a
+    pause is held, so resume supersedes it like any other held group."""
+    CLAIM = {"kind": "release", "stamp": {"pid": 1, "host": "h", "boot": "b", "started": "s"},
+             "out": None, "by": "tickets release"}
+    RERUN = {"fix_tickets": [], "fix_open": ["9"], "line": "fix ticket already open: #9"}
+    LOST = "release outcome not recorded: the job was re-claimed"
+
+    def setUp(self):
+        super().setUp()
+        for key in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            del self.env[key]
+        self.sha = git(self.proj, "rev-parse", "main").strip()
+        self.add(1, state="landed", group="g1", landed_sha=self.sha)
+        self.mine = {"kind": "release", "stamp": {"pid": 2, "host": "h", "boot": "b", "started": "s"},
+                     "out": os.path.join(self.tmp, "out.json")}
+        self.pool.update(lambda tx: tx.put_group({
+            "id": "g1", "state": "landed", "landed_sha": self.sha, "branch": "int/g1", "members": ["1"],
+            "release": "pending", "release_log": "x.log", "job": self.mine, "fix_round": 0}), "test: g1")
+
+    def ctl(self):
+        import ticket_controller
+        from core.config import Config
+        c = ticket_controller.Controller(Config(self.proj), self.pool)
+        c.forever = False
+        return c
+
+    def result(self, ok, text):
+        with open(self.mine["out"], "w") as fh:
+            json.dump({"ok": ok, "text": text}, fh)
+
+    def claim(self):
+        self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g1"], job=self.CLAIM)), "test: CLI claim")
+
+    def pause(self):
+        return self.pool.update(lambda tx: release_pause.pause(tx, "u", "r"), "test: paused")
+
+    def g(self, gid="g1"):
+        return self.snap().groups[gid]
+
+    def pages(self, gid="g1"):
+        return [r for r in self.snap().inbox.values() if r.get("ref") == gid]
+
+    def test_rc1_claimed_during_the_fix_ticket_writes_no_outcome_and_starts_no_rerun(self):
+        for paused in (False, True):
+            with self.subTest(paused=paused):
+                self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g1"], job=self.mine)), "test: reset")
+                if paused:
+                    self.pause()
+                self.result(False, "rc 1\nx")
+                c = self.ctl()
+
+                def fix(*a, **k):
+                    self.claim()                # `tickets release gN` while the opener runs
+                    return dict(self.RERUN)
+                with mock.patch.object(c, "release_fix", side_effect=fix), \
+                        mock.patch.object(c, "start_release") as start, \
+                        mock.patch.object(c, "flaky_fix", return_value=None):
+                    c.after_release("g1", self.mine, 1)
+                start.assert_not_called()
+                g = self.g()
+                self.assertEqual((g["job"], g["release"]), (self.CLAIM, "pending"))
+                self.assertNotIn("release_held", g)
+                self.assertNotIn("release_rerun", g)
+                self.assertEqual(g["history"][-1]["event"], self.LOST)
+                self.assertEqual(self.pages(), [])
+
+    def test_a_collected_outcome_does_not_overwrite_a_newer_claim(self):
+        for ok in (True, False):
+            with self.subTest(ok=ok):
+                self.claim()
+                self.result(ok, "" if ok else "rc 86\nx")
+                self.ctl().after_release("g1", self.mine, 0 if ok else 86)
+                g = self.g()
+                self.assertEqual((g["job"], g["release"]), (self.CLAIM, "pending"))
+                self.assertEqual(g["history"][-1]["event"], self.LOST)
+                self.assertEqual(self.pages(), [])
+
+    def test_a_pause_after_the_snapshot_holds_the_release_instead_of_starting_it(self):
+        import ticket_controller
+        self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g1"], job=None)), "test: no job")
+        c = self.ctl()
+        marks = []
+
+        def spawn(*a, **k):
+            marks.append(self.pause())          # committed between the caller's snapshot and the write
+            return mock.Mock(pid=4250)
+        with mock.patch.object(ticket_controller.osx, "spawn", side_effect=spawn), \
+                mock.patch("controller.release.osx.kill_tree") as kill, \
+                mock.patch.object(c, "flaky_fix", return_value=None):
+            self.assertFalse(c.start_release("g1", self.sha, ["1"], rerun=dict(self.RERUN)))
+        kill.assert_called_once_with(4250)
+        self.assertEqual(c.children, {})
+        g = self.g()
+        self.assertFalse(g.get("job"))
+        self.assertEqual((g["release"], g["release_held"]["pause"]), ("held", marks[0]["id"]))
+        self.assertEqual(g["release_rerun"], self.RERUN)
+        self.assertEqual([p["kind"] for p in self.pages()], ["landed"])
+        c.finish_jobs(self.snap())             # held, so not "pending without a job" (lost)
+        self.assertEqual(self.g()["release"], "held")
+
+    def test_a_queued_release_under_a_pause_is_held_and_resume_supersedes_it(self):
+        import ticket_controller
+        self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g1"], job=None,
+                                                      release_queued={"rerun": None, "release": None})), "test: q")
+        mark = self.pause()
+        c = self.ctl()
+        with mock.patch.object(ticket_controller.osx, "spawn") as spawn, \
+                mock.patch.object(c, "flaky_fix", return_value=None):
+            c.finish_jobs(self.snap())
+        spawn.assert_not_called()
+        g = self.g()
+        self.assertEqual((g["release"], g["release_held"]["pause"]), ("held", mark["id"]))
+        self.assertNotIn("release_queued", g)
+        self.assertEqual([p["kind"] for p in self.pages()], ["landed"])
+        # g2 lands during the pause (held, no page of its own), then resume: g1 superseded by g2
+        git(self.proj, "commit", "-q", "--allow-empty", "-m", "g2")
+        sha2 = git(self.proj, "rev-parse", "main").strip()
+
+        def g2(tx):
+            grp = {"id": "g2", "state": "landed", "landed_sha": sha2, "branch": "int/g2", "members": [],
+                   "release": "pending", "release_log": "y.log", "job": None, "fix_round": 0}
+            release_pause.hold(tx, grp, mark)
+            tx.put_group(grp)
+        self.pool.update(g2, "test: g2 held")
+        res = self.pool.update(lambda tx: release_pause.resume(tx, "u", lambda cands: "g2"), "test: resumed")
+        self.assertEqual((res["release"], res["superseded"]), ("g2", ["g1"]))
+        with mock.patch.object(ticket_controller.osx, "spawn", return_value=mock.Mock(pid=4251)) as spawn:
+            c.finish_jobs(self.snap())
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args[0][0][3], "g2")
+        self.assertEqual(self.g()["release"], "superseded")
+
+    def test_a_queued_rerun_held_under_a_pause_keeps_its_one_run_more(self):
+        import ticket_controller
+        self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g1"], job=None,
+                                                      release_queued={"rerun": dict(self.RERUN), "release": None})),
+                         "test: queued rerun")
+        self.pause()
+        c = self.ctl()
+        with mock.patch.object(ticket_controller.osx, "spawn") as spawn, \
+                mock.patch.object(c, "flaky_fix", return_value=None):
+            c.start_queued_release()
+        spawn.assert_not_called()
+        g = self.g()
+        self.assertEqual((g["release"], g["release_rerun"]), ("held", self.RERUN))
+        self.pool.update(lambda tx: release_pause.resume(tx, "u", lambda cands: cands[-1]), "test: resumed")
+        with mock.patch.object(ticket_controller.osx, "spawn", return_value=mock.Mock(pid=4252)) as spawn:
+            c.finish_jobs(self.snap())
+        spawn.assert_called_once()
+        g = self.g()
+        self.assertTrue(g["job"]["rerun"])
+        self.assertEqual(g["release_rerun"], self.RERUN)
+
+
 if __name__ == "__main__":
     unittest.main()
