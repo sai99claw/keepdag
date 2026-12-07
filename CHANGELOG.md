@@ -126,6 +126,12 @@ All notable changes to KeepDAG are recorded here. The format follows
   project" with the main session's checklist.
 
 ### Fixed
+- Release ownership (cluster B): a collected release job whose stamp is no longer the group's job (a
+  `tickets release` run claimed the group, e.g. while the rc-1 fix ticket was opened) writes only a
+  `release outcome not recorded: the job was re-claimed` event: no outcome, no page, no rerun (F-01). A
+  release about to start when releases were paused after the caller's look is held under that pause
+  instead (its job is stopped), and a queued release is held at once while paused, keeping its rerun, so
+  `actl release resume` supersedes it like any other held group (F-07).
 - Group transitions (cluster C): an open group's `merge_wait` no longer holds it once no ready member can
   start; closing it drops the mark and closes its page (F-04). The runnable check (D-146) runs once per
   tick before ended jobs are read: a green regression collected while blocked stops at verified, a red

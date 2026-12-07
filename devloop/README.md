@@ -2689,7 +2689,16 @@ The release runs in a checkout of the landing commit and should leave its tracke
   (`release` `pending` with the job; its flaky fix is not run again); every other held group's release
   becomes `superseded` (`release_superseded: {by, at}`, a `release superseded` event) and never runs.
   A group that lands while not paused supersedes every held group the same way, so a held group is
-  never released after a newer landing.
+  never released after a newer landing. The pause is read again in the write that records a release
+  job: paused since the controller looked, the job is stopped and the release held the same way (a
+  resumed one keeps its earlier flaky fix). A release queued behind another group's (`release_queued`)
+  is held as soon as releases are paused, whether or not a release job still runs, its rc-1 run once
+  more kept (`release_rerun`), so resume supersedes it like any other held group.
+- **Release outcome owner**: only the collector of the job whose stamp is the group's `job` writes that
+  release's outcome. When the group's job changed while the controller collected it (a `tickets
+  release gN` run claimed it, for instance during the rc-1 fix ticket), the controller writes only the
+  event `release outcome not recorded: the job was re-claimed`: no outcome, no page, no run once more;
+  the claiming run writes its own.
 - **A merged or landed ticket is frozen**: nobody revises or reopens it (`ticket_creator.py
   --revise` from any caller and `tickets.py ready` refuse with one line, D-089); overturning one takes a
   new ticket through `actl new --request "..."`, which may revert it. Cancelling a merged ticket
