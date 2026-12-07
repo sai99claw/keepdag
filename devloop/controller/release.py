@@ -21,6 +21,7 @@ def release_ask(gid, main, sha12):
 
 
 CLI_CLAIM = "tickets release"   # the `by` of the job `tickets release` claims for its run
+CALM = "calm"
 RECLAIMED = "release outcome not recorded: the job was re-claimed"
 
 
@@ -171,6 +172,8 @@ class ReleaseMixin:
             self.hold_for_phase(gid)
             return
         g, q = snap.groups[gid], snap.groups[gid]["release_queued"]
+        if (q.get("calm_until") or 0) > time.time() and host.pressure(self.cfg) is not None:
+            return                              # the rerun after rc 1 waits for calm, until calm_until
         self.start_release(gid, g["landed_sha"], landed_ids(snap, gid), rerun=q.get("rerun"), release=q.get("release"))
 
     def hold_queued(self, gid, ids):
@@ -238,6 +241,8 @@ class ReleaseMixin:
         deployed = release.deployed(rel_log)
         if not job.get("rerun") and not released and release.product_failed(rel_text) and not deployed:
             rerun = self.release_fix(dict(g, members=ids), sha, rel_log, rel_text)
+            pressure = self.pressure_of(gid) if self.cfg.values.get("max_load_per_cpu") is not None else None
+            calm = pressure is not None
 
             def hold(tx):
                 grp, mark = tx.data.groups[gid], release_pause.paused(tx.data)
@@ -246,14 +251,20 @@ class ReleaseMixin:
                     tx.put_group(grp)
                     return RECLAIMED, False
                 if mark is None:
-                    return None, False
+                    if not calm:
+                        return None, False
+                    grp["job"] = None           # the rerun waits for calm: queued, started by a later tick
+                    grp["release_queued"] = {"rerun": rerun, "release": None,
+                                             "calm_until": time.time() + self.cfg.regression_timeout_seconds}
+                    grp["release_rerun"] = rerun
+                    event(grp, "release rerun waits for calm", line=rerun["line"], pressure=pressure)
+                    tx.put_group(grp)
+                    return CALM, False
                 return mark, hold_paused(tx, grp, mark, rerun)
             mark, first = self.pool.update(hold, "group %s: release held" % gid)
-            if mark == RECLAIMED:
+            if mark in (RECLAIMED, CALM):
                 return
             if mark is None:
-                if self.cfg.values.get("max_load_per_cpu") is not None and self.pressure_of(gid) is not None:
-                    host.wait_calm(self.cfg, time.time() + self.cfg.regression_timeout_seconds)
                 self.start_release(gid, sha, ids, rerun=rerun)
             else:
                 self.release_held(gid, sha, ids, mark, first, release.with_checkout(
