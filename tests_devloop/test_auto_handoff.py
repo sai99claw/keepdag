@@ -293,7 +293,10 @@ class T179Acceptance(LoopCase):
         self.assert_handed(t, "every worker_simple command is parked: " + self.LOGIN_PART, None, began)
         self.assertEqual(len(t.get("cost") or []), 1, t.get("cost"))
         self.assertEqual([c.get("outcome") for c in self.worker_rows(t)], ["needs login"], t.get("cost"))
-        self.assertEqual(len(self.env_pages("1")), 1)
+        # F-13: this run parked agy.sh and wrote the one login page (agents._park_login), which closes by
+        # itself once the account works: no second env page with the ticket's ref
+        self.assertEqual(self.env_pages("1"), [])
+        self.assertEqual([p.get("acked") for p in self.env_pages("login-agy.sh")], [False])
 
     def test_items3_4_a_far_quota_reset_hands_off_without_a_page(self):
         self.assert_new_names()

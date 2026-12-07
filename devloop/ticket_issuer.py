@@ -16,7 +16,7 @@ and the test runs of a free 'unfinished' round that a test limit cut, not counte
      a replay that conflicts ends the round before any agent: the branch restarts at its start
      point, its old head kept under refs/devloop/before-rebase/ ('rebase conflict')
   1. worker (+ verifier while the ticket has no cases yet) work in their own worktrees; while
-     the issuer waits for them (and for the reviewer in step 4) it reads the ticket every
+     the issuer waits for them (and for the reviewer in step 5) it reads the ticket every
      devloop.poll_seconds, and a revision that changes the round's work stops the round's agents
      and ends the round, free; the same check runs after the hand-ins and right before step 6.
      A verifier whose branch changes a path that is not a test (core.cases.is_test_path with
@@ -30,12 +30,7 @@ and the test runs of a free 'unfinished' round that a test limit cut, not counte
      in the ticket's cases["changed"]; an entry names a case by its exact name, alone or as a
      part of Class.method / a dotted or path::Class id), else the round ends
   3. hard_block check on what the ticket changes
-  4. reviewer, when the ticket asks for one; it only reads: a reviewer that left the worktree
-     on another commit or dirty has that discarded (HEAD kept under
-     refs/devloop/dropped/t<N>-review-r<R>) and the round ends with that feedback
-     (the project phase, core/phase.rules read at each round start, can turn the verifier and
-     its red check (step 1, 5) and the reviewer off: explore runs neither, D-114)
-  5. the verifier's cases run on the ticket branch, then the worker's unit tests, then the existing
+  4. the verifier's cases run on the ticket branch, then the worker's unit tests, then the existing
      tests that name what the ticket changed (run_cases; each within budget(), keeping time for 6);
      a red unit or affected test is run again on the ticket's base, and one red there before the
      ticket is not held against it (base_failures; a unit test red on the base pages its group
@@ -43,7 +38,14 @@ and the test runs of a free 'unfinished' round that a test limit cut, not counte
      the ids that passed in it are carried over unless the files changed since cover them, and
      only the rest run (gate_run, carried_over, #77); the same test limit cutting a gate in
      devloop.max_unfinished_rounds rounds in a row stops the ticket (timeout) with one page that
-     suggests a larger tests.timeout_seconds.run (stop_unfinished)
+     suggests a larger tests.timeout_seconds.run (stop_unfinished). A red run ends the round
+     here: the worker gets it next round and no reviewer runs (D-148 item 5)
+  5. reviewer, only after a green step 4 and when the ticket asks for one; it only reads: a
+     reviewer that left the worktree on another commit or dirty has that discarded (HEAD kept
+     under refs/devloop/dropped/t<N>-review-r<R>) and the round ends with that feedback; a
+     rejection sends the worker back, and its change runs steps 4 and 5 again next round
+     (the project phase, core/phase.rules read at each round start, can turn the verifier and
+     its red check (step 1, 4) and the reviewer off: explore runs neither, D-114)
   6. the ticket branch takes in the latest target and moves the target forward (compare-and-swap;
      if another ticket moved it first, take it in again)
 
@@ -63,7 +65,11 @@ the round as above, UNCHANGED or a failed revision add a line to the red check's
 Out of rounds, out of
 time, hard_block, environment, or a question only the user can answer -> the ticket is "stuck"
 and the main session gets one page. A worker's blocked hand-in gets one decision page, unless
-a revise escalated in that round (its page is the page). When the blocked hand-in
+a revise escalated in that round (its page is the page); a verifier that finished that round
+has its cases saved first when they pass the red check and no revision since the round start
+changed the brief or threw the cases out (F-18b), so a retry starts no verifier. Every stuck write
+keeps the cost rows of the round under way (U5). A worker's done hand-in that declares
+tests_changed records it as one 'worker changed existing tests' event (F-14b). When the blocked hand-in
 names "failing" test ids, devloop runs them on the ticket branch first: when they pass, the block
 was the agent's own environment, the round is free (agent_env) and the worker runs again next
 round on the next command of its chain.
@@ -105,8 +111,10 @@ When every command of an agent's chain is parked and the earliest reset is more 
 devloop.handoff_wait_minutes away or never comes (agents.LongWait), the issuer hands the ticket off
 the same way by itself (event 'handed off' with auto true) and marks it 'parked' {role, since,
 until, text, commands}, so the controller holds it until a command of that chain is free; a park
-that needs a login also writes one env page (a no_credit park never hands a ticket off), which
-`tickets login-ok` of one of those commands acks. `tickets ready N`, `tickets approve` and a user
+that needs a login also writes one env page, unless the local pool already holds an unread
+"login-<key>" page for each such command (F-13; agents._park_login writes it only in the project
+whose run parked the account, and it closes by itself), which `tickets login-ok` of one of those
+commands acks (a no_credit park never hands a ticket off). `tickets ready N`, `tickets approve` and a user
 decision drop the mark.
 
 The round counters (free rounds, the unmeasured and same-red streaks) read the ticket's round_log,
@@ -127,7 +135,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import affected as affected_mod  # noqa: E402
-from core import agents, chain, cooldown, inflight, logtail, memory, merged, osx, pages, phase, promptsize, sandbox, slots, testrun, ticketlock, worktrees  # noqa: E402
+from core import agents, chain, cooldown, envpages, inflight, logtail, memory, merged, osx, pages, phase, promptsize, sandbox, slots, testrun, ticketlock, worktrees  # noqa: E402
 from core.cases import CASE_RE, blob, case_definitions, case_mark, changed_beyond_cases, changed_definitions, is_test_path, test_roots  # noqa: E402,F401
 from core.config import SIMPLE_CHAINS, Config, pool_for  # noqa: E402
 from core.gitx import Git, GitError, TreeInUse  # noqa: E402
@@ -770,8 +778,13 @@ class Issuer:
                     escalated = True
             text = whand.result.get("text") or "worker says the ticket needs your decision"
             if escalated:
+                self.keep_blocked_cases(vh)
                 raise Stuck("decision", text, page=False)
-            blocked = self.blocked_check(work, text, whand.result.get("failing"))
+            try:
+                blocked = self.blocked_check(work, text, whand.result.get("failing"))
+            except Stuck:
+                self.keep_blocked_cases(vh)
+                raise
         else:
             blocked = None
         if brief_revised(self.ticket()):
@@ -786,7 +799,12 @@ class Issuer:
             problems.append(whand.problem())
         elif whand and whand.kind != "revise":
             self.worker_ok = True
+            declared = whand.result.get("tests_changed") if whand.kind == "done" else None
+            if isinstance(declared, list) and declared:
+                self.save(lambda x: event(x, "worker changed existing tests", round=r, tests=declared[:20]),
+                          "worker declared %d changed test(s)" % len(declared))
         if ver:
+            refused = None if vh.problem() or vh.kind == "revise" else self.cases_problem(vh)
             if vh.problem():
                 problems.append(vh.problem())
             elif vh.kind == "revise" and whand is not None and whand.kind == "revise" and not wkept:
@@ -797,19 +815,8 @@ class Issuer:
                 if end == "revised":
                     return self.revised_mid_round([], costs), costs
                 problems.append(text)
-            elif vh.kind != "cases" or not vh.result.get("run"):
-                problems.append("verifier hand-in has no \"run\" list of case ids")
-            elif self.repo.out("rev-list", "--count",
-                               "%s..%s" % (self.target, self.cases_branch)) == "0":
-                problems.append("verifier committed nothing on %s" % self.cases_branch)
-            elif self.verifier_non_tests():
-                bad = self.verifier_non_tests()
-                problems.append("verifier: %s changes files that are not tests: %s; the verifier writes "
-                                "only test files (acceptance cases and what they need under the test "
-                                "folders): put these back as they are on %s"
-                                % (self.cases_branch, ", ".join(bad[:10]), self.target))
-                self.save(lambda x: event(x, "verifier changes refused", paths=bad[:20]),
-                          "verifier changed non-test files")
+            elif refused:
+                problems.append(refused)
             else:
                 ids = [str(x) for x in vh.result["run"]]
                 wrong = self.red_check(ids)
@@ -823,9 +830,7 @@ class Issuer:
                         self._free = "red_check"
                     problems.append("verifier: " + wrong + ("\n" + kept if kept else ""))
                 else:
-                    cases = {"branch": self.cases_branch, "run": ids}
-                    self.save(lambda x: (x.__setitem__("cases", cases), event(x, "cases ready")),
-                              "cases ready")
+                    self.save_cases(ids)
                     t = self.ticket()
         if problems:
             self._verifier_only = self.worker_ok
@@ -849,6 +854,10 @@ class Issuer:
 
         self.hard_block(g, t)
 
+        # D-148 item 5: the cases run first; a red run goes back to the worker with no reviewer run
+        failed = self.run_cases(t)
+        if failed:
+            return failed, costs
         if self.reviews(t):
             reviewed, loose = g.sha("HEAD"), untracked(g)
             rh = self.start("reviewer", "reviewer.md", t, r, self.wt).finish(
@@ -867,11 +876,45 @@ class Issuer:
                 return rh.problem(), costs
             if rh.result.get("verdict") != "pass":
                 return "review: " + str(rh.result.get("feedback") or "failed without a reason"), costs
-
-        failed = self.run_cases(t)
-        if failed:
-            return failed, costs
         return self.merge_unless_revised(g, t, costs), costs
+
+    def cases_problem(self, vh):
+        """What is wrong with the verifier's cases hand-in `vh` before its red check, or None. A
+        branch that changes files that are not tests is refused with one event."""
+        if vh.kind != "cases" or not vh.result.get("run"):
+            return "verifier hand-in has no \"run\" list of case ids"
+        if self.repo.out("rev-list", "--count", "%s..%s" % (self.target, self.cases_branch)) == "0":
+            return "verifier committed nothing on %s" % self.cases_branch
+        bad = self.verifier_non_tests()
+        if not bad:
+            return None
+        self.save(lambda x: event(x, "verifier changes refused", paths=bad[:20]),
+                  "verifier changed non-test files")
+        return ("verifier: %s changes files that are not tests: %s; the verifier writes only test files "
+                "(acceptance cases and what they need under the test folders): put these back as they "
+                "are on %s" % (self.cases_branch, ", ".join(bad[:10]), self.target))
+
+    def save_cases(self, ids):
+        cases = {"branch": self.cases_branch, "run": ids}
+        self.save(lambda x: (x.__setitem__("cases", cases), event(x, "cases ready")), "cases ready")
+
+    def keep_blocked_cases(self, vh):
+        """F-18b: the worker's blocked hand-in is about to stop the ticket; a verifier that finished
+        this round with cases that pass the red check has them saved first, so the next run starts
+        no verifier - unless a revision since the round start changed the brief or threw the cases
+        out (cases_wrong). A red check that cannot run, or rejects them, keeps nothing and does not
+        replace the blocked worker's Stuck."""
+        if vh is None or vh.problem() or vh.kind != "cases" or brief_revised(self.ticket()):
+            return
+        if self.cases_problem(vh):
+            return
+        ids = [str(x) for x in vh.result["run"]]
+        try:
+            if self.red_check(ids):
+                return
+        except Stuck:
+            return
+        self.save_cases(ids)
 
     def revise_hand(self, hand, role):
         """A kind "revise" hand-in of `role` (worker | verifier): the issuer runs the opener's
@@ -961,9 +1004,10 @@ class Issuer:
 
     def handoff_wanted(self):
         """The 'handoff' request of the ticket file in the local pool checkout (as revision_seen
-        reads it), or None; an unreadable file counts as none yet."""
+        reads it, through pool.peek), or None; an unreadable file, or one a write is still
+        committing, counts as none yet."""
         try:
-            t = osx.read_json(os.path.join(self.pool.path, "tickets", "%s.json" % self.id), None)
+            t = self.pool.peek(os.path.join("tickets", "%s.json" % self.id))
         except osx.OSFailure:
             return None
         req = t.get("handoff") if isinstance(t, dict) else None
@@ -2545,14 +2589,17 @@ class Issuer:
 
     def long_wait_off(self, exc, rows):
         """agents.LongWait: hand the ticket off by itself with the LongWait row, the 'parked' mark
-        and, when a parked command needs a login, one env page."""
+        and, when a parked command needs a login and this project's pool holds no unread
+        "login-<key>" page for it (agents._park_login writes that page only in the project whose
+        run parked the account, and it closes by itself, F-13), one env page."""
         reason = "every %s command is parked: %s" % (
             exc.role, "; ".join(cooldown.part(p["command"], p["state"], p["until"]) for p in exc.parked))
         until = time.strftime(cooldown.FMT, time.gmtime(exc.until)) if exc.until is not None else None
         self.hand_off({"reason": reason}, rows + ([exc.row] if exc.row is not None else []),
                       parked={"role": exc.role, "since": osx.now(), "until": until, "text": reason,
                               "commands": [p["command"] for p in exc.parked]})
-        if any(p["state"] == "needs_login" for p in exc.parked):
+        logins = ["login-" + p["command"] for p in exc.parked if p["state"] == "needs_login"]
+        if logins and envpages.unread(self.pool.path, logins) != set(logins):
             self.pool.report("env", self.id, "#%s was handed off: %s\nit starts again by itself when one "
                              "of them is free" % (self.id, reason))
 
@@ -2722,7 +2769,7 @@ def _outcome(issuer):
     except Stuck as exc:
         issuer.stop_agents()
         _safe(lambda: issuer.stuck(exc.reason, exc.text, exc.page, exc.detail, too_large=exc.too_large,
-                                   costs=[c for c in issuer.round_costs or [] if c] if exc.too_large else None))
+                                   costs=[c for c in issuer.round_costs or [] if c]))   # U5: every Stuck
         print("ticket_issuer: #%s stuck (%s): %s" % (issuer.id, exc.reason, exc.text), file=sys.stderr)
         return 1
     except Interrupted as exc:

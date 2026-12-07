@@ -190,6 +190,8 @@ if role == "worker":
             sys.exit(0)
     commit("work %s" % ticket)
     done = {"kind": "done", "summary": action}
+    if action == "tests_declared":   # F-14b: an existing test the worker fixed, declared in tests_changed
+        done["tests_changed"] = [{"test": "tests.test_old.TOld", "why": "asserted the old value"}]
     if action == "edit_cases_declared":
         done["cases_changed"] = [{"case": "T%sAcceptance" % ticket, "acceptance": "a", "why": "asserts the wrong thing"}]
     if action == "lessons":

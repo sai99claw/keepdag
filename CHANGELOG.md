@@ -132,6 +132,12 @@ All notable changes to KeepDAG are recorded here. The format follows
   release about to start when releases were paused after the caller's look is held under that pause
   instead (its job is stopped), and a queued release is held at once while paused, keeping its rerun, so
   `actl release resume` supersedes it like any other held group (F-07).
+- Issuer hand-in and accounting (cluster F, L6): the ticket's cases run before the reviewer, and the
+  reviewer runs only on green (D-148 item 5); a blocked worker's stop keeps a finished verifier's cases
+  that pass the red check, so a retry starts no verifier (F-18b); every stuck write keeps the round's
+  cost rows (U5); a login hand-off writes no `#N was handed off` env page when this project already has
+  the unread `login-<key>` page (F-13); the handoff check reads the ticket through `pool.peek` (U1); a
+  worker's `tests_changed` is recorded as one `worker changed existing tests` event (F-14b).
 - Group transitions (cluster C): an open group's `merge_wait` no longer holds it once no ready member can
   start; closing it drops the mark and closes its page (F-04). The runnable check (D-146) runs once per
   tick before ended jobs are read: a green regression collected while blocked stops at verified, a red
