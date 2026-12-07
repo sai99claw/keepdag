@@ -125,6 +125,9 @@ All notable changes to KeepDAG are recorded here. The format follows
   release failed keeps its reminders and is no doctor warning (F-10); the dashboard shows
   main-session pages without an ack form and refuses a web ack of one (F-15); one board job runs
   per page (U4).
+- The affected-tests run before a merge (#58) now runs the recorded case ids of another ticket
+  whose acceptance-case file names what the ticket changed; before, a project `select` that maps a
+  case file only to its guard modules let such a stale case through to the group regression (T-c).
 - macOS test and platform fixes: `devloop/core/osx.py` (`boot_id`, `group_members`) and
   `devloop/core/host.py` fall back to `/usr/sbin/sysctl` and `/bin/ps` when not on `PATH` (e.g.
   under launchd or narrowed test `PATH`s), `osx.proc_started` / `osx.proc_argv` replace Linux-only

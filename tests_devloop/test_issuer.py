@@ -5232,5 +5232,66 @@ class GateBudgetsAndUnfinished(LoopCase):
         self.assertIn("base worktree", ev[0]["why"])
 
 
+class AffectedLandedCaseFiles(LoopCase):
+    """T-c / R1 (the issuer's earlier net): an existing acceptance-case file of another ticket that
+    names what this ticket changed runs that ticket's recorded case ids in the affected run, even
+    when the project's `select` maps the case file only to guard modules (tabby_pool maps
+    verify/*.py to test_load_time_clock / test_verify_api), so the stale case reaches the worker."""
+
+    SELECT = ("import os, sys\n"
+              "for p in sys.stdin.read().split():\n"
+              "    name = os.path.basename(p)[:-3]\n"
+              "    print('test_guard' if name.startswith('test_ticket_') else name)\n")
+
+    def setUp(self):
+        super().setUp()
+        for k in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            del self.env[k]
+        self.run_ids = os.path.join(self.tmp, "run-ids.txt")
+        self.env["FAKE_RUN_IDS"] = self.run_ids
+        select = os.path.join(self.tmp, "select.py")
+        with open(select, "w") as fh:
+            fh.write(self.SELECT)
+        path = os.path.join(self.proj, "board", "config.json")
+        with open(path) as fh:
+            cfg = json.load(fh)
+        cfg["tests"]["select"] = "python3 %s" % select
+        with open(path, "w") as fh:
+            json.dump(cfg, fh)
+        os.makedirs(os.path.join(self.proj, "src"))
+        os.makedirs(os.path.join(self.proj, "tests"))
+        files = {"src/pad.py": 'LABEL = "Total amount"\n',
+                 "tests/test_guard.py": "# a guard over the case files; passes\n",
+                 "tests/test_ticket_9.py": ('class T9Acceptance:\n'
+                                            '    pass\n# expects ["src/pad.py", "Total amount"]\n')}
+        for rel, text in files.items():
+            with open(os.path.join(self.proj, rel), "w") as fh:
+                fh.write(text)
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-qm", "pad and #9's landed acceptance case")
+        self.add(9, state="landed", cases={"branch": "t/9-cases", "run": ["test_ticket_9"]})
+
+    def runs(self):
+        if not os.path.exists(self.run_ids):
+            return []
+        with open(self.run_ids) as fh:
+            return [line.split() for line in fh.read().splitlines()]
+
+    def test_a_landed_case_file_naming_the_changed_string_sends_the_worker_back(self):
+        self.config(max_rounds=2)
+        self.add(1)
+        self.env["FAKE_WORKER_FILES"] = json.dumps({"src/pad.py": 'LABEL = "Sum"\n'})
+        self.plan(worker={"1": ["write_files"] * 2})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        self.assertEqual((t["state"], (t.get("stuck") or {}).get("reason")), ("stuck", "rounds"),
+                         (self.runs(), t["history"]))
+        self.assertIn("- test_ticket_9: AssertionError: 'Total amount' not in src/pad.py", t["feedback"][-1])
+        self.assertEqual(self.runs()[:2], [["test_guard", "test_ticket_9"], ["test_ticket_9"]])
+        events = [h for h in t["history"] if h["event"] == "affected tests"]
+        self.assertEqual(events[0]["ids"], ["test_guard", "test_ticket_9"], t["history"])
+
+
 if __name__ == "__main__":
     unittest.main()
