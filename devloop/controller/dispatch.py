@@ -38,8 +38,8 @@ class DispatchMixin:
         if not self.rules.consolidate:
             return False                        # D-114: explore collects lessons and leaves them waiting
         due = memory.due(snap, cfg=self.cfg)
-        if not due or self.memory_short() is not None or self.restart_to is not None:
-            return False
+        if not due or self.memory_short() is not None or self.restart_to is not None or self.blocked_by:
+            return False                        # D-146: no keeper starts while the project is not runnable
         layer, name = due[0]
         argv = ["python3", os.path.join(LOOP, "memory_keeper.py"), "--layer", layer, "--name", name]
         log = os.path.join(self.cfg.runs_dir("memory"), "keeper.log")
@@ -57,7 +57,7 @@ class DispatchMixin:
         self.pool.update(change, "memory: keeper %s" % ("started" if job else "done"))
 
     def dispatch(self, snap):
-        if self.runnable_blocked(snap):
+        if self.blocked_now(snap):
             return 0                            # D-146: no ticket starts until the project is repaired
         if self.adopt(snap):
             snap = self.pool.snapshot()

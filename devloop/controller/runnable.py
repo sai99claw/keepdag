@@ -1,8 +1,10 @@
 """D-146: the controller does not run a project that is not in a runnable state (core/runnable.py).
 
-At the start of advance_groups and dispatch the check runs on that step's snapshot. While a
-violation holds: no ticket starts, no regression or fix round starts, no group is closed or landed
-and main is not merged into a branch (running work finishes; ended jobs are still collected); one
+tick() runs the check once, on its first snapshot, before ended jobs are read (F-09; advance_groups
+and dispatch called alone run it themselves). While a violation holds: no ticket starts, no
+regression, fix round, release or memory keeper starts, no group is closed or landed (a green
+regression collected then stops at verified) and main is not merged into a branch (running work
+finishes; ended jobs are still collected); one
 env page with audience "main" (ref "runnable") lists each violation and its fix. The page is written
 once per distinct set of violations: a page with the same set (read or not) is not written again;
 a new set closes the unread page and writes a new one; once the check passes again the unread page
@@ -35,6 +37,12 @@ class RunnableMixin:
     """D-146's check in the controller; mixed into ticket_controller.Controller."""
 
     blocked_by = ()     # the violations of the last check (also for Controllers built without __init__)
+    tick_checked = False   # F-09: tick() made this tick's check; advance_groups and dispatch reuse it
+
+    def blocked_now(self, snap):
+        """This tick's check (tick() runs it once, before ended jobs are read, F-09), or a check on
+        `snap` when called outside tick()."""
+        return bool(self.blocked_by) if self.tick_checked else self.runnable_blocked(snap)
 
     def runnable_blocked(self, snap):
         """True while the project is not runnable (core/runnable.violations on `snap`, with

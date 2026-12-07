@@ -304,5 +304,108 @@ class Doctor(Fixture):
         self.assertTrue(rows[1][1].startswith("devloop.aggressive_parallel: true"))
 
 
+class BlockedTick(Fixture):
+    """F-09 (D-146 #2): tick() checks runnable once, before ended jobs are read. While blocked an
+    ended regression is still collected, but a green one stops at verified (it lands on the tick
+    after the repair, main unchanged until then) and a red one leaves pr with fix_retry (the fixer
+    starts after the repair); no queued or held release and no memory keeper starts."""
+
+    def ended_regression(self, status):
+        """g1 (pr, #1 merged, int/g1 one commit ahead of main) whose regression ended with `status`;
+        g2 (#2 ready) not linked to g1 by an edge: chain gap R1."""
+        self.branch("int/g1")
+        tree = os.path.join(self.tmp, "side")
+        git(self.proj, "worktree", "add", "-q", tree, "int/g1")
+        with open(os.path.join(tree, "g1.txt"), "w") as fh:
+            fh.write("g1\n")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", "g1")
+        git(self.proj, "worktree", "remove", "--force", tree)
+        head = git(self.proj, "rev-parse", "int/g1")
+        out = os.path.join(self.tmp, "result-%s.json" % status)
+        report = {"status": status, "sha": head, "summary": "%s: 1 case" % status}
+        if status == "red":
+            report["failures"] = [{"id": "t.c.x", "message": "boom"}]
+        osx.write_json(out, report)
+        dead = {"pid": 999999999, "host": osx.host(), "boot": osx.boot_id(), "started": osx.now()}
+        self.two(t1="merged", g1="pr", edges={})
+        self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g1"], job={
+            "kind": "regression", "stamp": dead, "out": out})), "test: regression job")
+        return head
+
+    def test_green_stops_at_verified_and_lands_after_repair(self):
+        head = self.ended_regression("green")
+        main = git(self.proj, "rev-parse", "main")
+        c = self.ctl()
+        c.tick()
+        g = self.snap().groups["g1"]
+        self.assertEqual((g["state"], g.get("job"), g.get("verified_sha")), ("verified", None, head), g.get("history"))
+        self.assertEqual(git(self.proj, "rev-parse", "main"), main, "main does not move while blocked")
+        self.after({"g2": ["g1"]})
+        c.tick()
+        self.assertEqual(self.snap().groups["g1"]["state"], "landed", self.snap().groups["g1"].get("history"))
+        self.assertEqual(git(self.proj, "merge-base", "main", head), head, "main carries g1")
+
+    def test_red_leaves_fix_retry_and_the_fixer_starts_after_repair(self):
+        self.ended_regression("red")
+        c = self.ctl()
+        c.tick()
+        g = self.snap().groups["g1"]
+        self.assertEqual(c.jobs, [], "no fix round starts while blocked")
+        self.assertEqual((g["state"], g.get("fix_retry"), int(g.get("fix_round") or 0)), ("pr", True, 0),
+                         g.get("history"))
+        self.assertTrue(g.get("fix_report") and os.path.isfile(g["fix_report"]), g)
+        self.after({"g2": ["g1"]})
+        c.tick()
+        self.assertEqual(c.jobs, [("g1", "fixer")])
+
+    def test_no_keeper_while_blocked(self):
+        self.two(edges={})
+        c = self.ctl()
+        spawned = []
+        c.runnable_blocked(self.snap())
+        with mock.patch("ticket_controller.memory.due", return_value=[("role", "worker")]), \
+                mock.patch("core.osx.spawn", side_effect=lambda *a, **kw: spawned.append(a) or mock.Mock(pid=1)):
+            self.assertFalse(c.consolidate(self.snap()))
+        self.assertEqual(spawned, [])
+
+    def test_no_queued_or_held_release_while_blocked(self):
+        self.two(edges={})
+        main = git(self.proj, "rev-parse", "main")
+        self.group("g8", [], state="landed", landed_sha=main, release_queued={"release": "pending"})
+        self.group("g9", [], state="landed", landed_sha=main, release="held")
+        c = self.ctl()
+        started = []
+        c.start_release = lambda gid, *a, **kw: started.append(gid)
+        c.runnable_blocked(self.snap())
+        c.finish_jobs(self.snap())
+        self.assertEqual(started, [])
+
+
+class PromptPauseWithoutForever(Fixture):
+    """U6: a group paused because its agent's prompt is too large (D-147) waits for
+    `actl tickets rerun gN` also under a run without --forever (other pauses restart on `actl run`)."""
+
+    def paused(self, reason):
+        self.branch("int/g1")
+        report = os.path.join(self.tmp, "base.json")
+        osx.write_json(report, {"status": "red", "summary": "red"})
+        self.add(1, group="g1", state="merged")
+        self.group("g1", ["1"], state="pr", fix_retry=True, fix_report=report,
+                   paused={"reason": reason, "at": osx.now(), "text": "x"})
+
+    def test_prompt_pause_starts_no_fixer(self):
+        self.paused("prompt")
+        c = self.ctl(forever=False)
+        self.assertFalse(c.tick(), "only a paused group is left: the run ends")
+        self.assertEqual(c.jobs, [])
+
+    def test_other_pause_restarts(self):
+        self.paused("fixer")
+        c = self.ctl(forever=False)
+        c.advance_groups(self.snap())
+        self.assertEqual(c.jobs, [("g1", "fixer")])
+
+
 if __name__ == "__main__":
     unittest.main()

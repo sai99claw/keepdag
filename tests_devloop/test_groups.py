@@ -1583,5 +1583,36 @@ class ChainGateUnits(LoopCase):
         self.assertTrue(self.busy())
 
 
+class CancelPausedPrGroup(LoopCase):
+    """F-05: the page of a group paused with fix_retry (prompt_too_large, D-147) offers group-cancel;
+    `tickets cancel gN` takes a pr group that is paused and has no job."""
+
+    def put_group(self, **fields):
+        self.add(1)
+
+        def change(tx):
+            t = tx.ticket("1")
+            t.update(state="merged", group="g1")
+            tx.put_ticket(t)
+            g = {"id": "g1", "branch": "int/g1", "state": "pr", "members": ["1"], "fix_round": 0, "job": None,
+                 "history": []}
+            g.update(fields)
+            tx.put_group(g)
+        self.pool.update(change, "test: group g1")
+
+    def test_paused_pr_group_is_cancelled(self):
+        self.put_group(fix_retry=True, paused={"reason": "prompt", "at": osx.now(), "text": "too large"})
+        res = self.run_py("tickets.py", "cancel", "g1", "--why", "give up")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(self.snap().groups["g1"]["state"], "cancelled")
+        self.assertEqual(self.state(1), "cancelled")
+
+    def test_paused_pr_group_with_a_job_is_refused(self):
+        self.put_group(paused={"reason": "prompt", "at": osx.now(), "text": "x"}, job={"kind": "regression"})
+        res = self.run_py("tickets.py", "cancel", "g1", "--why", "x")
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertEqual(self.snap().groups["g1"]["state"], "pr")
+
+
 if __name__ == "__main__":
     unittest.main()
