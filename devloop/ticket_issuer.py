@@ -1772,11 +1772,15 @@ class Issuer:
 
     def affected_tokens(self, g, roots):
         """(names, texts) the ticket branch changed since it left the target, in files that are
-        not test paths (core.affected.tokens over affected_diff)."""
+        not test paths (core.affected.tokens over affected_diff); the texts also hold the basenames
+        of those changed files (a test asserting a file's structure names the file, L6b)."""
         diff = self.affected_diff(g, "%s...HEAD" % self.target)
         if diff is None:
             return [], []
-        return affected_mod.tokens(diff, keep=lambda path: not is_test_path(path, roots))
+        keep = lambda path: not is_test_path(path, roots)  # noqa: E731
+        names, texts = affected_mod.tokens(diff, keep=keep)
+        files = {os.path.basename(p) for p in self.changed_files() if keep(p)}
+        return names, sorted(set(texts) | {f for f in files if len(f) >= affected_mod.MIN_LEN})
 
     def affected_paths(self, g, roots, names, texts, skip=None, generic=affected_mod.GENERIC_FILES):
         """({test path: hits}, generic tokens): the test files of the worktree (is_test_path) that
@@ -1806,8 +1810,9 @@ class Issuer:
         """The ids of the existing test files that name a function or an old string the ticket
         changed (#58), as the project's `select` maps them plus the recorded case ids of the other
         tickets whose acceptance cases they hold (landed_case_ids, T-c), without the case and unit ids (nor an id
-        either is nested in or under); at most devloop.affected_tests files, most hits first, and of
-        those only as many (in that order) as keep the ids within core.affected.MAX_IDS (#59; one
+        either is nested in or under); the files holding those cases first, outside the cap (L6b), then
+        at most devloop.affected_tests other files, most hits first, and of all these only as many
+        (in that order) as keep the ids within core.affected.MAX_IDS (#59; one
         history event counts the rest); [] when off (0), nothing matches or select cannot map them
         (one history event)."""
         most = self.cfg.affected_tests
@@ -1825,10 +1830,13 @@ class Issuer:
                                       tokens=generic[:10], files=affected_mod.GENERIC_FILES),
                       "affected tokens too generic")
         paths = sorted(hits, key=lambda p: (-hits[p], p))
+        _, cases = self.landed_case_ids(paths)
+        paths = [p for p in paths if p not in cases]
         if len(paths) > most:
             rest, paths = paths[most:], paths[:most]
             self.save(lambda x: event(x, "affected tests skipped", count=len(rest), paths=rest[:10],
                                       limit=most), "affected tests skipped")
+        paths = cases + paths
         if not paths:
             return []
         drop = list(case_ids) + list(unit_ids)
