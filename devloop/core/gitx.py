@@ -312,7 +312,7 @@ class Git:
             if here != branch:
                 raise GitError("%s is on %s, expected %s" % (path, here, branch))
             return path
-        with self._worktree_lock():
+        with self.repo_lock():
             self.run("worktree", "prune", check=False)
             stuck = root is not None and self._clear_leftover(path, root)
             if not stuck:
@@ -326,7 +326,7 @@ class Git:
 
     def detached(self, path, ref, root=None):
         """A throwaway worktree at `ref` (replaced if it exists)."""
-        with self._worktree_lock():
+        with self.repo_lock():
             self._remove_worktree(path)
             stuck = root is not None and self._clear_leftover(path, root)
             if not stuck:
@@ -355,12 +355,12 @@ class Git:
         print("gitx: removed leftover folder %s (not a git worktree)" % path, file=sys.stderr)
 
     def clear_leftover(self, path, root):
-        """_clear_leftover under the worktree lock."""
-        with self._worktree_lock():
+        """_clear_leftover under the repo lock."""
+        with self.repo_lock():
             return self._clear_leftover(path, root)
 
     def remove_worktree(self, path):
-        with self._worktree_lock():
+        with self.repo_lock():
             self._remove_worktree(path)
 
     def _remove_worktree(self, path):
@@ -369,13 +369,16 @@ class Git:
         self.run("worktree", "prune", check=False)
 
     @contextlib.contextmanager
-    def _worktree_lock(self):
-        """Serialize worktree add / remove / prune on one repository across processes: git does
-        not, so a prune can delete another process's half-made .git/worktrees/<name> entry and an
-        add can read one ("failed to read .../commondir"), failing that add at random."""
+    def repo_lock(self):
+        """One lock per repository, across processes, for what changes the worktree registry
+        (add / remove / prune) and for what reads every worktree's HEAD (the connectivity check
+        of fetch). git does not exclude them: a prune can delete another process's half-made
+        .git/worktrees/<name>, an add can be read ("failed to read .../commondir"), and a fetch
+        that reads the placeholder HEAD of an add or remove in flight fails ("bad object
+        worktrees/<name>/HEAD"). Wrap single git commands only, never a merge or a test run."""
         common = self.out("rev-parse", "--path-format=absolute", "--git-common-dir")
         try:
-            fh = open(os.path.join(common, "devloop-worktree.lock"), "a")
+            fh = open(os.path.join(common, "devloop-repo.lock"), "a")
             fcntl.flock(fh, fcntl.LOCK_EX)
         except OSError as exc:
             raise GitError("cannot lock worktrees of %s: %s" % (common, exc))

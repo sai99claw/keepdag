@@ -367,30 +367,8 @@ class CasesCloneUnits(LoopCase):
         repo = Git(main)
         worktrees.fetch_back(repo, clone, "t/9-cases")
         self.assertEqual(repo.sha("t/9-cases"), git(clone, "rev-parse", "HEAD"))
-        self.assertTrue(os.path.isfile(os.path.join(gitdir, "devloop-fetch-back.lock")))
-        self.assertFalse(os.path.exists(os.path.join(main, "devloop-fetch-back.lock")))
-
-    def test_fetch_back_retries_only_the_lost_objects_git_failure(self):
-        worktrees.cases_clone(self.cfg, self.repo, self.path, "t/9-cases", start=self.base)
-        real, fetches = self.repo.run, []
-
-        def run(*args, **kw):
-            if args[0] != "fetch":
-                return real(*args, **kw)
-            fetches.append(args)
-            if len(fetches) == 1:
-                raise failure
-            return real(*args, **kw)
-        for failure, raised in ((GitError("git fetch failed: did not send all necessary objects"), None),
-                                (ValueError("did not send all necessary objects"), ValueError)):
-            del fetches[:]
-            with mock.patch.object(self.repo, "run", side_effect=run):
-                if raised:
-                    with self.assertRaises(raised):
-                        worktrees.fetch_back(self.repo, self.path, "t/9-cases")
-                else:
-                    worktrees.fetch_back(self.repo, self.path, "t/9-cases")
-            self.assertEqual(len(fetches), 1 if raised else 2, failure)
+        self.assertTrue(os.path.isfile(os.path.join(gitdir, "devloop-repo.lock")))
+        self.assertFalse(os.path.exists(os.path.join(main, "devloop-repo.lock")))
 
     def test_fetch_back_refresh_and_remove(self):
         worktrees.cases_clone(self.cfg, self.repo, self.path, "t/9-cases", start=self.base)
@@ -398,8 +376,8 @@ class CasesCloneUnits(LoopCase):
         worktrees.fetch_back(self.repo, self.path, "t/9-cases")
         self.assertEqual(self.repo.sha("t/9-cases"), sha)
         self.assertFalse(os.path.exists(os.path.join(self.proj, ".git", "shallow")))
-        self.assertTrue(os.path.isfile(os.path.join(self.repo.common_dir(), "devloop-fetch-back.lock")))
-        self.assertFalse(os.path.exists(os.path.join(self.proj, "devloop-fetch-back.lock")))
+        self.assertTrue(os.path.isfile(os.path.join(self.repo.common_dir(), "devloop-repo.lock")))
+        self.assertFalse(os.path.exists(os.path.join(self.proj, "devloop-repo.lock")))
         # devloop moves the branch (a rebase): the clone follows, untracked files stay
         side = os.path.join(self.tmp, "side")
         git(self.proj, "worktree", "add", "-q", side, "t/9-cases")
