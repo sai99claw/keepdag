@@ -2114,7 +2114,11 @@ Platform notes:
   but landed or cancelled), writes one `flaky fix` group event, and the flaky line names the ticket:
   `... - fix ticket: #12, #9 (already open)` (or `none opened (<problem>)`). The rerun is the
   gate's one second look, not a fix: agents still must not hide a flaky test with sleeps or
-  retries in the test. The verifier writes its cases into existing test modules of the layer that covers the
+  retries in the test. With `devloop.max_load_per_cpu` set (#89; see Host pressure), a red stage
+  that ended under pressure first waits for calm (within the time left) and then reruns every
+  failing id, however many; its flaky entries carry `pressure` (the sentence measured), so does the
+  `flaky:` event, and the flaky line adds ` - measured under pressure: <sentence>`. Still not calm
+  at the deadline: the regression is `env`, not red (no fixer). The verifier writes its cases into existing test modules of the layer that covers the
   change, never one new file per ticket.
 - `code_map` (default true; D-115): right before every agent start (worker, verifier, reviewer, fixer,
   opener and revising opener) devloop builds a code map from the agent's own tree (its worktree, the
@@ -2462,8 +2466,13 @@ that says whether the machine is under pressure: None when calm, else one senten
 above `max_load_per_cpu`, and/or available memory below `min_free_memory_gib`; an unknown reading or a
 null setting is never pressure). `core/host.wait_calm(cfg, deadline)` polls it every 15 seconds and
 returns None once calm, or the last sentence when `time.time()` reaches `deadline`. The controller's
-memory hold uses the same memory comparison (`host.short_memory`). Nothing waits on the load limit
-yet: later changes make a project's own regression, release and test runs wait for calm.
+memory hold uses the same memory comparison (`host.short_memory`). With the load limit set (unset,
+none of this happens): `regression.py` waits for calm before taking its slot (stage `calm`; not calm
+within `regression_timeout_seconds` = unmeasured naming the pressure and the other runs), samples
+the machine as quick and full end into the report's `host` ({stage: {at, load1, cpus, mem_available,
+pressure, others}}), and gives a red stage that ended under pressure the second look described under
+Flaky cases; `scripts/testiface.py` waits for calm before a `quick` / `run` / `full` / `regression`
+not nested in a registered run, at most `slot_wait_seconds` (then rc 2).
 
 ## Dashboard
 

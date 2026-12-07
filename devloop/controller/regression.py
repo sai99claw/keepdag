@@ -39,13 +39,19 @@ def red_stage(report):
 
 def flaky_line(g, fix=None):
     """The page line naming every id of the group's flaky events once (first appearance first),
-    or "" when its history holds none; `fix` (issue #2) is appended as ' - fix ticket: <fix>'."""
+    or "" when its history holds none; the machine pressure its events recorded (#89) follows as
+    ' - measured under pressure: <sentence>', and `fix` (issue #2) as ' - fix ticket: <fix>'."""
     seen = flaky_entries(g)
     if not seen:
         return ""
+    pressure = []
+    for row in g.get("history") or []:
+        if str(row.get("event") or "").startswith("flaky:") and row.get("pressure") and row["pressure"] not in pressure:
+            pressure.append(row["pressure"])
     return "flaky (passed when run again): " + "; ".join(
         str(ident) + ("" if msg is None else " (%s)" % _first_line(str(msg)))
-        for ident, msg in seen.items()) + ("" if fix is None else " - fix ticket: " + fix)
+        for ident, msg in seen.items()) + ("" if not pressure else " - measured under pressure: " + "; ".join(pressure)) \
+        + ("" if fix is None else " - fix ticket: " + fix)
 
 
 def with_flaky(text, g, fix=None):
@@ -172,10 +178,16 @@ class RegressionMixin:
         status = report.get("status") or "unmeasured"
         flaky = report.get("flaky") if isinstance(report.get("flaky"), list) else []
         if flaky:
+            pressure = []
+            for f in flaky:
+                if isinstance(f, dict) and f.get("pressure") and f["pressure"] not in pressure:
+                    pressure.append(f["pressure"])
+
             def note(tx):
                 grp = tx.data.groups[gid]
                 event(grp, "flaky: %s passed when run again" % ", ".join(
-                    str(f.get("id") if isinstance(f, dict) else f) for f in flaky), flaky=flaky)
+                    str(f.get("id") if isinstance(f, dict) else f) for f in flaky), flaky=flaky,
+                    **({"pressure": "; ".join(pressure)} if pressure else {}))
                 tx.put_group(grp)
             self.pool.update(note, "group %s: flaky" % gid)
         red = {} if status in ("green", "env", "unmeasured") else {"red_sha": report.get("sha") or self.repo.sha(
