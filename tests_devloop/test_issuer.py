@@ -4831,7 +4831,7 @@ class AffectedTestsBeforeMerge(LoopCase):
         self.existing('# expects ["src/pad.py", "Total amount"]\n')
         for k in range(affected.GENERIC_FILES):
             with open(os.path.join(self.proj, "tests", "test_more_%02d.py" % k), "w") as fh:
-                fh.write('# mentions "Total amount"\n')
+                fh.write('# mentions "Total amount" of src/pad.py\n')   # L6b: the file name too
         git(self.proj, "add", "-A")
         git(self.proj, "commit", "-qm", "many tests naming the label")
         t = self.run_one(rounds=1)
@@ -4839,7 +4839,7 @@ class AffectedTestsBeforeMerge(LoopCase):
         self.assertEqual(self.runs(), [])
         ev = [h for h in t["history"] if h["event"] == "affected tokens too generic"]
         self.assertEqual((ev[0]["count"], ev[0]["tokens"], ev[0]["files"]),
-                         (1, ["Total amount"], affected.GENERIC_FILES), t["history"])
+                         (2, ["Total amount", "pad.py"], affected.GENERIC_FILES), t["history"])
 
 
 class TestRunVerdicts(unittest.TestCase):
