@@ -123,6 +123,12 @@ All notable changes to KeepDAG are recorded here. The format follows
   project" with the main session's checklist.
 
 ### Fixed
+
+- Test determinism (#47): a ticket's round-start commit no longer goes stuck on a ref lock a stopped
+  worker's `git commit` left (`refs/heads/t/<N>.lock`, measured 1 in 300 stops): `abort_in_progress`
+  also clears the worktree's `HEAD.lock` and its branch's lock. A git failure on an existing lock file
+  now names the lock and the git processes running in that folder or repository, also for a failed
+  round-start replay, which gave only git's last line.
 - Page lifecycle (cluster D): a page's question, recommendation and consequences longer than 200
   characters are clipped instead of dropping every option, and a structurally bad option set keeps
   its valid options plus the subject kind's default commands (`(options repaired: …)`, T-d); each

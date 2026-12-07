@@ -8,7 +8,7 @@ import shutil
 import sys
 import tempfile
 
-from .osx import OSFailure, run
+from .osx import OSFailure, processes_named, run
 
 
 class GitError(OSFailure):
@@ -82,6 +82,44 @@ def delete_leftover(path):
     shutil.rmtree(path, ignore_errors=True)
 
 
+def _under(path, tops):
+    real = os.path.realpath(path)
+    return any(real == top or real.startswith(top.rstrip(os.sep) + os.sep) for top in tops)
+
+
+def lock_collision(line, cwd):
+    """#47: git's "Unable to create '<lock>': File exists." line (it names the lock, so the
+    repository), with the git processes running right now in `cwd` or in the lock's repository
+    (pid, command line, folder), so a lock collision names both sides."""
+    text = line.split(": ", 1)[1] if line.startswith(("fatal: ", "error: ")) else line
+    lock = text.split("Unable to create '", 1)[1].split("'", 1)[0]
+    parts = os.path.realpath(lock).split(os.sep)
+    tops = [os.path.realpath(cwd)]
+    if ".git" in parts:
+        tops.append(os.sep.join(parts[:parts.index(".git")]) or os.sep)
+    procs = processes_named("git")
+    if procs is None:
+        who = "the running git processes could not be listed"
+    else:
+        here = [(pid, cmd, where) for pid, cmd, where in procs if where and _under(where, tops)]
+        where = " or ".join(dict.fromkeys(tops))
+        who = ("no other git process runs in %s now" % where if not here else
+               "git processes running in %s now: " % where + ", ".join(
+                   "pid %d (%s in %s)" % (pid, cmd, w) for pid, cmd, w in here))
+    return "%s; %s" % (text.rstrip("."), who)
+
+
+def failure_text(args, cwd, res):
+    """The text of a failed git command: the command, its folder and git's last line, or its lock
+    line when another git holds a lock (lock_collision)."""
+    lines = (res.err or res.out).strip().splitlines()
+    locked = [ln for ln in ("%s\n%s" % (res.err, res.out)).splitlines()
+              if "Unable to create '" in ln and "': File exists" in ln]
+    return "git %s failed in %s: %s" % (
+        " ".join(args[:3]), cwd,
+        lock_collision(locked[0], cwd) if locked else lines[-1] if lines else "rc %s" % res.rc)
+
+
 NO_HOOKS = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 
 
@@ -97,9 +135,7 @@ class Git:
         res = run(["git"] + list(NO_HOOKS) + list(args), cwd=self.cwd, env=full, stdin_text=stdin_text,
                   timeout=timeout or self.timeout, what="git " + args[0])
         if check and not res.ok:
-            lines = (res.err or res.out).strip().splitlines()
-            raise GitError("git %s failed in %s: %s" % (
-                " ".join(args[:3]), self.cwd, lines[-1] if lines else "rc %s" % res.rc))
+            raise GitError(failure_text(args, self.cwd, res))
         return res
 
     def out(self, *args):
@@ -211,8 +247,7 @@ class Git:
         self.conflict = False
         if not commits:
             res = self.run("reset", "--hard", start, check=False, env=who)
-            lines = (res.err or res.out).strip().splitlines()
-            return res.ok, "" if res.ok else (lines[-1] if lines else "rc %s" % res.rc)
+            return res.ok, "" if res.ok else failure_text(("reset", "--hard", start), self.cwd, res)
         fd, todo = tempfile.mkstemp(prefix="devloop-todo-")
         try:
             with os.fdopen(fd, "w") as fh:
@@ -229,7 +264,7 @@ class Git:
         self.conflict = bool(keep or unmerged)
         keep = keep or unmerged
         self.run("rebase", "--abort", check=False)
-        return False, "; ".join(keep[:8]) or (lines[-1] if lines else "rc %s" % res.rc)
+        return False, "; ".join(keep[:8]) or failure_text(("rebase", "-i", "--empty=drop"), self.cwd, res)
 
     def move_ref(self, branch, new, old):
         """Compare-and-swap a branch: succeeds only if it still points at `old`."""

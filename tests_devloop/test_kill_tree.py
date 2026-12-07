@@ -151,3 +151,58 @@ class GroupMembersUnits(unittest.TestCase):
             self.assertIsNone(osx.group_members(proc.pid))
             osx.kill_tree(proc.pid)
         self.assertFalse(os.path.exists(os.path.join(self.d, "ended")))
+
+
+class StaleRefLockUnits(LoopCase):
+    """#47 (T20 test_3, T11 test_v2): a `git commit` stopped by SIGTERM can leave its branch's ref
+    lock (measured: refs/heads/t/1.lock in 1 of 300 stops, git 2.39). The round-start commit of the
+    next round then failed with "cannot lock ref 'HEAD' ... File exists"; abort_in_progress, which
+    runs once the ticket's agents have ended, clears the worktree's HEAD and branch locks too."""
+
+    def tree(self):
+        wt = os.path.join(self.tmp, "t1")
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "t/1", wt, "main"], cwd=self.proj, check=True,
+                       capture_output=True)
+        with open(os.path.join(wt, "README.md"), "a") as fh:
+            fh.write("changed\n")
+        return wt
+
+    def git_path(self, wt, name):
+        return subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-path", name], cwd=wt,
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def test_stale_head_and_branch_locks_are_cleared_before_the_commit(self):
+        import ticket_issuer
+        from core.gitx import Git
+        wt = self.tree()
+        locks = [self.git_path(wt, n) for n in ("refs/heads/t/1.lock", "HEAD.lock", "index.lock")]
+        for lock in locks:
+            open(lock, "w").close()
+        g = Git(wt)
+        ticket_issuer.abort_in_progress(g)
+        self.assertEqual([lock for lock in locks if os.path.exists(lock)], [])
+        g.run("commit", "-q", "-a", "-m", "round start")
+        self.assertEqual(g.out("log", "-1", "--format=%s"), "round start")
+
+    def test_a_detached_worktree_has_no_branch_lock_to_clear(self):
+        import ticket_issuer
+        from core.gitx import Git
+        wt = self.tree()
+        subprocess.run(["git", "checkout", "-q", "--detach"], cwd=wt, check=True)
+        other = self.git_path(wt, "refs/heads/main.lock")
+        open(other, "w").close()
+        self.addCleanup(lambda: os.path.exists(other) and os.remove(other))
+        ticket_issuer.abort_in_progress(Git(wt))
+        self.assertTrue(os.path.exists(other), "a lock of a branch the worktree is not on was removed")
+
+
+class StaleRefLockLoop(LoopCase):
+    """#47, forced: the stopped worker leaves t/1's ref lock behind; round 2 starts and lands."""
+
+    def test_a_stopped_worker_that_left_its_branch_lock_does_not_stick_round_2(self):
+        self.plan(worker={"1": ["revise_stale_ref_lock", "ok"]}, creator={"1": ["revised"]})
+        self.add(1)
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        self.assertEqual((t["state"], t["round"]), ("landed", 2), (t.get("stuck"), t["history"]))
