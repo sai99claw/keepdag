@@ -1033,3 +1033,9 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 還沒做(依計畫):第二波 L3(沒人管的組狀態)、L5(票 worktree 歸屬 + 開題者對「改了引用字串」列 updates_tests 的規則)、L7(memory_keeper)、L9(#47 flaky);
   L6 第 0 項沒處理的兩件(10 檔上限不擋帶案例標記的檔、改到的檔名當 token);第三波 L2(發版歸屬)、L6 其餘(含 D-148 第 5 點先案例後覆核)、L8(文件漂移，含 CLAUDE.md「發版失敗不重試」)。
 - T 那邊：不用改設定;舊的未讀決定頁要手動 ack 一次(沒有 `subject_waits`,不會被自動關)。
+
+## 2026-12-07 第二波(L3 L5 L6b L7 L9)直接模式合入
+- 內容見 D-149。#47 留著沒關:T11 原始症狀、T138/T118/T54/T150 都沒重現，現在失敗時會印更多資訊，下次紅了看卡住文字。
+- 給 T 觀察：開題者「舊值測試」檢查的誤判率(T 舊票 39/823 會被標出)。誤判多就放寬字詞模式。
+- 還沒做(第三波):L2 發版歸屬(F-01、F-07)、L6 其餘(D-148 第 5 點「先跑案例、綠了才覆核」、F-18b、U5、F-13、U1、F-14b)、L8 文件漂移(CLAUDE.md「發版失敗不重試」改成 D-122 的說法、U8)。計畫:`scratchpad/neon/plan.md` 與 `addendum.md`(可能被清；要點已在 D-148/D-149)。
+- 本機 `.claude/worktrees/agent-*` 是這個 session 的 agent worktree,內容都已合入 main;被 harness 鎖住，session 結束後可 `git worktree remove -f -f` 清掉。
