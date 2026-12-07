@@ -5423,5 +5423,156 @@ class AffectedCaseFilesFirstAndFileNames(LoopCase):
         self.assertFalse([h for h in t["history"] if h["event"] == "affected tests"], t["history"])
 
 
+
+class CasesBeforeReview(LoopCase):
+    """D-148 item 5 (「ok 走 Fable 的 Q3 方案」): per round the worker's change runs the ticket's
+    cases first; a red run goes back to the worker with no reviewer run, a green one gets the
+    reviewer once."""
+
+    def setUp(self):
+        super().setUp()
+        for k in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            del self.env[k]
+
+    def reviewer_rounds(self, t):
+        return [c.get("round") for c in t.get("cost") or [] if c.get("role") == "reviewer"]
+
+    def test_a_red_case_run_starts_no_reviewer_and_a_green_one_exactly_one(self):
+        self.add(1, complexity="complex")
+        self.plan(worker={"1": ["wrong", "ok"]}, reviewer={"1": ["pass", "pass"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        self.assertEqual((t["state"], t["round"]), ("landed", 2), t.get("feedback"))
+        self.assertEqual(self.reviewer_rounds(t), [2], t.get("cost"))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "wt", "runs", "1", "r1-reviewer")))
+
+    def test_a_reviewer_rejection_reruns_cases_and_review(self):
+        self.add(1, complexity="complex")
+        self.plan(reviewer={"1": ["fail", "pass"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        self.assertEqual((t["state"], t["round"]), ("landed", 2))
+        self.assertEqual(self.reviewer_rounds(t), [1, 2], t.get("cost"))
+        self.assertEqual([h.get("round") for h in t["history"] if h["event"] == "feedback"], [1])
+
+
+class BlockedWorkerKeepsCases(LoopCase):
+    """F-18b: a blocked worker's Stuck keeps the cases a finished verifier handed in (they pass the
+    red check), so the next run starts no verifier. U5: the Stuck write keeps the round's cost rows."""
+
+    def setUp(self):
+        super().setUp()
+        for k in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            del self.env[k]
+
+    def test_blocked_worker_keeps_the_verifiers_cases_and_the_next_run_starts_no_verifier(self):
+        self.add(1)
+        self.plan(worker={"1": ["blocked", "ok"]})
+        self.controller()
+        t = self.snap().ticket("1")
+        self.assertEqual((t["state"], t["stuck"]["reason"]), ("stuck", "decision"))
+        self.assertEqual((t.get("cases") or {}).get("branch"), "t/1-cases", t.get("history"))
+        self.assertTrue((t.get("cases") or {}).get("run"), t.get("cases"))
+        res = self.run_py("tickets.py", "ready", "1", "--why", "retry")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        self.assertEqual(t["state"], "landed", t.get("feedback"))
+        self.assertEqual(sorted(c.get("round") for c in t.get("cost") or [] if c.get("role") == "verifier"),
+                         [1], t.get("cost"))
+
+    def test_a_mid_round_stuck_keeps_the_rounds_cost_rows(self):
+        self.add(1)
+        self.plan(worker={"1": ["blocked"]})
+        self.controller()
+        t = self.snap().ticket("1")
+        self.assertEqual(t["state"], "stuck")
+        self.assertEqual(sorted((c.get("role"), c.get("round")) for c in t.get("cost") or []),
+                         [("verifier", 1), ("worker", 1)], t.get("cost"))
+
+
+class KeepBlockedCasesUnits(unittest.TestCase):
+    """F-18b: Issuer.keep_blocked_cases saves only valid cases of a round no revision changed."""
+
+    def issuer(self, t):
+        import ticket_issuer
+        iss = object.__new__(ticket_issuer.Issuer)
+        iss.id, iss.cases_branch = "9", "t/9-cases"
+        iss.ticket = lambda: t
+        iss.save = mock.Mock()
+        iss.cases_problem = mock.Mock(return_value=None)
+        iss.red_check = mock.Mock(return_value=None)
+        return iss
+
+    def hand(self, kind="cases"):
+        return mock.Mock(kind=kind, result={"run": ["c1"]}, problem=mock.Mock(return_value=None))
+
+    def test_valid_cases_are_saved(self):
+        iss = self.issuer({"history": [{"event": "round start"}]})
+        iss.keep_blocked_cases(self.hand())
+        iss.red_check.assert_called_once_with(["c1"])
+        iss.save.assert_called_once()
+
+    def test_a_cases_wrong_revision_keeps_nothing(self):
+        iss = self.issuer({"history": [{"event": "round start"}, {"event": "revised", "cases_wrong": True}]})
+        iss.keep_blocked_cases(self.hand())
+        iss.red_check.assert_not_called()
+        iss.save.assert_not_called()
+
+    def test_no_verifier_a_revise_hand_in_or_a_red_check_failure_keeps_nothing(self):
+        import ticket_issuer
+        iss = self.issuer({"history": []})
+        iss.keep_blocked_cases(None)
+        iss.keep_blocked_cases(self.hand("revise"))
+        iss.red_check.return_value = "these cases already pass"
+        iss.keep_blocked_cases(self.hand())
+        iss.red_check.side_effect = ticket_issuer.Stuck("env", "no tests")
+        iss.keep_blocked_cases(self.hand())
+        iss.save.assert_not_called()
+
+
+class HandoffWantedPeeks(unittest.TestCase):
+    """U1: handoff_wanted reads the ticket through pool.peek (BUSY while a write holds the lock)."""
+
+    def issuer(self, peeked):
+        import ticket_issuer
+        iss = object.__new__(ticket_issuer.Issuer)
+        iss.id = "9"
+        iss.pool = mock.Mock(path="/nowhere")
+        iss.pool.peek.return_value = peeked
+        return iss
+
+    def test_reads_through_peek(self):
+        iss = self.issuer({"handoff": {"reason": "r"}})
+        self.assertEqual(iss.handoff_wanted(), {"reason": "r"})
+        iss.pool.peek.assert_called_once_with(os.path.join("tickets", "9.json"))
+
+    def test_busy_counts_as_none(self):
+        self.assertIsNone(self.issuer(pool_mod.BUSY).handoff_wanted())
+
+
+class WorkerTestsChangedRecorded(LoopCase):
+    """F-14b (D-110 #1 「要申報」): a worker's declared tests_changed is one event of its round."""
+
+    def setUp(self):
+        super().setUp()
+        for k in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            del self.env[k]
+
+    def test_the_declaration_is_an_event(self):
+        self.add(1)
+        self.plan(worker={"1": ["tests_declared"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        ev = [h for h in t["history"] if h["event"] == "worker changed existing tests"]
+        self.assertEqual(len(ev), 1, t["history"])
+        self.assertEqual(ev[0]["round"], 1)
+        self.assertEqual(ev[0]["tests"], [{"test": "tests.test_old.TOld", "why": "asserted the old value"}])
+
+
 if __name__ == "__main__":
     unittest.main()

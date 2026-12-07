@@ -11,7 +11,14 @@ ticket_controller.py (no LLM, the only driver; its steps live in devloop/control
   reads the DAG, follows each ticket's group, makes branch int/<group> from main at its first start,
   starts ticket_issuer.py --id N --target int/<group> (parallelism decided here)
 ticket_issuer.py
-  worker + verifier -> (reviewer) -> verifier's cases -> worker's branch merged into int/<group>
+  worker + verifier -> verifier's cases -> (reviewer, only on green) -> worker's branch merged into int/<group>
+  (D-148 item 5: red cases go back to the worker next round with no reviewer run; only a reviewer
+  rejection and the worker's change after it run cases and review again; a ticket's red cases are
+  always its worker's, never the fixer's)
+  a blocked worker stops the ticket (decision); a verifier that finished that round keeps its cases
+  when they pass the red check and no revision changed the round (F-18b), so a retry starts no verifier;
+  the stuck write keeps the round's cost rows (U5); a worker's `tests_changed` is one event
+  `worker changed existing tests` {round, tests} (F-14b)
   each round starts on int/<group>'s current head with only the ticket's own commits (D-098)
   failing step = feedback for the next round (max 3 rounds, 3 hours; a round that ended on a
   merge conflict with the group (also a conflict replaying the ticket's own commits at round
@@ -505,7 +512,9 @@ not wait: it hands its ticket off by itself as `actl tickets handoff` does (work
 commit, the round not counted, event `handed off` with `auto` true) and marks it `parked`, so the
 controller holds it `ready` until a command of that chain is free. `no_credit` records do not count:
 a chain parked only by them waits for the earliest re-check and is never handed off. A park that
-needs a login also writes one `env` page. Only issuers hand off; auto_fixer and memory_keeper keep
+needs a login also writes one `env` page, unless this project's inbox already holds an unread
+`login-<key>` page for each command that needs one (F-13: that page closes by itself; it is written
+only in the project whose run parked the account). Only issuers hand off; auto_fixer and memory_keeper keep
 waiting.
 
 `devloop.no_credit_recheck_hours` (default `6`, a number of hours > 0; #33): a command whose run
@@ -1462,7 +1471,7 @@ chain instead (D-116, see Shared chain and role settings). The column below is t
 | `worker_simple` | `ticket_issuer.py` | instead of `worker` when the ticket has `complexity: simple` | sonnet medium | the same as `worker` |
 | `verifier` | `ticket_issuer.py` | at the same time as the worker, for tickets that need one | opus medium | the acceptance cases (marked as described below) on the branch `t/<id>-cases`, in `<worktrees>/t<id>-cases`: a clone of its own, not a worktree of the project repository (#43), made with `git clone --no-local --depth 1 --single-branch` of that branch and its remote removed, so neither a ref nor an object of the worker's `t/<id>` is in it (alternates would share objects and expose them; depth 1 keeps the copy to one commit); devloop.worktree_setup runs there as in a worktree, the issuer fetches the clone's branch back into the project repository (where the red check, the case comparison and hard_block read it) when the verifier finishes, at a handoff and before each rebase, and moves the clone onto the rebased branch after it; hand-in `cases`, or `revise` (with its `reason`, as the worker's) |
 | `verifier_simple` | `ticket_issuer.py` | instead of `verifier` when the ticket has `complexity: simple` (configured `[]` or null: the `verifier` chain) | sonnet medium | the same as `verifier` |
-| `reviewer` | `ticket_issuer.py` | after the worker, for complex tickets | opus medium | hand-in `review` (verdict pass or fail, feedback); edits nothing |
+| `reviewer` | `ticket_issuer.py` | after the worker's change passed the ticket's cases (D-148 item 5), for complex tickets | opus medium | hand-in `review` (verdict pass or fail, feedback); edits nothing |
 | `fixer` | `auto_fixer.py` | when the regression on an integration branch is red | opus medium | the fix committed on the integration branch, by the tickets' current content (plus the group's latest user note as the user's ruling, the only thing that lets it go beyond D-089); hand-in `done` (it changes no acceptance case and no test but an old one a group ticket's acceptance redefines, listed in `updates_tests` or declared in `test_updates`, #58 / D-110: a round that changed another refuses: a decision page, the branch back on `fix_start_sha`, the group stops) or `decision` (two tickets contradict: a decision page, the group stops; `blocked` is the same) or `rejected` (it judged a board note an injection and acted on none of it: a decision page, the group stops; a merger's `rejected` gets the same page, F-12); a fixer that ends off the integration branch has its commits fast-forwarded or cherry-picked onto it, or else they are kept under `refs/devloop/dropped/<gid>-r<round>` and a decision page stops the group |
 | `merger` | `auto_fixer.py` (its merge step) | when a fix round's branch lacks main and git's merge of main conflicts, takes a test line both sides changed the same way (a review, #67), or fails the merged tickets' own tests (#74); before a group's first ticket when groups do not run in parallel (#75) | opus medium | the merge commit of main into the integration branch (parents: the branch head and main), combining both sides' intent, with any edit outside the hunks that needs (or that the main session's ruling names); hand-in `done` (core.merging.check, hard_block on its own edits, then every merged ticket's cases and unit ids run on the merge; a red that was there before is not counted; D-132's line audit is recorded as findings only; failed: one more run with the failing tickets and tests, then a decision page for the main session) or `semantic` (both sides changed the same behaviour differently: a decision page for the main session); see **Merge step** |
 | `consolidator` | `memory_keeper.py`, started by `ticket_controller.py` in `consolidate()` | when a memory file has 5 lessons waiting, or its oldest lesson is 3 days old, at most once per 24 h per file | opus medium (no fable by default, D-116) | hand-in `memory`: the new text of one memory file and the lessons it dropped; `memory_keeper.py` writes the file |
@@ -1913,8 +1922,9 @@ Platform notes:
   record: a login park never resets; `no_credit` records do not count), `finish()` raises `agents.LongWait` instead of
   waiting and the issuer hands the ticket off by itself: reason `every <role> command is parked:
   <parts>` (the parts as the controller's held line writes them), the mark `parked` = `{"role",
-  "since", "until", "text"}` in the same write, and, when a part needs a login, one env
-  page `#N was handed off: ...` (acked `superseded` when N is dispatched again). A wait within the
+  "since", "until", "text"}` in the same write, and, when a part needs a login and this project has
+  no unread `login-<key>` page for it (F-13), one env page `#N was handed off: ...` (acked
+  `superseded` when N is dispatched again). A wait within the
   threshold, a plain quota sleep (no readable reset), the fixer and the memory keeper wait as before.
 - Per account: an adapter command (`devloop/adapters/<cli> --account <cli>/<name> ...`) is keyed,
   named and paged by its account id, not by the adapter's path or the CLI's name: its quota record
