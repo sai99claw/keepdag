@@ -794,7 +794,7 @@ the time this takes is not counted). The checklist:
 1. Stop only the controller, not its regression or fixer jobs ("Running the controller and the board as
    a service": `launchctl kill TERM gui/$(id -u)/<label>`, `systemctl --user stop <unit>` with
    `KillMode=process`, or SIGTERM to the pid in `<worktrees>/controller.lock`).
-2. Look: `actl tickets list`, `actl doctor`, `actl dag chain`.
+2. Look: `actl tickets list` (a group whose regression runs also says `regression: full, since HH:MM`), `actl doctor`, `actl dag chain`.
 3. Set the chain with `actl dag chain --set gA,gB,... --reason "..."` (refused while the controller
    runs or a group's job runs): the groups already finished or started first, ordered by their
    dependencies and then by how far along they are; the doctor row's fix proposes such an order.
@@ -1144,6 +1144,24 @@ or `stopped at the deadline`). devloop never counts such a row red: a case or un
 failing rows are these is a free `unfinished` round, reported as a timeout (#65). Without the mark
 devloop has to guess from the message and from how close to its limit the run ended; a row it
 cannot tell from a failure is red. A row for a test that ran and failed never carries the mark.
+
+Running part of the tests by hand (R6): `actl test select --changed FILE...` (or `--since SHA`)
+prints the ids `select --mode branch` gives for those files: the selection the pre-merge gates
+make (`core/testrun.select`), through the project's `tests.select`, which maps a changed file to
+every module that covers it, including `tests.roots` folders such as `verify/` and the serial
+browser modules. `--since SHA` takes what differs from SHA in the working tree (commits, staged and
+unstaged edits, untracked files), so it works in a fix-gN worktree before anything is committed.
+`actl test run --changed FILE...|--since SHA` runs those ids through `tests.run` (never the `quick`
+subset, which is how g156 missed `test_web_states`), sets `KEEPDAG_TEST_OUT` itself (a fresh folder
+under `reports_dir`, or the caller's when it is empty), lists the files nothing maps on stderr and
+exits 3 when no test maps at all. The group regression itself runs `tests.full`, which has no
+selection: this is the narrowest run that still covers the files.
+
+If a test command's `result.json` is missing and a script it names reads `AC_TEST_OUT`, the
+unmeasured line says so (D-128 renamed the variable `KEEPDAG_TEST_OUT` and keeps no fallback, #80);
+`actl doctor` warns for every file (board/config.json, the scripts `tests.*` names) that still reads
+an `AC_*` name, and for the old `~/.agent-control` folder while it sits beside `~/.keepdag` (the
+stderr warning of the first command is given once, marker `~/.keepdag/.old-folder-warned`).
 
 ### Test files
 
@@ -1762,19 +1780,26 @@ Platform notes:
   `quota_retry_seconds` at most, then it looks again) and starts again as soon as one command is
   free; the opener does not wait: it ends with a decision page `request` telling you to log in and
   run `actl tickets login-ok <program>`.
-- Login re-probe and pages that close by themselves (issue #79): a login failure can be transient
+- Login re-probe and pages that close by themselves (issue #79, T-h): a login failure can be transient
   (a CLI that says "Authentication required" once and works a minute later). The run first waits
   `devloop.login_reprobe_seconds` (default 60; no machine slot held, not counted against its
   timeout), then re-probes once per run. With `devloop.availability` set it runs the probe once,
   uncached (`availability.reprobe_login`): a row naming the account (account id, command key or
   member) with `"usable": true, "state": "ok"` means the failure was transient (`fell_back_from`
-  outcome `login failed, re-probed ok`); a row naming it that does not say so parks it at once.
-  When no probe can tell (`devloop.availability` unset, it failed, or no row names the account),
-  the same command simply runs once more as the re-probe (outcome `login failed, retried`). A
-  transient failure parks and pages nothing and the command runs again; if that run says its login
-  failed too, it is parked and paged as above, the page saying the re-probe or retry also failed.
-  `devloop.login_reprobe_seconds: null` parks at once, as before. `actl doctor` prints one row
-  naming the method (probe or retry) of each chain command, or that it is off.
+  outcome `login failed, re-probed ok`). A row without `"state": "ok"` (a quota score such as
+  `"usable": true, "score": 0.08`), no row, no probe, or a failed probe proves nothing about the login:
+  then one real minimal agent call decides (`availability.login_probe`): the command that failed,
+  with the prompt `reply with just: ok` on stdin, in the same environment and working folder (its
+  own account, so the same HOME and keychain; DEVLOOP_RESULT is removed so it cannot leave a
+  hand-in). It exits 0 without a login phrase: transient, nothing is parked or paged, the command
+  runs again (same outcome). It says login again: the program is parked and the page names the
+  call's command line and the tail of its output. At most one call per account per five minutes
+  machine-wide (`<machine folder>/login-probes.json`, a lock held while it runs: concurrent runs
+  share the one verdict; a failed verdict is shared only while the account's needs_login record
+  stands, so `login-ok` and the next failure probe again). If the command run again also says its
+  login failed, it is parked and paged, the page saying so. `devloop.login_reprobe_seconds: null`
+  parks at once, as before. `actl doctor` prints one row naming the method (a `"state": "ok"` row or
+  the minimal call) of each chain command, or that it is off.
   A run that writes a hand-in closes its command's open `login-<id>`, `credit-<id>` and
   `human-<id>` pages, and those of its program's basename (`login-claude`, `credit-claude` from
   before account ids), unless a cooldown record still parks that name; so does the probe when it

@@ -119,25 +119,13 @@ class Reprobe(Case):
         began = time.time()
         hand = self.go([agy], [self.done], availability=probe, login_reprobe_seconds=0.5)
         self.assertEqual(hand.kind, "done")
-        self.assertEqual(self.runs(agy), 1)
+        self.assertEqual(self.runs(agy), 2)     # the failed run and the one minimal call
         self.assertEqual(self.runs(probe), 2, "not one chain-start probe plus one re-probe")
         self.assertEqual(cooldown.records()["agy.sh"]["state"], "needs_login")
         [page] = self.pages("login-agy.sh")
         self.assertIn("re-probed after 0.5s: devloop.availability says", page["text"])
         self.assertLess(time.time() - began, 0.5 + 15)
         self.assertEqual([t["outcome"] for t in hand.cost["fell_back_from"]], ["needs login"])
-
-    def test_a_probe_with_no_row_for_the_account_falls_back_to_a_retry(self):
-        agy = self.flaky(99, slow=True)
-        probe = self.probe([{"command": "other.sh", "usable": True, "state": "ok"}])
-        hand = self.go([agy], [self.done], availability=probe, login_reprobe_seconds=0)
-        self.assertEqual(self.runs(agy), 2, "the command was not run again as the re-probe")
-        self.assertEqual(cooldown.records()["agy.sh"]["state"], "needs_login")
-        [page] = self.pages("login-agy.sh")
-        self.assertIn("retried after 0s (devloop.availability names no row for agy.sh): the retry also said "
-                      "its login failed", page["text"])
-        self.assertEqual([t["outcome"] for t in hand.cost["fell_back_from"]],
-                         [agents.RETRY_OUTCOME, "needs login"])
 
     def test_the_rerun_failing_again_is_marked_without_a_second_probe(self):
         agy = self.flaky(2, slow=True)
@@ -150,31 +138,6 @@ class Reprobe(Case):
         self.assertEqual(len(self.pages("login-agy.sh")), 1)
         self.assertEqual([t["outcome"] for t in hand.cost["fell_back_from"]],
                          [agents.RELOGIN_OUTCOME, "needs login"])
-
-    def test_without_a_probe_a_successful_retry_is_not_marked_nor_paged(self):
-        agy = self.flaky(1)
-        began = time.time()
-        with mock.patch.object(availability, "run", side_effect=AssertionError("probe ran")):
-            hand = self.go([agy], login_reprobe_seconds=1)
-        took = time.time() - began
-        self.assertEqual(hand.kind, "done")
-        self.assertEqual(self.runs(agy), 2)
-        self.assertEqual(cooldown.records(), {})
-        self.assertEqual(self.pages("login-agy.sh"), [])
-        self.assertEqual([t["outcome"] for t in hand.cost["fell_back_from"]], [agents.RETRY_OUTCOME])
-        self.assertGreaterEqual(took, 1.0, "the retry did not wait its delay")
-        self.assertLess(took, 1.0 + 15)
-
-    def test_without_a_probe_two_failures_mark_and_page_once(self):
-        agy = self.flaky(99)
-        with mock.patch.object(availability, "run", side_effect=AssertionError("probe ran")):
-            hand = self.go([agy], [self.done], login_reprobe_seconds=0)
-        self.assertEqual(hand.kind, "done")
-        self.assertEqual(self.runs(agy), 2)
-        self.assertEqual(cooldown.records()["agy.sh"]["state"], "needs_login")
-        [page] = self.pages("login-agy.sh")
-        self.assertIn("retried after 0s (devloop.availability is not set): the retry also said its login failed",
-                      page["text"])
 
     def test_without_a_probe_a_null_delay_parks_at_once(self):
         agy = self.flaky(99)
@@ -341,8 +304,7 @@ class DoctorLine(Case):
 
     def test_retry_without_a_probe(self):
         self.chains()
-        self.assertEqual(self.rows(), [("info", "login re-probe: after 60s: retry (the failed command runs once "
-                                        "more) for every chain command, devloop.availability is not set", None)])
+        self.assertEqual(self.rows(), [("info", "login re-probe: after 60s: minimal call (the failed command with a one-line prompt, once per account per 5 minutes) for every chain command, devloop.availability is not set", None)])
 
     def test_off_with_a_null_delay(self):
         self.config(availability=self.probe([]), login_reprobe_seconds=None)
@@ -353,14 +315,13 @@ class DoctorLine(Case):
         self.chains()
         self.config(availability=self.probe([{"command": "agy.sh", "usable": False}]))
         self.assertEqual(self.rows(), [("info", "login re-probe: after 60s: probe (devloop.availability) for "
-                                        "agy.sh; retry (no row names it) for done.sh", None)])
+                                        "agy.sh; minimal call (no row names it) for done.sh", None)])
         self.config(availability=self.probe([{"command": "agy.sh", "usable": False},
                                              {"member": "done.sh", "usable": True}]))
         self.assertEqual(self.rows(), [("info", "login re-probe: after 60s: probe (devloop.availability) for "
                                         "every chain command", None)])
         self.config(availability=self.probe([{"command": "else.sh", "usable": False}]))
-        self.assertEqual(self.rows(), [("info", "login re-probe: after 60s: retry (the failed command runs once "
-                                        "more) for every chain command, no devloop.availability row names one",
+        self.assertEqual(self.rows(), [("info", "login re-probe: after 60s: minimal call (the failed command with a one-line prompt, once per account per 5 minutes) for every chain command, no devloop.availability row names one",
                                         None)])
 
     def test_a_failing_probe_means_retry(self):
@@ -370,6 +331,110 @@ class DoctorLine(Case):
             fh.write("#!/bin/sh\nexit 3\n")
         os.chmod(path, 0o755)
         self.config(availability=path)
-        self.assertEqual(self.rows(), [("info", "login re-probe: after 60s: retry (the failed command runs once "
-                                        "more) for every chain command while devloop.availability fails (it "
+        self.assertEqual(self.rows(), [("info", "login re-probe: after 60s: minimal call (the failed command with a one-line prompt, once per account per 5 minutes) for every chain command while devloop.availability fails (it "
                                         "failed now)", None)])
+
+
+class RealProbe(Case):
+    """T-h / R5: a login page only after one real, minimal agent call in the same environment fails.
+    T's page 20261206T190450Z-env-login-agy_franksai: the project's availability row said
+    {"account": ..., "score": 0.08, "usable": true} (no "state": "ok", a quota score), the re-probe
+    counted that as "not ok" and parked the account, although a minimal call worked."""
+
+    PROMPT = "reply with just: ok"
+    USABLE_NO_STATE = [{"command": "agy.sh", "usable": True, "score": 0.08}]
+
+    def smart(self, probe_ok=True, fails=1):
+        """agy.sh: a call whose stdin is the minimal probe prompt exits 0 (probe_ok) or says the login
+        failed; the first `fails` other calls say the login failed, later ones hand in. The first 200
+        bytes of every call's stdin go to <path>.stdin, whether DEVLOOP_RESULT is set to <path>.env."""
+        path = os.path.join(self.bin, "agy.sh")
+        probe_line = "echo ok; exit 0" if probe_ok else "echo '%s'; exit 1" % AUTH
+        with open(path, "w") as fh:
+            fh.write("#!/bin/sh\nin=$(cat)\n"
+                     "n=$(cat {p}.count 2>/dev/null || echo 0); n=$((n+1)); echo $n > {p}.count\n"
+                     "echo \"$in\" | head -c 200 >> {p}.stdin; echo >> {p}.stdin\n"
+                     "if [ -n \"$DEVLOOP_RESULT\" ]; then echo 1 >> {p}.env; else echo 0 >> {p}.env; fi\n"
+                     "case \"$in\" in *'{prompt}'*) {probe} ;; esac\n"
+                     "k=$(cat {p}.k 2>/dev/null || echo 0); k=$((k+1)); echo $k > {p}.k\n"
+                     "if [ \"$k\" -le {fails} ]; then echo '{auth}'; exit 1; fi\n"
+                     "echo '{{\"kind\": \"done\"}}' > \"$DEVLOOP_RESULT\"\n".format(
+                         p=path, prompt=self.PROMPT, probe=probe_line, fails=fails, auth=AUTH))
+        os.chmod(path, 0o755)
+        return path
+
+    def stdins(self, path):
+        with open(path + ".stdin") as fh:
+            return [x for x in fh.read().split("\n") if x]
+
+    def test_a_usable_row_without_state_ok_does_not_park_when_a_minimal_call_works(self):
+        agy = self.smart(probe_ok=True)
+        probe = self.probe(self.USABLE_NO_STATE)
+        hand = self.go([agy], availability=probe, login_reprobe_seconds=0)
+        self.assertEqual(hand.kind, "done")
+        self.assertEqual(cooldown.records(), {})
+        self.assertEqual(self.pages("login-agy.sh"), [])
+        self.assertEqual(self.stdins(agy)[1], self.PROMPT)       # call 2 was the minimal call
+        self.assertEqual(self.runs(agy), 3)                      # failed run, minimal call, the run again
+
+    def test_the_minimal_call_does_not_inherit_the_result_path(self):
+        agy = self.smart(probe_ok=True)
+        self.go([agy], login_reprobe_seconds=0)
+        with open(agy + ".env") as fh:
+            self.assertEqual(fh.read().split(), ["1", "0", "1"])    # DEVLOOP_RESULT set, not set, set
+
+    def test_a_failing_minimal_call_parks_and_the_page_names_the_command_and_its_output(self):
+        agy = self.smart(probe_ok=False, fails=99)
+        hand = self.go([agy], [self.done], availability=self.probe(self.USABLE_NO_STATE),
+                       login_reprobe_seconds=0)
+        self.assertEqual(hand.kind, "done")
+        self.assertEqual(self.runs(agy), 2)                      # the failed run and one minimal call
+        self.assertEqual(cooldown.records()["agy.sh"]["state"], "needs_login")
+        [page] = self.pages("login-agy.sh")
+        self.assertIn("minimal call", page["text"])
+        self.assertIn("agy.sh", page["text"])
+        self.assertIn(self.PROMPT, page["text"])
+        self.assertIn(AUTH, page["text"].split("minimal call", 1)[1])
+
+    def test_a_row_saying_state_ok_still_clears_without_a_call(self):
+        agy = self.smart(probe_ok=False, fails=1)
+        probe = self.probe([{"command": "agy.sh", "usable": True, "state": "ok"}])
+        hand = self.go([agy], availability=probe, login_reprobe_seconds=0)
+        self.assertEqual(hand.kind, "done")
+        self.assertEqual(self.runs(agy), 2)                      # no minimal call: the run again only
+        self.assertNotIn(self.PROMPT, self.stdins(agy))
+
+    def test_one_call_per_account_per_window(self):
+        agy = self.smart(probe_ok=True, fails=0)
+        cfg = Config(self.proj)
+        argv = [agy, "--model", "m"]
+        first = availability.login_probe(cfg, argv, dict(os.environ), self.proj)
+        second = availability.login_probe(cfg, argv, dict(os.environ), self.proj)
+        self.assertTrue(first["ok"] and second["ok"])
+        self.assertFalse(first["reused"])
+        self.assertTrue(second["reused"])
+        self.assertEqual(self.runs(agy), 1)
+        later = availability.login_probe(cfg, argv, dict(os.environ), self.proj,
+                                         now=time.time() + availability.LOGIN_PROBE_WINDOW + 1)
+        self.assertFalse(later["reused"])
+        self.assertEqual(self.runs(agy), 2)
+
+    def test_without_a_probe_a_working_minimal_call_is_not_marked_nor_paged(self):
+        agy = self.smart(probe_ok=True)
+        with mock.patch.object(availability, "run", side_effect=AssertionError("probe ran")):
+            hand = self.go([agy], login_reprobe_seconds=0)
+        self.assertEqual(hand.kind, "done")
+        self.assertEqual(self.runs(agy), 3)
+        self.assertEqual(cooldown.records(), {})
+        self.assertEqual([t["outcome"] for t in hand.cost["fell_back_from"]], [agents.RELOGIN_OUTCOME])
+
+    def test_a_row_for_another_account_does_not_decide(self):
+        agy = self.smart(probe_ok=False, fails=99)
+        probe = self.probe([{"command": "other.sh", "usable": True, "state": "ok"}])
+        hand = self.go([agy], [self.done], availability=probe, login_reprobe_seconds=0)
+        self.assertEqual(hand.kind, "done")
+        self.assertEqual(self.runs(agy), 2)
+        self.assertEqual(cooldown.records()["agy.sh"]["state"], "needs_login")
+        [page] = self.pages("login-agy.sh")
+        self.assertIn("re-probed after 0s: the minimal call", page["text"])
+        self.assertEqual([t["outcome"] for t in hand.cost["fell_back_from"]], ["needs login"])

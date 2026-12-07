@@ -28,6 +28,7 @@ Opening tickets is ticket_creator.py; moving them is ticket_controller.py.
 """
 
 import argparse
+import calendar
 import json
 import os
 import sys
@@ -37,13 +38,36 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import chain, dagedit, memory, merged  # noqa: E402
 from core import dag as dagmod  # noqa: E402
-from core import accounts, cooldown, osx, pages, release  # noqa: E402
+from core import accounts, cooldown, inflight, osx, pages, release  # noqa: E402
 from core.gitx import Git, GitError  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
 from core.pool import close_pages, event, set_group_state, shown_state  # noqa: E402
 
 
-def cmd_list(pool, args):
+def regression_line(cfg, g):
+    """New gap 2: "regression: <stage>, since HH:MM" for a group whose regression process runs, else "".
+    `regression-int-gN.json` is absent while a run is in progress, so the group's job says that it
+    runs and since when (local time) and the regression's live record says which stage it is in."""
+    job = g.get("job")
+    if not isinstance(job, dict) or job.get("kind") != "regression" or osx.stamp_dead(job.get("stamp")):
+        return ""
+    stage = "starting"
+    if cfg is not None and g.get("branch"):
+        try:
+            live = dict(inflight.records(cfg)).get("regression-" + g["branch"].replace("/", "-")) or {}
+        except OSError:
+            live = {}
+        if live.get("stage") and inflight.status(live) == "running":
+            stage = live["stage"]
+    began = (job.get("stamp") or {}).get("started")
+    try:
+        at = time.strftime("%H:%M", time.localtime(calendar.timegm(time.strptime(began, "%Y-%m-%dT%H:%M:%SZ"))))
+    except (TypeError, ValueError):
+        at = "?"
+    return "regression: %s, since %s" % (stage, at)
+
+
+def cmd_list(pool, args, cfg=None):
     snap = pool.snapshot()
     for ident in dagmod.topo(snap.dag) + sorted(set(snap.tickets) - set(snap.dag)):
         t = snap.tickets.get(ident)
@@ -58,8 +82,10 @@ def cmd_list(pool, args):
                                              title))
     for g in [snap.groups[gid] for gid in chain.sequence(snap)]:
         if args.all or g.get("state") not in ("landed", "cancelled"):
-            print("%-6s %-9s %-10s fix %s  #%s" % (g["id"], g.get("state"), g.get("branch"),
-                                                   g.get("fix_round", 0), " #".join(g.get("members") or [])))
+            running = regression_line(cfg, g)
+            print("%-6s %-9s %-10s fix %s  #%s%s" % (g["id"], g.get("state"), g.get("branch"),
+                                                     g.get("fix_round", 0), " #".join(g.get("members") or []),
+                                                     "  " + running if running else ""))
     return 0
 
 
@@ -846,7 +872,7 @@ def main(argv=None):
             return cmd_handoff(pool, args)
         if args.cmd == "wait":
             return cmd_wait(pool, args, cfg.poll_seconds)
-        return {"list": cmd_list, "show": cmd_show, "inbox": cmd_inbox, "ack": cmd_ack, "lessons": cmd_lessons,
+        return {"list": lambda p, a: cmd_list(p, a, cfg), "show": cmd_show, "inbox": cmd_inbox, "ack": cmd_ack, "lessons": cmd_lessons,
                 "usage": cmd_usage,
                 "ready": lambda p, a: _set(p, a.id, "ready", a.why, a.by, a.page),
                 "cancel": lambda p, a: _set(p, a.id, "cancelled", a.why, a.by, a.page)}[args.cmd](pool, args)

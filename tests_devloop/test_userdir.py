@@ -74,12 +74,39 @@ class UserDir(unittest.TestCase):
         got, err = self.folder()
         self.assertEqual(got, self.new)
         self.assertTrue(os.path.isdir(os.path.join(self.old, "accounts")), "the old folder was touched")
-        self.assertEqual(os.listdir(self.new), ["machine"], "the new folder was touched")
+        self.assertEqual(sorted(os.listdir(self.new)), [userdir.WARNED_MARKER, "machine"],
+                         "the new folder got more than the once-only marker")
         self.assertEqual(err.count("\n"), 1, err)
         self.assertIn("warning", err)
         self.assertIn(self.old, err)
         self.assertIn(self.new, err)
         self.assertEqual(self.folder(), (self.new, ""), "warned twice in one process")
+
+    def test_the_warning_is_printed_once_not_once_per_process(self):
+        """T-j: every `actl` call is a new process; the second one must not print it again."""
+        os.makedirs(os.path.join(self.old, "accounts"))
+        os.makedirs(os.path.join(self.new, "machine"))
+        self.assertIn("warning", self.folder()[1])
+        for _ in range(2):
+            with mock.patch.object(userdir, "_checked", set()):      # a new process
+                self.assertEqual(self.folder(), (self.new, ""))
+
+    def test_doctor_can_still_see_the_old_folder_after_the_warning_was_given(self):
+        self.assertIsNone(userdir.stale_old_folder())
+        os.makedirs(self.old)
+        os.makedirs(self.new)
+        self.assertEqual(userdir.stale_old_folder(), self.old)
+        self.folder()
+        self.assertEqual(userdir.stale_old_folder(), self.old)
+
+    def test_a_new_folder_that_cannot_be_written_still_warns_without_raising(self):
+        os.makedirs(self.old)
+        os.makedirs(self.new)
+        os.chmod(self.new, 0o500)
+        self.addCleanup(os.chmod, self.new, 0o700)
+        got, err = self.folder()
+        self.assertEqual(got, self.new)
+        self.assertIn("warning", err)
 
     def test_every_default_goes_through_folder(self):
         """accounts, cooldown and machine take their defaults from userdir.folder(): one migration."""

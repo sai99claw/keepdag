@@ -7,8 +7,10 @@ D-128 renamed the project, with no fallback to the old names. This module and it
 code that still names the folder the project used before, ~/.agent-control: the first folder() call
 in a process moves it once. When ~/.keepdag is missing and ~/.agent-control exists, the old folder is
 renamed to the new one (one os.rename: same parent, same filesystem) and one stderr line says so.
-When both exist, the new one is used and one stderr line names the old one, which nothing reads.
-Nothing else is created or written.
+When both exist, the new one is used and one stderr line names the old one, which nothing reads;
+that line is printed once, not by every command (T-j): the marker WARNED_MARKER in ~/.keepdag says it
+was given, and `actl doctor` keeps reporting the old folder (stale_old_folder). Nothing else is
+created or written.
 """
 
 import os
@@ -17,6 +19,8 @@ import sys
 
 NAME = ".keepdag"
 OLD_NAME = ".agent-control"     # D-128: the folder of the old project name, read only by migrate()
+
+WARNED_MARKER = ".old-folder-warned"    # T-j: the both-folders warning was printed; not printed again
 
 _checked = set()                # homes migrate() already ran for in this process
 
@@ -33,8 +37,16 @@ def migrate(home):
     if not os.path.lexists(old):
         return
     if os.path.lexists(new):
-        print("keepdag: warning: %s is not read any more; %s is used (D-128 renamed the folder)"
-              % (old, new), file=sys.stderr)
+        marker = os.path.join(new, WARNED_MARKER)
+        if os.path.lexists(marker):
+            return
+        print("keepdag: warning: %s is not read any more; %s is used (D-128 renamed the folder; "
+              "this is said once, `actl doctor` keeps reporting it)" % (old, new), file=sys.stderr)
+        try:
+            with open(marker, "w") as fh:
+                fh.write("%s\n" % old)
+        except OSError:
+            pass                    # a folder that cannot be written warns again next time
         return
     try:
         os.rename(old, new)
@@ -54,3 +66,11 @@ def folder():
         _checked.add(home)
         migrate(home)
     return os.path.join(home, NAME)
+
+
+def stale_old_folder():
+    """The old folder (~/.agent-control) when it still exists beside ~/.keepdag, else None; whether the
+    warning was given or not (doctor reports it every time)."""
+    home = real_home()
+    old, new = os.path.join(home, OLD_NAME), os.path.join(home, NAME)
+    return old if os.path.lexists(old) and os.path.lexists(new) else None
