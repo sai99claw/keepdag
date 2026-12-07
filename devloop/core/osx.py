@@ -293,6 +293,44 @@ def group_members(pgid):
     return _ps_members(res.stdout, pgid)
 
 
+def processes_named(name):
+    """(pid, command line, cwd or None) of the running processes whose program is `name`,
+    ascending by pid; None when the processes cannot be listed."""
+    try:
+        res = subprocess.run([_bin("ps", "/bin/ps"), "-A", "-o", "pid=", "-o", "command="],
+                             capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    found = []
+    for line in res.stdout.splitlines():
+        cols = line.split(None, 1)
+        if len(cols) == 2 and cols[0].isdigit() and os.path.basename(cols[1].split()[0]) == name:
+            found.append((int(cols[0]), cols[1].strip()))
+    cwds = {}
+    if found and os.path.isdir("/proc"):
+        for pid, _ in found:
+            try:
+                cwds[pid] = os.readlink("/proc/%d/cwd" % pid)
+            except OSError:
+                pass
+    elif found:
+        try:
+            res = subprocess.run([_bin("lsof", "/usr/sbin/lsof"), "-a", "-d", "cwd", "-Fpn", "-p",
+                                  ",".join(str(pid) for pid, _ in found)],
+                                 capture_output=True, text=True, timeout=5)
+            pid = None
+            for line in res.stdout.splitlines():
+                if line.startswith("p") and line[1:].isdigit():
+                    pid = int(line[1:])
+                elif line.startswith("n") and pid is not None:
+                    cwds[pid] = line[1:]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return sorted((pid, cmd, cwds.get(pid)) for pid, cmd in found)
+
+
 def stamp():
     """Who is running: recorded on a ticket so a later reader can tell a dead run."""
     return {"pid": os.getpid(), "host": host(), "boot": boot_id(), "started": now()}

@@ -158,14 +158,21 @@ def abort_in_progress(g):
     """Abort a merge, rebase, cherry-pick or revert in progress in Git `g`'s worktree. Its callers
     run once the ticket's agents in that worktree have ended (kill_tree waits for their process
     groups), so an index.lock left there is stale: a git stopped by SIGTERM can leave it (measured,
-    git 2.43, `git commit` of a stopped worker), and every later git command there would fail."""
-    res = g.run("rev-parse", "--path-format=absolute", "--git-path", "index.lock", check=False)
-    lock = res.out.strip() if res.ok else ""
-    if lock and os.path.isfile(lock):
-        try:
-            os.remove(lock)
-        except OSError:
-            pass
+    git 2.43, `git commit` of a stopped worker), and every later git command there would fail.
+    The same holds for the worktree's HEAD.lock and the lock of the branch it is on (#47: measured,
+    git 2.39, refs/heads/t/<N>.lock left by a stopped `git commit` in 1 of 300 stops)."""
+    names = ["index.lock", "HEAD.lock"]
+    ref = g.run("symbolic-ref", "-q", "HEAD", check=False)
+    if ref.ok and ref.out.strip().startswith("refs/heads/"):
+        names.append(ref.out.strip() + ".lock")
+    for name in names:
+        res = g.run("rev-parse", "--path-format=absolute", "--git-path", name, check=False)
+        lock = res.out.strip() if res.ok else ""
+        if lock and os.path.isfile(lock):
+            try:
+                os.remove(lock)
+            except OSError:
+                pass
     for op in ("merge", "rebase", "cherry-pick", "revert"):
         g.run(op, "--abort", check=False)
 

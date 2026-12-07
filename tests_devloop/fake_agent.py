@@ -170,6 +170,16 @@ if role == "worker":
         open(os.path.join(rd, "revise.out"), "w").write(out.stdout + out.stderr)
         time.sleep(60)
         sys.exit(0)
+    if action == "revise_stale_ref_lock":   # #47: a git stopped mid ref update left the branch's ref lock, then revise and wait to be stopped
+        ref = git("symbolic-ref", "-q", "HEAD").stdout.strip()
+        lock = os.path.abspath(git("rev-parse", "--git-path", ref + ".lock").stdout.strip())
+        open(lock, "w").close()
+        out = subprocess.run(["python3", os.path.join(os.environ["KEEPDAG_HOME"], "devloop", "ticket_creator.py"),
+                              "--revise", ticket, "--from", "worker", "--reason", "acceptance 2 is impossible"],
+                             capture_output=True, text=True)
+        open(os.path.join(os.path.dirname(result_path), "revise.out"), "w").write(out.stdout + out.stderr)
+        time.sleep(60)
+        sys.exit(0)
     if action in ("revise", "revise_overrun"):
         out =subprocess.run(["python3", os.path.join(os.environ["KEEPDAG_HOME"], "devloop", "ticket_creator.py"),
                               "--revise", ticket, "--from", "worker", "--reason", "acceptance 2 is impossible"],

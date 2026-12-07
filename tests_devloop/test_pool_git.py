@@ -909,5 +909,63 @@ class T54Acceptance(unittest.TestCase):
         self.hostile_run("GIT_CONFIG_SYSTEM")
 
 
+class GitLockCollisionText(GitIsolatedCase):
+    """#47: a git command that fails on a lock file another git holds says which lock (so which
+    repository) and which git processes run at that moment, not only git's last advice line."""
+
+    def repo(self):
+        tmp = tempfile.mkdtemp(prefix="loop-git-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        git(tmp, "init", "-q", "-b", "main")
+        open(os.path.join(tmp, "a.txt"), "w").write("a")
+        git(tmp, "add", "-A")
+        git(tmp, "commit", "-q", "-m", "a")
+        open(os.path.join(tmp, "a.txt"), "w").write("b")
+        return tmp
+
+    def failure(self, tmp):
+        from core.gitx import Git, GitError
+        with self.assertRaises(GitError) as cm:
+            Git(tmp).run("commit", "-q", "-a", "-m", "b")
+        return str(cm.exception)
+
+    def test_the_text_names_the_command_and_the_lock_file(self):
+        tmp = self.repo()
+        lock = os.path.join(tmp, ".git", "index.lock")
+        open(lock, "w").close()
+        text = self.failure(tmp)
+        self.assertIn("git commit -q -a failed in %s" % tmp, text)
+        self.assertTrue(any("Unable to create '%s': File exists" % p in text for p in (lock, os.path.realpath(lock))),
+                        text)
+        self.assertIn("no other git process runs", text)
+
+    def test_the_text_names_a_running_git_process_and_its_folder(self):
+        tmp = self.repo()
+        open(os.path.join(tmp, ".git", "index.lock"), "w").close()
+        other = subprocess.Popen(["git", "hash-object", "--stdin"], cwd=tmp, stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL)
+        self.addCleanup(other.wait)
+        self.addCleanup(other.stdin.close)
+        text = self.failure(tmp)
+        self.assertRegex(text, r"pid %d \([^()]*git hash-object --stdin in (%s|%s)\)" % (
+            other.pid, re.escape(tmp), re.escape(os.path.realpath(tmp))))
+
+    def test_a_replay_stopped_by_a_lock_names_the_command_and_the_lock(self):
+        from core.gitx import Git
+        tmp = self.repo()
+        git(tmp, "commit", "-q", "-a", "-m", "b")
+        start = git(tmp, "rev-parse", "HEAD~1")
+        mine = git(tmp, "rev-parse", "HEAD")
+        lock = os.path.join(tmp, ".git", "refs", "heads", "main.lock")
+        open(lock, "w").close()
+        g = Git(tmp)
+        ok, why = g.replay(start, [mine])
+        self.assertFalse(ok)
+        self.assertFalse(g.conflict)
+        self.assertIn("git rebase -i --empty=drop failed in %s" % tmp, why)
+        self.assertTrue(any("Unable to create '%s': File exists" % p in why for p in (lock, os.path.realpath(lock))),
+                        why)
+
+
 if __name__ == "__main__":
     unittest.main()
