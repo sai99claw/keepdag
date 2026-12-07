@@ -16,6 +16,7 @@ STEPPED_ASIDE = 5                   # auto_fixer exit: another fixer held the lo
 VERIFY_AGAIN = 6                    # auto_fixer exit: the branch moved past the measured sha, no agent ran (#69)
 CLEAN_MERGED = 7                    # auto_fixer exit: a main-moved round's merge was git's own and green (#74)
 PROMPT_TOO_LARGE = 8                # auto_fixer exit: the fixer's or merger's prompt is abnormally large (D-147)
+NOTHING_KEPT = 9                    # auto_fixer exit: the agent ran, the round kept nothing, branch unchanged (F-16)
 
 
 def flaky_entries(g):
@@ -281,8 +282,11 @@ class RegressionMixin:
         fixer lock is free), one that found the branch moved past the measured sha (rc 6: the group
         is verified again), one that ended (any rc, or gone) while its round waited for quota or a
         login with the branch still at the round's fix_start_sha (the same round starts again), and
-        one that never marked its agent (fixer_did_not_run), and one whose fixer's or merger's prompt
-        was abnormally large (rc 8, prompt_too_large, D-147). Otherwise the round counts."""
+        one that never marked its agent (fixer_did_not_run; checked after the wait, F-06: the mark
+        is written once a command really started), and one whose fixer's or merger's prompt was
+        abnormally large (rc 8, prompt_too_large, D-147). Otherwise the round counts: rc 3 stops
+        the group, rc 9 (the round kept nothing, F-16) starts the next round from the same report
+        without a regression (kept_nothing), any other rc verifies again."""
         g = self.pool.snapshot().groups.get(gid) or {}
         rnd = int(g.get("fix_round") or 0)
         if rc == STEPPED_ASIDE:
@@ -303,21 +307,50 @@ class RegressionMixin:
         if rc == PROMPT_TOO_LARGE:
             self.prompt_too_large(gid, rnd)
             return
-        if g.get("fix_agent_round") != g.get("fix_round"):
-            self.fixer_did_not_run(gid, rc, rnd)
-            return
+        # F-06: before the mark check, since the mark is written only once a command started (a
+        # fixer that ended while its chain was parked before the first start has none)
         if self.ended_waiting(g):
             self.set_group(gid, "pr", "fix round %d not counted: its fixer ended (rc %s) while the round waited "
                            "for quota or a login, before its agent changed the branch; the round starts again"
                            % (rnd, "unknown" if rc is None else rc), job=None, fix_round=max(0, rnd - 1),
                            fix_retry=True, drop=("waiting",))
             return
+        if g.get("fix_agent_round") != g.get("fix_round"):
+            self.fixer_did_not_run(gid, rc, rnd)
+            return
         end = {"fix_end_sha": self.repo.sha(g["branch"])} if g.get("branch") else {}
         if rc == 3:
             self.set_group(gid, "stuck", "fixer needs a decision", job=None, fixer_decision=rnd,
                            drop=("waiting",), **end)
             return
+        if rc == NOTHING_KEPT:
+            self.kept_nothing(g, rnd, end)
+            return
         self.set_group(gid, "pr", "fixer done (rc %s): verify again" % rc, job=None, drop=("waiting",), **end)
+
+    def kept_nothing(self, g, rnd, end):
+        """F-16: the fixer agent ran and its round kept nothing; the branch is where the round
+        started, so a regression would measure what the round's report measured. The round counts;
+        the next one starts from the same report (fix_retry), or at devloop.max_rounds the group is
+        stuck with the red page."""
+        gid = g["id"]
+        if rnd < self.cfg.max_rounds:
+            self.set_group(gid, "pr", "fix round %d kept nothing (rc %d): the next round starts from the same "
+                           "report, without a regression" % (rnd, NOTHING_KEPT), job=None, fix_retry=True,
+                           drop=("waiting",), **end)
+            return
+        report = {}
+        if g.get("fix_report"):
+            try:
+                report = osx.read_json(g["fix_report"], {}) or {}
+            except osx.OSFailure:
+                pass
+        fix = self.flaky_fix(g, self.repo.sha(g["branch"]))   # before: the stuck write carries its page (F3)
+        self.set_group(gid, "stuck", "red after %d fix rounds" % rnd, job=None, drop=("waiting", "fix_retry"),
+                       page=lambda tx: page_in(tx, "decision", gid, chain.with_behind(with_flaky(
+                           "group %s is still red after %d fix rounds; the last one kept nothing:\n%s" % (
+                               gid, rnd, report.get("summary") or "(no report)"), g, fix), tx.data, gid),
+                           **self.red_ask(gid, rnd)), **end)
 
     def ended_waiting(self, g):
         """#68: the group still carries its fixer's quota/login `waiting` mark (every fix round's

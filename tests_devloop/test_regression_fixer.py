@@ -1423,7 +1423,10 @@ class FixRoundResolutionShapes(GitIsolatedCase):
 class FixerNonDoneKeepsNoCommit(LoopCase):
     """Review item 1: a fixer round handed in as decision / blocked / rejected keeps none of its
     commits: they are kept under refs/devloop/dropped/<gid>-r<round>, the branch goes back to the
-    round's start, and the page says so (naming the test it changed)."""
+    round's start, and the page says so (naming the test it changed).
+    Narrowed by the owner's Q4 ruling on #86 (2026-12-07, D-148): a decision / blocked round with a
+    clean tree keeps its clean commits (test_fixer_contract.DecisionKeepsCleanCommits); the round
+    below has one commit that changes a test file, so it still keeps none."""
 
     def setUp(self):
         super().setUp()

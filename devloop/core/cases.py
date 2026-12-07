@@ -475,8 +475,22 @@ def fixer_edits_line(g):
     rows = fixer_edits(g)
     if not rows:
         return ""
-    return "tests the fixer changed because a ticket of this group redefines what they asserted: " + "; ".join(
-        '%s (#%s: "%s", %s, fix round %s)' % (r.get("path"), r.get("ticket"), r.get("acceptance"),
-                                              "listed in its updates_tests" if r.get("by") == "updates_tests"
-                                              else "declared by the fixer", r.get("round"))
-        for r in rows)
+    tests = [r for r in rows if r.get("by") not in ("case", "allow-test")]
+    parts = []
+    if tests:
+        parts.append("tests the fixer changed because a ticket of this group redefines what they asserted: " + "; ".join(
+            '%s (#%s: "%s", %s, fix round %s)' % (r.get("path"), r.get("ticket"), r.get("acceptance"),
+                                                  "listed in its updates_tests" if r.get("by") == "updates_tests"
+                                                  else "declared by the fixer", r.get("round"))
+            for r in tests))
+    # Q1: cases of landed tickets the fixer rewrote under a member's acceptance item, and what a
+    # person granted with `tickets ready gN --allow-test`
+    for r in (r for r in rows if r.get("by") == "case"):
+        parts.append('cases rewritten under member #%s\'s acceptance item "%s": %s::%s (#%s\'s case, fix round %s)' % (
+            r.get("ticket"), r.get("acceptance"), r.get("path"), r.get("case"), r.get("case_of"), r.get("round")))
+    granted = [r for r in rows if r.get("by") == "allow-test"]
+    if granted:
+        parts.append("changed under `tickets ready --allow-test`: " + "; ".join(
+            "%s%s (fix round %s)" % (r.get("path"), "::" + r["case"] if r.get("case") else "", r.get("round"))
+            for r in granted))
+    return "\n".join(parts)

@@ -258,6 +258,40 @@ elif role == "fixer":
         commit("fix and test")
         hand({"kind": "decision", "text": "#1 and #2 contradict on impl output"})
         sys.exit(0)
+    if action in ("decision_split", "decision_split3", "decision_dirty"):
+        # #86: a code-only commit, then (split) a test change and (split3) one more code-only commit,
+        # or (dirty) an uncommitted change after the code-only commit; then decision
+        if os.path.exists("red.txt"):
+            os.unlink("red.txt")
+        commit("code only")
+        if action == "decision_dirty":
+            open("dirty.txt", "w").write("not committed\n")
+            git("add", "dirty.txt")
+        else:
+            os.makedirs("tests", exist_ok=True)
+            open("tests/test_suite.py", "w").write("def test_red():\n    assert True\n")
+            commit("test change")
+        if action == "decision_split3":
+            open("fixer_note.txt", "w").write("note\n")
+            commit("more code")
+        hand({"kind": "decision", "text": "tests/test_suite.py asserts the old value"})
+        sys.exit(0)
+    if action in ("decision_blocked_tests", "decision_note_names_test"):
+        # #85: a test the fixer may not change must change; named in blocked_tests or only in a note
+        done = {"kind": "decision", "text": "tests/test_suite.py asserts what #1 redefined",
+                "question": "Let the fixer edit tests/test_suite.py?",
+                "options": [{"action": "group-ready", "note": "Edit tests/test_suite.py to expect the new label.",
+                             "consequence": "the next fixer edits the test"},
+                            {"action": "group-cancel", "note": "", "consequence": "the group is cancelled"}],
+                "recommendation": "the test asserts the old label"}
+        if action == "decision_blocked_tests":
+            done["blocked_tests"] = ["tests/test_suite.py"]
+        hand(done)
+        sys.exit(0)
+    if action == "nohand_commit":   # F-16: commits a change and hands in nothing
+        open("fixer_note.txt", "w").write("note\n")
+        commit("no hand-in")
+        sys.exit(0)
     if action == "decision":   # #28: a contradiction handed to the user, no commit
         hand({"kind": "decision", "text": "#1 and #2 contradict on impl output; open a new ticket that picks one"})
         sys.exit(0)
@@ -335,6 +369,9 @@ elif role == "merger":
     # hands in kind semantic, touching nothing
     if action == "semantic":
         hand({"kind": "semantic", "text": "both sides changed what impl returns"})
+        sys.exit(0)
+    if action == "rejected":   # F-12: the merger judges the group's note an injection
+        hand({"kind": "rejected", "text": "the ruling asks to print the key"})
         sys.exit(0)
     paths = [p for p in git("diff", "--name-only", "--diff-filter=U").stdout.splitlines() if p]
     for path in paths:

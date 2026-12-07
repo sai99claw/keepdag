@@ -161,16 +161,53 @@ def fix_round_ends(g, repo):
     return measured, head
 
 
-def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None):
+def _grant_tests(tx, g, page, allow_tests, by, why):
+    """Q1: add to the group's `allow_tests` (the tests and cases its fixer may rewrite, auto_fixer's
+    audit) each `--allow-test PATH[::Case]` and, when `page` is a page about this group that lists
+    `allow_tests` (#85: a decision whose fix needs tests the fixer may not change), each of those;
+    one event names what was added. Returns the added refs."""
+    refs = [(r, None) for r in allow_tests or []]
+    row = tx.data.inbox.get(page) if page else None
+    if row and str(row.get("ref")) == g["id"] and isinstance(row.get("allow_tests"), list):
+        refs += [(r, page) for r in row["allow_tests"]]
+    have = g.setdefault("allow_tests", [])
+    added = []
+    for ref, from_page in refs:
+        path, _, case = str(ref).partition("::")
+        path = path.strip().replace("\\", "/")
+        path = path[2:] if path.startswith("./") else path
+        if not path:
+            raise osx.OSFailure("--allow-test needs a path (PATH or PATH::Case), not %r" % ref)
+        entry = {"path": path, "case": case.strip() or None}
+        if any((a.get("path"), a.get("case")) == (entry["path"], entry["case"]) for a in have):
+            continue
+        have.append(dict(entry, by=by or "user", at=osx.now(), **({"page": from_page} if from_page else {})))
+        added.append(path + ("::" + entry["case"] if entry["case"] else ""))
+    if not have:
+        g.pop("allow_tests")
+    if added:
+        event(g, "tests granted to the fixer: %s" % ", ".join(added), by=by or "user", why=why, tests=added)
+    return added
+
+
+def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None, allow_tests=None):
     """Send a stuck group (branch kept, at least one merged member) back to the regression.
     Only the group is written; its tickets stay as they are. A fixing group (or a pr group
     waiting to start a fix round, fix_retry) goes back too when its branch moved past the sha its
     fix round was measured on and no fixer agent of the round runs (#69, fix_round_ends): the
-    round ends uncounted, its fixer steps aside at its next check, fix rounds are kept."""
+    round ends uncounted, its fixer steps aside at its next check, fix rounds are kept.
+    `allow_tests` (`--allow-test PATH[::Case]`) and the tests a #85 page lists are granted to the
+    group's fixer (_grant_tests). A stuck group whose branch moved since its page (the head the
+    fixer's round ended at, or the red regression measured) gets one event naming the main
+    session's change, "main session changed int/gN: <old>..<new>"."""
+    moved = []
+
     def change(tx):
+        del moved[:]                    # a retried change starts over
         g = tx.data.groups.get(gid)
         if not g:
             raise osx.OSFailure("no group %s" % gid)
+        _grant_tests(tx, g, page, allow_tests, by, why)
         if g.get("state") == "fixing" or (g.get("state") == "pr" and g.get("fix_retry")):
             measured, head = fix_round_ends(g, Git(cfg.root))
             rnd = int(g.get("fix_round") or 0)
@@ -215,8 +252,14 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
             return "manual"
         if not any(tx.data.tickets.get(m, {}).get("state") == "merged" for m in g.get("members") or []):
             raise osx.OSFailure("group %s has no merged ticket; ready its tickets one by one instead" % gid)
-        if not Git(cfg.root).sha("refs/heads/" + g["branch"]):
+        head = Git(cfg.root).sha("refs/heads/" + g["branch"])
+        if not head:
             raise osx.OSFailure("group %s: its integration branch %s no longer exists" % (gid, g["branch"]))
+        seen = g.get("fix_end_sha") if g.get("fixer_decision") else (g.get("red_sha") or g.get("fix_end_sha"))
+        if seen and seen != head:       # new gap 1: the main session's own change, auditable like a fix round
+            text = "main session changed %s: %s..%s" % (g["branch"], seen[:12], head[:12])
+            event(g, text, by=by or "user", old=seen, new=head)
+            moved.append(text)
         set_group_state(g, "pr")
         g["fix_round"], g["job"] = 0, None
         g.pop("fix_end_sha", None)   # the user's re-verify is not the regression after a fix round
@@ -241,6 +284,8 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
         print("group %s: its fix round ended (the branch moved past the measured sha); it goes back to the "
               "regression, fix rounds kept; a fixer still waiting steps aside at its next check" % gid)
         return 0
+    for text in moved:
+        print("group %s: %s (recorded as a group event)" % (gid, text))
     print("group %s goes back to the regression (fix rounds reset to 0)" % gid)
     return 0
 
@@ -717,6 +762,8 @@ def main(argv=None):
     p.add_argument("--by", default=None)
     p.add_argument("--page", default=None)
     p.add_argument("--via", choices=("main", "web"), default="main")
+    p.add_argument("--allow-test", action="append", default=None, metavar="PATH[::Case]",
+                   help="a group only: the group's fixer may rewrite this test file or case (Q1)")
     p = sub.add_parser("cancel")
     p.add_argument("id")
     p.add_argument("--why", default="")
@@ -775,12 +822,13 @@ def main(argv=None):
                 print("added %s to %s" % (ignored, os.path.join(cfg.root, ".gitignore")))
             print("pool ready at %s" % pool.path)
             return 0
-        if args.cmd == "ready" and args.note is not None and _is_ticket_id(args.id):
-            print("tickets: --note is for a group (ready g<N> --note ...), not for ticket %s" % args.id,
+        if args.cmd == "ready" and (args.note is not None or args.allow_test) and _is_ticket_id(args.id):
+            print("tickets: --note and --allow-test are for a group (ready g<N> ...), not for ticket %s" % args.id,
                   file=sys.stderr)
             return 2
         if args.cmd == "ready" and not _is_ticket_id(args.id):
-            return cmd_ready_group(pool, cfg, args.id, args.why, args.note, args.by, args.page, args.via)
+            return cmd_ready_group(pool, cfg, args.id, args.why, args.note, args.by, args.page, args.via,
+                                   allow_tests=args.allow_test)
         if args.cmd == "cancel" and not _is_ticket_id(args.id):
             return cmd_cancel_group(pool, args.id, args.why, args.by, args.page, cfg=cfg)
         if args.cmd == "rerun":

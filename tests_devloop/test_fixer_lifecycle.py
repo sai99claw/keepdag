@@ -289,7 +289,9 @@ class UncountedRound(FixerCase):
         self.assertEqual(rc, 4, out)
         g = self.group()
         self.assertEqual((g.get("waiting") or {}).get("reason"), "quota", g)
-        self.assertEqual(g.get("fix_agent_round"), 1, g)
+        # F-06 (plan A.3): the round is marked only once a command really started; a chain parked
+        # from the start never started one, so the mark stays at the earlier round
+        self.assertEqual(g.get("fix_agent_round"), 0, g)
         self.ctl(forever=False).after_fixer("g1", rc)
         g = self.group()
         self.assertEqual((g["state"], g["fix_round"], g.get("fix_retry")), ("pr", 0, True), g)

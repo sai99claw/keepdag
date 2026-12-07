@@ -9,6 +9,16 @@ All notable changes to KeepDAG are recorded here. The format follows
 
 ### Added
 
+- Fix round contract (cluster A): the fixer may rewrite a landed (non-member) ticket's acceptance case
+  under a member's acceptance item quoted word for word in `test_updates`, per case mark (Q1); `tickets
+  ready gN --allow-test PATH[::Case]` grants more; a decision/blocked hand-in keeps the round's clean
+  commits and drops only refused ones (#86, Q4); a decision naming `blocked_tests` (or a group-ready note
+  naming a test) gets code-built options whose first grants those tests (#85); a round is marked only once
+  its agent's command started (F-06); a round that kept nothing starts the next from the same report
+  without a regression (exit 9, F-16); a merger's `rejected` gets the user's injection page (F-12); resets
+  to a round's start refuse when the branch moved elsewhere (F-02); `tickets ready gN` records a main
+  session's change of int/gN since the page.
+
 - `tests.helpers` (paths or globs) lists the project's test helper files at the end of every agent's
   code map with their public functions, classes and methods, signatures and first docstring lines,
   also inside a test root; capped at 40 entries per file and 12000 characters in all (#72).
