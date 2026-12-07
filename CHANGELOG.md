@@ -123,6 +123,7 @@ All notable changes to KeepDAG are recorded here. The format follows
   project" with the main session's checklist.
 
 ### Fixed
+- Memory keeper (cluster G): a too-large or cost-less `consolidator_peer` / second-pass run no longer crashes `discuss()` (exit 6, one decision page, `memory.due` backs off, F-08); the merger is a memory reader with its own prompt and `consolidator_peer.md` is no longer a reader prompt (F-11); the discussion file shows an unchanged draft once (F-19c).
 - Page lifecycle (cluster D): a page's question, recommendation and consequences longer than 200
   characters are clipped instead of dropping every option, and a structurally bad option set keeps
   its valid options plus the subject kind's default commands (`(options repaired: …)`, T-d); each

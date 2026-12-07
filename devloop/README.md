@@ -1649,7 +1649,7 @@ takes it, then retry; cancel). Per role:
 | fixer, merger in a fix round | auto_fixer exits 8 with the branch back at its head; the controller does not count the round, starts no regression and pauses the group (`paused.reason` `prompt`, `fix_retry`) until `actl tickets rerun gN`. Page options: rerun, group-cancel. |
 | merger before a group's tickets (#75) | auto_fixer exits 3; the group's tickets wait (`merge_wait`) until `actl tickets ready gN`. |
 | opener, revising opener | `ticket_creator` exits 1 with one stderr line; no second attempt. An issuer whose worker's or verifier's revision hit it leaves the ticket stuck (`prompt`), the reviser's page being the page. |
-| consolidator | `memory_keeper` exits 6; the lessons stay queued; the attempt is recorded with `too_large` and `ok` null (not a failure) and `last` set, so the file is tried again only after the usual gap; the page (ref: the memory file) is not written again while unread. |
+| consolidator, consolidator_peer | `memory_keeper` exits 6 (also when the `unlimited_tokens` peer or the second consolidator pass is the one over the limit: the draft is dropped, nothing is written); the lessons stay queued; the attempt is recorded with `too_large` and `ok` null (not a failure) and `last` set, so the file is tried again only after the usual gap; the page (ref: the memory file) is not written again while unread. |
 
 The merger prompt names the tickets' tests in short (`core.mergegate.listing`): per ticket at most 12
 names, each id collapsed to the id it is nested under (`mod.Class.test` -> `mod.Class` -> `mod`,
@@ -2126,7 +2126,7 @@ Platform notes:
   largest tool results; `api/usage` carries the same numbers under `breakdown`, and the Token tab shows
   依需求 and 每次執行的輪數與 context.
 - `unlimited_tokens: true`: memory consolidation becomes a two-model discussion (draft, review by
-  `consolidator_peer`, one more draft if asked), kept in the pool under `memory/discussions/` (not in the memory folder).
+  `consolidator_peer`, one more draft if asked), kept in the pool under `memory/discussions/` (not in the memory folder; a draft the review left unchanged is shown once there). The merger's role memory file is read by the merger (`memory.READERS`/`PROMPTS`).
 
 ## Porting from project wrappers
 
