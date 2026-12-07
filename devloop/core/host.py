@@ -19,13 +19,13 @@ import sys
 import threading
 import time
 
-from . import config, osx, slots
+from . import config, machine, osx, slots
 
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"      # the pool's format (osx.now)
 KEEP_SECONDS = 7 * 86400                 # lines kept
 PRUNE_AFTER_SECONDS = 8 * 86400          # the first line this old (or unreadable) triggers a rewrite
 KEYS = ("at", "host", "load1", "load5", "cpus", "mem_available", "disk_free", "agents",
-        "slots_used", "slots")
+        "slots_used", "slots", "runs")
 
 _hostinfo = None
 
@@ -70,6 +70,58 @@ def memory_available():
         os.environ.get("KEEPDAG_MEMINFO") or "/proc/meminfo",
         os.environ.get("KEEPDAG_VM_STAT") or "vm_stat",
         os.environ.get("KEEPDAG_SYSCTL") or osx._bin("sysctl", "/usr/sbin/sysctl"))
+
+
+GIB = 2 ** 30
+CALM_POLL_SECONDS = 15
+
+
+def short_memory(cfg, avail=None):
+    """The available bytes when they are below devloop.min_free_memory_gib, else None. An unknown
+    reading or a null setting is never short. `avail` None = read the machine now."""
+    gib = cfg.values.get("min_free_memory_gib")
+    if gib is None:
+        return None
+    if avail is None:
+        avail = memory_available()
+    if avail is None or avail >= gib * GIB:
+        return None
+    return avail
+
+
+def pressure(cfg, sample=None):
+    """None when the machine is calm, else one sentence saying why: load1 per cpu above
+    devloop.max_load_per_cpu (null = no load check), or available memory below
+    devloop.min_free_memory_gib. `sample` is a dict with load1, cpus and mem_available (None = read
+    them now); an unknown value is never pressure."""
+    if sample is None:
+        try:
+            load1 = os.getloadavg()[0]
+        except (OSError, AttributeError):
+            load1 = None
+        sample = {"load1": load1, "cpus": os.cpu_count(), "mem_available": memory_available()}
+    reasons = []
+    limit = cfg.values.get("max_load_per_cpu")
+    load1, cpus = sample.get("load1"), sample.get("cpus")
+    if limit is not None and load1 is not None and cpus and load1 / cpus > limit:
+        reasons.append("load1 %.1f / %d cpus (limit %g per cpu)" % (load1, cpus, limit))
+    low = short_memory(cfg, sample.get("mem_available"))
+    if low is not None:
+        reasons.append("available memory %.1f GiB < %g GiB" % (low / GIB, cfg.values.get("min_free_memory_gib")))
+    return "; ".join(reasons) or None
+
+
+def wait_calm(cfg, deadline, poll=CALM_POLL_SECONDS):
+    """Wait until pressure(cfg) is None, sampling every `poll` seconds. Returns None when calm, or the
+    last pressure sentence once time.time() reaches `deadline` (epoch seconds). Calm at once = no wait."""
+    while True:
+        why = pressure(cfg)
+        if why is None:
+            return None
+        left = deadline - time.time()
+        if left <= 0:
+            return why
+        time.sleep(min(poll, left))
 
 
 def agents_running(proc_root=None, ps=None):
@@ -166,6 +218,7 @@ def sample(cfg, now=None):
         "agents": agents_running(),
         "slots_used": slots_in_use(cfg) if slot_count is not None else None,
         "slots": slot_count,
+        "runs": [{"project": d.get("project"), "what": d.get("what")} for d in machine.others()],
     }
 
 

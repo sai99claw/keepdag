@@ -713,7 +713,7 @@ class T44Acceptance(LoopCase):
     <worktrees>/runs/host/<hostname>.jsonl."""
 
     KEYS = {"at", "host", "load1", "load5", "cpus", "mem_available", "disk_free", "agents",
-            "slots_used", "slots"}
+            "slots_used", "slots", "runs"}
     X = 1767225600            # 2026-01-01T00:00:00Z
     DAY = 86400
 

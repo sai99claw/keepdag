@@ -43,7 +43,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import agents, inflight, osx, slots, testrun, worktrees  # noqa: E402
+from core import agents, inflight, machine, osx, slots, testrun, worktrees  # noqa: E402
 from core.config import Config  # noqa: E402
 from core.gitx import Git  # noqa: E402
 
@@ -88,9 +88,15 @@ def verify(cfg, branch, out_path):
         return CODES[testrun.UNMEASURED]
     if slot.path:                   # testrun.run passes cfg.env(), a copy of os.environ: nested runs take nothing
         os.environ[slots.MACHINE_ENV if cfg.regression_exclusive else slots.ENV] = slot.path
+    presence = machine.register(cfg.name, "regression")
+    if presence.path:
+        os.environ[machine.RUN_ENV] = presence.path
     try:
         return _verify(cfg, repo, branch, sha, out_path, time.time() + cfg.regression_timeout_seconds)
     finally:
+        if presence.path:
+            os.environ.pop(machine.RUN_ENV, None)
+        presence.release()
         slot.release()
 
 

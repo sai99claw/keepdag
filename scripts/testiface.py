@@ -100,7 +100,7 @@ sys.path.insert(0, HERE)
 import status  # noqa: E402  reports_dir, the D-019 row shape, ENV_SUSPECT_RC
 import testids  # noqa: E402  the one "id covers id" rule (dotted and pytest `::` ids)
 sys.path.append(os.path.join(os.path.dirname(HERE), "devloop"))
-from core import userdir  # noqa: E402  the old names of D-128 live only there
+from core import machine, userdir  # noqa: E402  userdir: the old names of D-128; machine: presence (#88)
 
 event = status.event
 
@@ -348,7 +348,22 @@ def timeout_line(grace, killed):
             % grace)
 
 
+REGISTERED = ("quick", "run", "full", "regression")      # the commands that declare themselves (#88)
+
+
 def launch(cmd, args, env, cwd, out, command, timeout, stdin_text, split, grace, note=""):
+    """`_launch`, declared first in the machine folder (core/machine.register: it never waits or
+    refuses; a run nested in a registered one adds nothing) for the commands in REGISTERED."""
+    if command not in REGISTERED:
+        return _launch(cmd, args, env, cwd, out, command, timeout, stdin_text, split, grace, note)
+    with machine.register(os.path.basename((env.get("KEEPDAG_ROOT") or "").rstrip(os.sep)),
+                          "tests " + command) as registered:
+        if registered.path:
+            env[machine.RUN_ENV] = registered.path
+        return _launch(cmd, args, env, cwd, out, command, timeout, stdin_text, split, grace, note)
+
+
+def _launch(cmd, args, env, cwd, out, command, timeout, stdin_text, split, grace, note=""):
     """Run `cmd` once; return `(rc or None on timeout, stdout text, stderr text)`.
 
     Output goes to files, not pipes: a grandchild that outlives the timeout cannot hold a pipe

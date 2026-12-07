@@ -1365,6 +1365,22 @@ machine is not free in time) and its run gets `regression_timeout_seconds` from 
 holds a share of `slots/tests`; `regression_exclusive` decides only whether this project's
 regressions and releases take the whole machine.
 
+## Machine presence
+
+Every project on the machine can see which runs are going, whether or not it holds a slot (#88). A run
+declares itself with `core/machine.register(project, what)`: a file `<machine folder>/runs/<id>.json`
+(`pid`, `host`, `project`, `what`, `started`, `cwd`) that its owner keeps a `flock` on until it ends; a
+file nobody locks belongs to a dead owner and is removed the next time anyone lists. Registering
+never waits and never refuses (a machine folder that cannot be written only loses the record), and
+it blocks nothing: `machine_slots` null still passes freely, and no run waits because of another
+project's registration. The places that register: `scripts/testiface.py` for `quick`, `run`, `full`
+and `regression` (`what` = `tests <command>`), `scripts/adapter-unittest.py full` / `run` when run
+directly (not its `--shard` children), `regression.py` (`regression`) and a release command
+(`release`). A run nested in a registered one (the environment names it in `KEEPDAG_MACHINE_RUN`)
+adds nothing. `core/machine.others()` lists the live registrations of other runs and
+`others_line()` says them in one sentence ("" when none); the host sample's `runs` field carries
+them to the board's host tab.
+
 ## Time limits
 
 Each limit, its key and its default:
@@ -2423,7 +2439,7 @@ average, null when unavailable), `cpus`, `mem_available` (bytes: cgroup limit mi
 `MemAvailable`, else macOS `vm_stat` - the unittest adapter's function in `scripts/hostinfo.py`, with
 its `KEEPDAG_CGROUP_ROOT` / `KEEPDAG_MEMINFO` / `KEEPDAG_VM_STAT` / `KEEPDAG_SYSCTL` overrides; null when unknown),
 `disk_free` (bytes free on the worktree root's filesystem), `agents`, `slots_used` and `slots`
-(`devloop.machine_slots`; both null when that is null). `agents` is the number of distinct
+(`devloop.machine_slots`; both null when that is null) and `runs` (the other registered runs on the machine, `[{project, what}]`; see Machine presence). `agents` is the number of distinct
 `DEVLOOP_RUN_DIR` values among processes whose environment has `DEVLOOP_ROLE` (from
 `/proc/<pid>/environ`, or `ps -A -E -ww -o command=` where there is no `/proc`; null when `ps` fails).
 `slots_used` probes each slot file with a non-blocking `LOCK_EX` on a fresh fd closed at once: a slot
@@ -2445,6 +2461,15 @@ The live record `hold-memory.json` (see Live records) says so while it lasts. A 
 `--forever` whose remaining work only waits for memory ends (exit 0) with the idle page's first line
 after the heading, also on stderr: `memory short: <x.x> GiB available, below
 devloop.min_free_memory_gib <setting>: no new agent or regression is started until more is free`.
+
+Host pressure (#89): `devloop.max_load_per_cpu` (default null = off; otherwise a number > 0, int or
+float, not a bool) is the load1-per-cpu limit. `core/host.pressure(cfg, sample=None)` is the one place
+that says whether the machine is under pressure: None when calm, else one sentence (load1 / cpus
+above `max_load_per_cpu`, and/or available memory below `min_free_memory_gib`; an unknown reading or a
+null setting is never pressure). `core/host.wait_calm(cfg, deadline)` polls it every 15 seconds and
+returns None once calm, or the last sentence when `time.time()` reaches `deadline`. The controller's
+memory hold uses the same memory comparison (`host.short_memory`). Nothing waits on the load limit
+yet: later changes make a project's own regression, release and test runs wait for calm.
 
 ## Dashboard
 
@@ -2629,12 +2654,40 @@ The release checkout is new for every run, so nothing a build needs that git doe
 - `DEVLOOP_RELEASE_SHA`: the landing commit; `DEVLOOP_GROUP`: the group id; `DEVLOOP_TICKETS`: the tickets the group landed; `DEVLOOP_REMOTE`: the project's `devloop.remote`.
 - `DEVLOOP_RELEASE_DIR` = `<worktrees>/runs/release/<group>/`: created before the command and never emptied by devloop; the place for anything the release must keep, because the checkout is removed.
 - `DEVLOOP_SLOT` / `DEVLOOP_MACHINE`: set with `devloop.machine_slots`.
+- `DEVLOOP_RELEASE_RESUME` / `DEVLOOP_RELEASE_DONE`: see **Resuming**; unset otherwise (never inherited).
 - Limit: `devloop.release_timeout_seconds` (default 3600).
 - Kept output: `<worktrees>/runs/release/<group>.log` (stdout and stderr), replaced by each run.
+- Ledger: `$DEVLOOP_RELEASE_DIR/attempts.jsonl`, one JSON row appended per run and never rewritten: `{sha, started, ended, ran, rc, timed_out, ok, stages, deployed, by}`. `stages` are the run's stage lines in the order printed, `ran` says whether the command started (false when the slot wait ran out or `worktree_setup` failed), `rc` is null when the command did not end by itself, `by` names the process (`prog`, `pid`, `host`). Leave the file where it is.
 
 ### Stage lines
 
-Print a line `devloop-stage: <text>` (at the start of the line) before each step. The board's live release row shows the last one as its step. A failed release's page says `last step: <text>` of the last such line, or `last step: (none printed)` when there is none, followed by the last 15 lines of the log.
+Print a line `devloop-stage: <text>` (at the start of the line) before each step. The board's live release row shows the last one as its step. A failed release's page says `last step: <text>` of the last such line, or `last step: (none printed)` when there is none, followed by the last 15 lines of the log. The page reads the stages from the ledger's last row, so it is right even after the next run replaced the log.
+
+### Resuming (#89)
+
+When the ledger's last row whose command started is the same sha, failed, printed at least one stage and did not print `deployed`, the next run of that sha gets `DEVLOOP_RELEASE_RESUME` = the last stage it printed (where it failed) and `DEVLOOP_RELEASE_DONE` = the stages it printed before that one, each once, comma separated (stage texts should not contain commas). Every rerun gets them alike: the rc 1 run once more at landing, `actl tickets release gN`, and the board's release option, since all go through the same `core/release.run`. devloop does not know what a stage means and skips nothing: the command decides, and only it can check that what an earlier stage left is still good (the build for `$DEVLOOP_RELEASE_SHA` is in `$DEVLOOP_RELEASE_DIR`, staging still runs that sha). A command that ignores the two variables runs every stage as before. The gate stays the command's: a step that must pass before prod (such as the release test) is the one a failed run stopped at, so it runs again.
+
+```sh
+done_stage() { case ",$DEVLOOP_RELEASE_DONE," in *",$1,"*) return 0;; esac; return 1; }
+build="$DEVLOOP_RELEASE_DIR/build-$DEVLOOP_RELEASE_SHA.tar"
+echo "devloop-stage: build"
+if done_stage build && [ -f "$build" ]; then
+  echo "build kept from the failed run"
+else
+  make build && cp out.tar "$build" || exit 1
+fi
+echo "devloop-stage: staging"
+if done_stage staging && [ "$(curl -s https://staging.example/version)" = "$DEVLOOP_RELEASE_SHA" ]; then
+  echo "staging already runs this sha"
+else
+  ./deploy staging "$build" || exit 86
+fi
+echo "devloop-stage: release-test"; ./release-test || exit 1
+echo "devloop-stage: prod"; ./deploy prod "$build" || exit 86
+echo "devloop-stage: deployed"
+```
+
+Print a stage's line also when you skip its work, as above: the ledger row of this run then still lists it, so a run after this one, should it fail too, can skip it again. Check what the stage left (as above), not only the variables.
 
 ### Exit codes
 

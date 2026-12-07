@@ -150,6 +150,8 @@ KEYS = [
                                                 # <hostname>.jsonl every N seconds; null = off
     ("min_free_memory_gib", "number?", 1),      # #145: below this much available memory (GiB) the controller starts
                                                 # no new agent or regression; null = off
+    ("max_load_per_cpu", "number?", None),      # #89: host.pressure() reports load1 / cpus above this (and memory
+                                                # below min_free_memory_gib); null = no load check
     ("prices", "object?", None),                # model name -> {"input", "cached_input", "output"} US dollars per
                                                 # million tokens, for codex cost rows; null/{} = dollars unknown
     ("delegate_reading", "list", list(ROLES)),  # #181: roles whose runs hand bulk work to subagents; default every
@@ -356,6 +358,10 @@ class Config:
         if gib is not None and (isinstance(gib, bool) or not isinstance(gib, (int, float)) or not gib > 0):
             raise osx.OSFailure("board/config.json devloop.min_free_memory_gib must be null or a number "
                                 "> 0 (GiB), not %r" % (gib,))
+        load = self.values.get("max_load_per_cpu")
+        if load is not None and (isinstance(load, bool) or not isinstance(load, (int, float)) or not load > 0):
+            raise osx.OSFailure("board/config.json devloop.max_load_per_cpu must be null or a number "
+                                "> 0 (load1 per cpu), not %r" % (load,))
         slot_wait = self.values.get("slot_wait_seconds")
         if slot_wait is not None and (isinstance(slot_wait, bool) or not isinstance(slot_wait, int)
                                       or slot_wait < 1):
