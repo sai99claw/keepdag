@@ -55,7 +55,7 @@ group complete (= one PR, a local mark) -> regression.py (preflight + quick, if 
 | `python3 devloop/tickets.py cancel N --why ... [--by NAME] [--page P]` | drop a ticket that is not running, merged or landed. A merged (feature complete) ticket's commits are on its group's branch and would land under a cancelled ticket, so it is refused (exit 2, nothing written) with a line naming `actl tickets cancel gN`: cancel the group instead (once it is stuck or open) |
 | `python3 devloop/tickets.py usage [--days N] [--top N] [--json]` | read only (#73): tokens (input + output + cache read) and dollars per request, per landed ticket and per role, turns and peak context per run, the largest tool results; `--days` keeps the cost rows of the last N days, `--json` prints `api/usage`'s `breakdown` (see "Run metrics" under cost rows) |
 | `python3 devloop/tickets.py release gN [--again] [--by NAME] [--page P]` | re-run a landed group's failed release once (`--again` also when it was ok); the outcome is a page; refused (exit 2, one line naming the pid) while the group's release job still runs, and its write removes the group's job; `--by` is stored on the 'release re-run' event and `--page` acks that page in the same write (a refused re-run writes nothing) |
-| `python3 devloop/tickets.py cancel gN --why ... [--by NAME] [--page P]` | close a stuck or open group with no running member: its ready and merged tickets are cancelled, the branch is kept; one `cancelled` page lists them (it names `--by`); `--page` acks that page in the same write |
+| `python3 devloop/tickets.py cancel gN --why ... [--by NAME] [--page P]` | close a stuck or open group, or a pr group that is paused and has no job (F-05: its page offers group-cancel), with no running member: its ready and merged tickets are cancelled, the branch is kept; one `cancelled` page lists them (it names `--by`); `--page` acks that page in the same write |
 | `actl release pause [--reason R] [--by NAME]` | pause the project's releases (`devloop/release_switch.py`): one pool write to `release.json` with a `paused` event; landings go on and each landed group's release is recorded `held` instead of run (also the run once more after a release rc 1); the first held group of a pause gets one `landed` page, later ones none; a release already running is not stopped; `actl tickets release gN` still releases one group now; no config edit and no controller restart (a `--forever` controller applies it from its next landing). Already paused: exit 2, one stderr line, nothing written |
 | `actl release resume [--by NAME]` | end the release pause (`devloop/release_switch.py`): one pool write to `release.json` with a `resumed` event; of the groups held, plus those of this pause whose release was run on purpose, the newest (by git ancestry of `landed_sha`) is released once by the controller at its next tick (start one with `actl run` when none runs); older held groups become `superseded` and are never released; nothing to release when the newest was released on purpose (`actl tickets release gN`). Not paused: exit 2, one stderr line, nothing written |
 | `actl phase` / `actl phase set explore\|iterate\|stable --reason R [--by NAME]` | show or switch the project phase (`devloop/phase_switch.py`, see **Project phase**): one pool write to `phase.json`, one `phase` page "phase changed from X to Y: R", and a last stdout line to record in docs/DECISIONS.md; the controller follows it at its next tick. Unknown phase, no reason or the phase already in force: exit 2, one stderr line, nothing written |
@@ -658,7 +658,10 @@ group job of kind `merge` (`auto_fixer.py --group gN --merge-main <sha>`, runs u
 not a fix round. It starts only while no member runs and a ready member could start. When the
 branch carries main afterwards the tickets start on it (event `main <sha> merged into int/gN before
 its tickets start`); a merge that paged sets the group's `merge_wait`, its tickets wait (the idle
-page says so) and `tickets ready gN [--note ...]` drops it and merges again. With groups in
+page says so) and `tickets ready gN [--note ...]` drops it and merges again. `merge_wait` holds the
+group open only while a ready member can still start (F-04): once none is left (every member merged,
+stuck or gone) the group goes on as any open group does, and that same write drops `merge_wait` and
+closes its page (acked by `devloop (merge wait dropped)`). With groups in
 parallel a group's branch is made from current main at its first start, and an open group follows
 main as before (its clean merges are not gated: an open question of throughput, see #74).
 
@@ -779,8 +782,12 @@ and the controller decide it with the same check (`core/runnable.py`):
 - R3: a group with a running or merged ticket has its integration branch `int/gN`.
 
 Stuck groups and a group waiting on `merge_wait` are legal waits, not violations. While a violation
-holds, the controller starts no ticket, no regression and no fix round, closes or lands no group and
-merges main into no branch (ended jobs are still collected; running work finishes). It writes one
+holds, the controller starts no ticket, no regression and no fix round, closes or lands no group,
+merges main into no branch, starts no queued or resumed release and no memory keeper (ended jobs are
+still collected; running work finishes). The check runs once per tick, before ended jobs are read
+(F-09): a regression that ends green while blocked leaves its group verified (it lands at the first
+tick after the repair), one that ends red leaves it pr with `fix_retry` (its fix round starts after
+the repair). It writes one
 `env` page with audience `main` (ref `runnable`), listing each violation and its fix, once per
 distinct set of violations (a set already paged, read or not, is not paged again; a new set closes
 the unread page and writes a new one), and the page closes itself once the check passes, at which
@@ -2630,7 +2637,9 @@ The release runs in a checkout of the landing commit and should leave its tracke
 - **Agents** get a prompt on stdin and write their hand-in to `$DEVLOOP_RESULT`; nothing else is read.
 - **Exit codes**: 0 done · 1 stuck/red (recorded) · 2 refused or could not start · 3 needs the user
   (a page was written; under `--forever` an env or unmeasured result pauses the group instead of
-  exit 3 and the controller keeps running other groups until `tickets.py rerun gN`; a verified group
+  exit 3 and the controller keeps running other groups until `tickets.py rerun gN`; a group paused because its
+  agent's prompt is too large (`paused.reason` `prompt`, D-147) waits for it also without `--forever`
+  (U6), any other pause is restarted by the next run without `--forever`; a verified group
   whose main checkout will not fast-forward (local changes) stays verified with one decision page and is
   tried again every tick, and an issuer that cannot be spawned leaves its ticket ready with one env page
   (ref `controller`), instead of exit 3 / exit 2; a controller without `--forever` blocked by a project that

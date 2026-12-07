@@ -317,15 +317,18 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
 
 
 def cmd_cancel_group(pool, gid, why, by=None, page=None, cfg=None):
-    """Close a stuck or open group that has no running member. Its ready and merged members become
+    """Close a stuck or open group, or a pr group that is paused and has no job (F-05: a paused group's
+    page offers group-cancel), that has no running member. Its ready and merged members become
     cancelled; other members and the integration branch are left as they are. One page lists them.
     With `cfg`, the group's preview worktree (#45, kept until the group lands) is removed too."""
     def change(tx):
         g = tx.data.groups.get(gid)
         if not g:
             raise osx.OSFailure("no group %s" % gid)
-        if g.get("state") not in ("stuck", "open"):
-            raise osx.OSFailure("group %s is %s; only a stuck or open group is cancelled" % (gid, g.get("state")))
+        paused_pr = g.get("state") == "pr" and g.get("paused") and not g.get("job")
+        if g.get("state") not in ("stuck", "open") and not paused_pr:
+            raise osx.OSFailure("group %s is %s; only a stuck or open group, or a paused pr group with no job, "
+                                "is cancelled" % (gid, g.get("state")))
         members = [tx.data.tickets.get(m) for m in g.get("members") or []]
         members = [m for m in members if m and m.get("group") == gid]
         for m in members:

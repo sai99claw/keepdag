@@ -76,7 +76,12 @@ class RegressionMixin:
         """Start auto_fixer for fix round `rnd` from `report_path`, with a fresh claim (#70) in its
         environment and on its job. It waits (fix_retry, the round not counted yet) while memory is
         short, while a restart on new code waits, and while an earlier fixer of the group still
-        holds the group's fixer lock (#70: one fixer per group)."""
+        holds the group's fixer lock (#70: one fixer per group), and while the project is not
+        runnable (D-146, F-09: a red regression collected then starts its round after the repair)."""
+        if self.blocked_by:
+            self.set_group(gid, "pr", "fix round %d waits: the project is not runnable (D-146)" % rnd,
+                           fix_retry=True, fix_report=report_path, fix_round=rnd - 1)
+            return
         avail = self.memory_short()
         if avail is not None:                   # #145: the fix_retry path of advance_groups starts it later
             self.set_group(gid, "pr", "fix round %d waits: memory short (%.1f GiB available)" % (rnd, avail / GIB),
@@ -181,6 +186,8 @@ class RegressionMixin:
             if self.repo.sha(g["branch"]) != report.get("sha"):
                 return                          # branch moved while testing: test again
             self.set_group(gid, "verified", "regression green", verified_sha=report["sha"], drop=("no_regression",))
+            if self.blocked_by:
+                return                          # D-146, F-09: advance_groups lands it once the project is runnable
             self.land(self.pool.snapshot().groups[gid])
             return
         if status in ("env", "unmeasured"):

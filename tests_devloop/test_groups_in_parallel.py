@@ -598,5 +598,57 @@ class Shown(LoopCase):
         self.assertIn('data-parallel="true"', board_render.render_groups_mode(cfg))
 
 
+class MergeWaitHoldsOnlyWhileItCanAct(Dispatch):
+    """F-04: `merge_wait` keeps an open group open only while the merge step could still act for
+    it (sequential, a phase with a fixer, a ready member that can still start). With only merged
+    members left the group goes on at the next tick; the same write drops `merge_wait` and closes
+    the merge's page."""
+
+    moved = MergeBeforeStart.moved
+
+    def waiting(self):
+        main = self.moved(state="merged")
+        self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g2"], merge_wait=main, main_tried=main,
+                                                      main_how="conflict")), "test: merge_wait")
+        self.pool.report("env", "g2", "group g2: the merge of main did not merge (rc 1)")
+        return main
+
+    def check_goes_on(self, c):
+        c.advance_groups(self.snap())
+        g = self.snap().groups["g2"]
+        self.assertEqual(g["state"], "pr", g.get("history"))
+        self.assertNotIn("merge_wait", g)
+        rows = [r for r in self.snap().inbox.values() if r.get("ref") == "g2" and r.get("kind") == "env"]
+        self.assertEqual([r.get("acked") for r in rows], [True], rows)
+
+    def test_off_only_merged_members_goes_on(self):
+        self.config(aggressive_parallel=False)
+        self.waiting()
+        self.check_goes_on(self.ctl())
+
+    def test_on_only_merged_members_goes_on(self):
+        self.config(aggressive_parallel=True)
+        self.waiting()
+        self.check_goes_on(self.ctl())
+
+    def test_explore_only_merged_members_goes_on(self):
+        self.config(aggressive_parallel=False, phase="explore")
+        self.waiting()
+        c = self.ctl()
+        c.follow_phase(self.snap())
+        self.assertFalse(c.rules.fixer)
+        self.check_goes_on(c)
+
+    def test_a_ready_member_that_can_start_keeps_it_open(self):
+        self.config(aggressive_parallel=False)
+        self.waiting()
+        self.add(5, group="g2")
+        self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g2"], members=["2", "5"])), "test: #5")
+        c = self.ctl()
+        c.advance_groups(self.snap())
+        g = self.snap().groups["g2"]
+        self.assertEqual((g["state"], bool(g.get("merge_wait"))), ("open", True))
+
+
 if __name__ == "__main__":
     unittest.main()

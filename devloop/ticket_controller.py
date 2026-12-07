@@ -253,12 +253,17 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
         self.keep_hold_record()
         snap = self.pool.snapshot()
         self.follow_phase(snap)
-        self.finish_jobs(snap)
-        self.pool.close_answered()   # T-e: decision pages whose subject moved on (core/pages.answered)
-        snap = self.pool.snapshot()
-        self.advance_groups(snap)
-        snap = self.pool.snapshot()
-        started = self.dispatch(snap)
+        self.runnable_blocked(snap)   # D-146, F-09: once, before ended jobs are read
+        self.tick_checked = True
+        try:
+            self.finish_jobs(snap)
+            self.pool.close_answered()   # T-e: decision pages whose subject moved on (core/pages.answered)
+            snap = self.pool.snapshot()
+            self.advance_groups(snap)
+            snap = self.pool.snapshot()
+            started = self.dispatch(snap)
+        finally:
+            self.tick_checked = False
         snap = self.pool.snapshot()
         keeping = self.consolidate(snap)
         running = [t for t in snap.tickets.values() if t.get("state") == "running"]
@@ -269,7 +274,8 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
                   if g.get("state") == "verified" or g.get("job")
                   or (g.get("state") == "open" and not self.open_stays(snap, g))
                   or (not short and g.get("state") == "open" and self.open_has_work(snap, g))
-                  or (not short and g.get("state") in ("pr", "fixing") and chain.waits_for(snap, g["id"]) is None)]
+                  or (not short and g.get("state") in ("pr", "fixing") and chain.waits_for(snap, g["id"]) is None
+                      and not self.waits_for_rerun(g))]
         return bool(started or keeping or running or active or self.children)
 
     def follow_phase(self, snap):
@@ -310,7 +316,8 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
                     self.release_lost(g["id"])  # stopped between landing and the job's start
                 elif (g.get("state") == "landed" and g.get("release") == "held" and release_pause.paused(snap) is None
                       and not release_pause.phase_held(g)   # D-114: held by explore, released by hand only
-                      and self.restart_to is None):   # #227: the restarted controller resumes it
+                      and self.restart_to is None   # #227: the restarted controller resumes it
+                      and not self.blocked_by):     # D-146: resumed once the project is runnable
                     if not self.rules.release_auto:
                         self.hold_for_phase(g["id"])   # D-114: the pause ended in a phase that holds releases
                         continue
@@ -341,7 +348,8 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
                 self.after_merge(g["id"], rc)
             else:
                 self.after_fixer(g["id"], rc)
-        self.start_queued_release()
+        if not self.blocked_by:
+            self.start_queued_release()         # D-146: no release starts while the project is not runnable
         self.reap_unreferenced()
 
     def reap_unreferenced(self):

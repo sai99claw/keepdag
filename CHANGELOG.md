@@ -123,6 +123,12 @@ All notable changes to KeepDAG are recorded here. The format follows
   project" with the main session's checklist.
 
 ### Fixed
+- Group transitions (cluster C): an open group's `merge_wait` no longer holds it once no ready member can
+  start; closing it drops the mark and closes its page (F-04). The runnable check (D-146) runs once per
+  tick before ended jobs are read: a green regression collected while blocked stops at verified, a red
+  one leaves `fix_retry`, and no queued or held release and no memory keeper starts (F-09). `tickets
+  cancel gN` takes a paused pr group with no job, as its page offers (F-05). A group paused for a too
+  large prompt waits for `tickets rerun gN` also without `--forever` (U6).
 - Page lifecycle (cluster D): a page's question, recommendation and consequences longer than 200
   characters are clipped instead of dropping every option, and a structurally bad option set keeps
   its valid options plus the subject kind's default commands (`(options repaired: …)`, T-d); each

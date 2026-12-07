@@ -17,9 +17,10 @@ class GroupsMixin:
     """Controller step 2, groups; mixed into ticket_controller.Controller."""
 
     def advance_groups(self, snap):
-        """D-146: while the project is not runnable (runnable_blocked), only groups with nothing left
-        (every ticket cancelled, or no member) are closed; nothing else moves."""
-        blocked = self.runnable_blocked(snap)
+        """D-146: while the project is not runnable (runnable_blocked; inside tick() its check made
+        once per tick, F-09), only groups with nothing left (every ticket cancelled, or no member)
+        are closed; nothing else moves."""
+        blocked = self.blocked_now(snap)
         for g in [snap.groups[gid] for gid in chain.sequence(snap)]:
             state = g.get("state")
             if state not in ("landed", "cancelled") and not g.get("job") and self.all_cancelled(snap, g):
@@ -38,7 +39,7 @@ class GroupsMixin:
             elif state in ("pr", "fixing") and not g.get("job"):
                 if chain.waits_for(self.pool.snapshot(), g["id"]) is not None:
                     continue                   # an earlier group still holds the chain
-                if g.get("paused") and self.forever:
+                if self.waits_for_rerun(g):
                     continue                   # waits for `tickets.py rerun gN`
                 if not self.rules.regression:
                     self.verify_without_regression(g, behind)
@@ -58,6 +59,13 @@ class GroupsMixin:
                 self.start_regression(g)
             elif state == "verified":
                 self.land(g)
+
+    def waits_for_rerun(self, g):
+        """A paused group waits for `tickets.py rerun gN`: any pause under --forever, and a pause for
+        a too large prompt (D-147) also without it (U6: the same prompt would only page again); a
+        run without --forever restarts a group of any other pause."""
+        mark = g.get("paused")
+        return bool(mark) and (self.forever or (mark or {}).get("reason") == "prompt")
 
     def verify_without_regression(self, g, behind):
         """D-114: a phase without a regression (explore). A PR whose branch contains main becomes
@@ -246,8 +254,10 @@ class GroupsMixin:
     def open_stays(self, data, g):
         """An open group stays open while a member runs, a ready member can still start, or a
         stuck member holds it (chain.stuck_holds, D-097), or (#75) while main is merged into its
-        branch before its tickets start (its merge job, or the page that merge left)."""
-        if g.get("job") or g.get("merge_wait"):
+        branch before its tickets start (its merge job). The page that merge left (`merge_wait`)
+        holds it only through such a ready member (F-04): only then can the merge step act for it
+        again; with none left close_open drops the mark and closes the page."""
+        if g.get("job"):
             return True
         for i in g.get("members") or []:
             t = data.tickets.get(i) or {}
@@ -264,6 +274,7 @@ class GroupsMixin:
         decided on the data this pool update reads: each stuck member leaves it (none holds it,
         D-097) and has no group, then each ready member leaves it, then it becomes
         pr (a merged member remains), stuck (other members remain) or cancelled (none remains).
+        A `merge_wait` mark (#75) is dropped and its page closed in the same write (F-04).
         Each ready member that had this group leaves with no group and gets one decision page (ref its id)
         saying what it waits for; it waits for `actl dag move N --to gK|new` or a cancel (D-097 3)."""
         left = []
@@ -303,6 +314,10 @@ class GroupsMixin:
                 set_group_state(g, "cancelled")
                 why = "no tickets left: group closed"
                 close_pages(tx, gid, "superseded")
+            if g.pop("merge_wait", None):
+                close_pages(tx, gid, "devloop (merge wait dropped)",
+                            note="no ticket of %s is left to start, so main need not be merged first" % gid)
+                event(g, "merge_wait dropped: no ticket of the group is left to start (F-04)")
             event(g, why)
             tx.put_group(g)
             for i in left:                      # their pages are in this same commit (audit F3)
