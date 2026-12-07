@@ -1804,7 +1804,8 @@ class Issuer:
 
     def affected_ids(self, case_ids=(), unit_ids=()):
         """The ids of the existing test files that name a function or an old string the ticket
-        changed (#58), as the project's `select` maps them, without the case and unit ids (nor an id
+        changed (#58), as the project's `select` maps them plus the recorded case ids of the other
+        tickets whose acceptance cases they hold (landed_case_ids, T-c), without the case and unit ids (nor an id
         either is nested in or under); at most devloop.affected_tests files, most hits first, and of
         those only as many (in that order) as keep the ids within core.affected.MAX_IDS (#59; one
         history event counts the rest); [] when off (0), nothing matches or select cannot map them
@@ -1834,8 +1835,10 @@ class Issuer:
 
         def mapped(ps):
             ids, unmapped, why = self.select(ps)
+            cases, covered = self.landed_case_ids(ps)
+            ids += [i for i in cases if not any(testrun.ids_overlap(i, x) for x in ids)]
             ids = [i for i in ids if not any(testrun.ids_overlap(i, c) for c in drop)]
-            return ids, (ps if why else unmapped), why
+            return ids, [p for p in (ps if why else unmapped) if p not in covered], why
         ids, skipped, why = mapped(paths)
         if not why and len(ids) > affected_mod.MAX_IDS:
             per_file, skipped = [], []
@@ -1856,6 +1859,23 @@ class Issuer:
                                       tokens=[t for t in names + texts if t not in generic][:20]),
                       "affected tests")
         return ids
+
+    def landed_case_ids(self, paths):
+        """(ids, paths): the recorded case ids (`cases.run`) of the other tickets whose acceptance
+        cases (T<n>Acceptance) are in `paths`, and the paths that gave some. The project's `select`
+        maps a changed test file to the tests guarding it, which need not be the file's own cases
+        (tabby_pool maps verify/*.py to its guard modules), so an old case naming what this ticket
+        changed would not run before the merge (T-c)."""
+        snap = self.pool.snapshot()
+        ids, covered = [], []
+        for path in paths:
+            for n in sorted(set(CASE_RE.findall(self.text(path) or "")), key=int):
+                t = snap.ticket(n) if n != self.id else None
+                mine = [i for i in ((t or {}).get("cases") or {}).get("run") or [] if i not in ids]
+                ids += mine
+                if mine and path not in covered:
+                    covered.append(path)
+        return ids, covered
 
     def affected_not_counted(self, ids, why):
         """One history event: these affected ids gave no answer the worker can be held to (#59)."""

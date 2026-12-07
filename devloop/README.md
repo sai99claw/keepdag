@@ -1941,7 +1941,9 @@ Platform notes:
   test and is dropped (one `affected tokens too generic` event: count, tokens, #59). Of the files
   left, most matches first, at most `devloop.affected_tests`, and of those only as many as keep
   the selected ids at 200 or fewer, are mapped and run as the unit tests are (one `affected tests`
-  event), within `devloop.affected_tests_seconds`. The run is advisory (#59): only an id that ran
+  event); a file that holds another ticket's acceptance cases (`T<n>Acceptance`) also runs that
+  ticket's recorded case ids (`cases.run`), since `select` may map a case file only to the tests
+  guarding it (T-c), within `devloop.affected_tests_seconds`. The run is advisory (#59): only an id that ran
   and failed can count. Ids whose failing row only says the test did not run or did not finish
   (as `classify` above: `finished: false`, or with no exception a message starting `did not run`,
   `did not finish`, `timed out`, `timeout`, `killed`, `stalled`, `stopped`, ...), and every id of a
