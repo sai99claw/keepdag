@@ -13,8 +13,9 @@ project (D-146, core/runnable.py: an error row per violation with its repair - a
 chain, a started group behind one not started when sequential, a group with running or merged
 tickets and no branch - and a warning row per warning), devloop.large_read_bytes and
 devloop.bash_max_output with what each agent CLI gets (#71), the devloop.availability probe run once (#53: its row count, or a warning
-with why it failed), how a login failure is re-probed (#79: one info row, probe or retry per chain
-command, or off), an info row per open group whose integration branch's board/config.json differs
+with why it failed), how a login failure is re-probed (#79: one info row, probe or minimal call per chain
+command, or off), a warning per file that still reads an AC_* variable (#80) and for the old
+~/.agent-control folder (T-j), an info row per open group whose integration branch's board/config.json differs
 from the project's in a setting that says how things run (#76: the project's is in force), a warning when the pool
 lies inside KeepDAG's checkout with no remote (#226), and a warning when the project's test
 files are not test files under its tests config (#50), the test tooling agents are given
@@ -36,7 +37,7 @@ sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "scripts")]
 
 import project_config  # noqa: E402
 import testiface  # noqa: E402  the operational tests keys (#76)
-from core import accounts, agents, availability, cases, codemap, config, cooldown, home_version, osx, phase, rehearse, runnable, sandbox  # noqa: E402
+from core import accounts, agents, availability, cases, codemap, config, cooldown, home_version, osx, phase, rehearse, runnable, sandbox, userdir  # noqa: E402
 from core.gitx import Git  # noqa: E402
 from core import chain  # noqa: E402
 from core.pool import Pool  # noqa: E402
@@ -206,8 +207,8 @@ def login_probe_rows(root, probed=None):
     """One info row (issue #79): how a login failure is re-probed before its account is parked as
     needing a new login and paged. Off (parked at once, as before) when devloop.login_reprobe_seconds
     is null; else the delay and, per chain command (login keys: account ids or program basenames),
-    the method: "probe" (devloop.availability set, it ran now and a row names the command) or "retry"
-    (the same command runs once more). None when the config cannot be read. `probed`:
+    the method: "probe" (a devloop.availability row with "state": "ok" clears it, else one minimal call) or "minimal call"
+    (only the minimal call decides). None when the config cannot be read. `probed`:
     probe_once(root) when the caller already ran it."""
     probed = probe_once(root) if probed is None else probed
     if probed is None:
@@ -228,7 +229,8 @@ def login_probe_rows(root, probed=None):
             if key not in keys:
                 keys.append(key)
     head = "login re-probe: after %gs" % delay
-    retry_all = "%s: retry (the failed command runs once more) for every chain command" % head
+    retry_all = ("%s: minimal call (the failed command with a one-line prompt, once per account per 5 "
+                 "minutes) for every chain command" % head)
     if not cfg.values.get("availability"):
         return [("info", "%s, devloop.availability is not set" % retry_all, None)]
     if error is not None:
@@ -239,8 +241,28 @@ def login_probe_rows(root, probed=None):
         return [("info", "%s, no devloop.availability row names one" % retry_all, None)]
     if not retry:
         return [("info", "%s: probe (devloop.availability) for every chain command" % head, None)]
-    return [("info", "%s: probe (devloop.availability) for %s; retry (no row names it) for %s"
+    return [("info", "%s: probe (devloop.availability) for %s; minimal call (no row names it) for %s"
              % (head, ", ".join(probe), ", ".join(retry)), None)]
+
+
+def legacy_name_rows(root):
+    """#80, T-j: a warning per file (board/config.json, the scripts tests.* names) that mentions an AC_*
+    variable, which D-128 renamed KEEPDAG_* with no fallback; one for the old ~/.agent-control folder
+    that still sits beside ~/.keepdag (the stderr warning is given once, this row every time)."""
+    rows = []
+    try:
+        conf = testiface.tests_conf(root)
+    except Exception:       # noqa: BLE001 - an unreadable config is the schema rows' business
+        conf = {}
+    for rel, names in testiface.legacy_names(root, conf):
+        rows.append(("warning", "%s reads %s, which D-128 renamed %s: no fallback, so the value is unset" % (
+            rel, ", ".join(names), ", ".join(n.replace("AC_", "KEEPDAG_", 1) for n in names)),
+            "rename them (docs/MIGRATING-TO-KEEPDAG.md lists every name)"))
+    old = userdir.stale_old_folder()
+    if old:
+        rows.append(("warning", "%s still exists beside ~/.keepdag and nothing reads it (D-128)" % old,
+                     "copy what you need into ~/.keepdag, then remove %s" % old))
+    return rows
 
 
 def phase_rows(root):
@@ -574,7 +596,7 @@ def main(argv):
     probed = probe_once(root)
     code = project_config.print_rows(rows + agent_rows(root, rows, os.environ.get("PATH", ""))
                                      + sandbox_rows(root, os.environ.get("PATH", "")) + phase_rows(root)
-                                     + groups_rows(root) + chain_rows(root) + runnable_rows(root)
+                                     + legacy_name_rows(root) + groups_rows(root) + chain_rows(root) + runnable_rows(root)
                                      + context_rows(root)
                                      + (availability_rows(root, probed) if probed else [])
                                      + (login_probe_rows(root, probed) if probed else [])

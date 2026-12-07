@@ -35,10 +35,12 @@ as needs_login (fell_back_from / cost outcome "needs login") until `actl tickets
 first such failure sends one env page "login-<program>". Issue #79: with devloop.login_reprobe_seconds
 set (default 60; null = park at once), the run first waits that long (no slot held) and re-probes
 once per run: with devloop.availability set the probe runs once, uncached, and a row saying the
-account is usable with "state": "ok" makes the failure transient (outcome RELOGIN_OUTCOME); when no
-probe can tell (none set, it failed, no row names the account) the same command simply runs once
-more (outcome RETRY_OUTCOME). Either way nothing is parked or paged unless the command run again
-also says its login failed (or a probe row names the account and does not say ok). A run that writes a hand-in closes its command's open login and credit pages
+account is usable with "state": "ok" makes the failure transient (outcome RELOGIN_OUTCOME); in every
+other case (T-h: a quota row without "state" proves no login) one real minimal agent call of the same
+command in the same environment decides (availability.login_probe, at most one per account per
+LOGIN_PROBE_WINDOW): it works -> transient (RELOGIN_OUTCOME), it says login again -> parked and paged,
+the page naming the call's command line and output tail. Nothing is parked or paged unless the minimal
+call or the command run again also says its login failed. A run that writes a hand-in closes its command's open login and credit pages
 (core/envpages.py). A chain whose every command is parked
 (needs_login, no_credit or cooling) waits like a cooling one, re-reading the file every
 devloop.poll_seconds.
@@ -120,8 +122,6 @@ CREDIT_SIGNS = ("credit balance is too low", "credit balance too low")
 NO_CREDIT_RECHECK_HOURS = 6   # default of devloop.no_credit_recheck_hours
 # issue #79: the fell_back_from outcome of a login failure the re-probe cleared (the command ran again)
 RELOGIN_OUTCOME = "login failed, re-probed ok"
-# issue #79: ... and of one no probe could tell about: the same command ran again as the re-probe
-RETRY_OUTCOME = "login failed, retried"
 
 
 # Roles that start without a machine slot (issue #7): the opener (also when revising) and memory
@@ -1130,12 +1130,14 @@ class Pending:
         """Issue #79: before a login failure parks its program, wait devloop.login_reprobe_seconds
         (no slot held; the wait does not count against the run's timeout), then re-probe once per
         run. With devloop.availability set the probe runs once, uncached (availability.reprobe_login):
-        a row saying the account is usable with "state": "ok" returns RELOGIN_OUTCOME, a row naming
-        it that does not say so returns None (parked). When the probe cannot tell (not set, failed,
-        no row for the account) the same command runs once more as the re-probe: RETRY_OUTCOME.
-        The caller runs the command again for either outcome; a second login failure in the same
-        run parks at once, its page naming the re-probe (reprobe_why). None with no wait when
-        devloop.login_reprobe_seconds is null (the failure parks at once, as before)."""
+        a row saying the account is usable with "state": "ok" returns RELOGIN_OUTCOME. Otherwise
+        (a row that does not say so, no row, no probe, a failed probe) one real minimal agent call
+        decides (availability.login_probe: the failed command, same environment, the verdict shared
+        per account for a window): it works -> RELOGIN_OUTCOME, else None (parked), the page naming
+        the call's command line and output tail (reprobe_why). The caller runs the command again for
+        RELOGIN_OUTCOME; a second login failure in the same run parks at once, its page naming the
+        re-probe. None with no wait when devloop.login_reprobe_seconds is null (the failure parks
+        at once, as before)."""
         if self.reprobed or self.cfg is None:
             return None
         values = getattr(self.cfg, "values", None)
@@ -1148,20 +1150,27 @@ class Pending:
         if delay > 0:
             time.sleep(delay)
         ok, what = availability.reprobe_login(self.cfg, program)
-        self.waited += time.time() - began
         if ok is True:
+            self.waited += time.time() - began
             print("agents: %s said its login failed; re-probed after %gs: %s is usable, running it again"
                   % (program, delay, availability.describe(what)), file=sys.stderr)
             # named on the page if the run started again says its login failed too
             self.reprobe_why = ("re-probed after %gs: %s was usable, then the run started again said its "
                                 "login failed too" % (delay, availability.describe(what)))
             return RELOGIN_OUTCOME
-        if ok is None:
-            print("agents: %s said its login failed; %s: running it again after %gs as the re-probe"
-                  % (program, what, delay), file=sys.stderr)
-            self.reprobe_why = ("retried after %gs (%s): the retry also said its login failed" % (delay, what))
-            return RETRY_OUTCOME
-        self.reprobe_why = "re-probed after %gs: %s" % (delay, what)
+        # T-h: a row without "state": "ok" (a quota score) or no row proves no login: make one real call
+        verdict = availability.login_probe(self.cfg, self.argv, self.env, self.cwd)
+        self.waited += time.time() - began
+        said = "%s; " % what if ok is False else ""
+        call = "minimal call `%s` < %r%s" % (verdict["command"], availability.LOGIN_PROBE_PROMPT,
+                                              " (the verdict of another run)" if verdict["reused"] else "")
+        if verdict["ok"]:
+            print("agents: %s said its login failed; re-probed after %gs: the %s worked, running the command again"
+                  % (program, delay, call), file=sys.stderr)
+            self.reprobe_why = ("re-probed after %gs: %sthe %s worked, then the run started again said its "
+                                "login failed too" % (delay, said, call))
+            return RELOGIN_OUTCOME
+        self.reprobe_why = "re-probed after %gs: %sthe %s failed: %s" % (delay, said, call, verdict["tail"])
         print("agents: %s said its login failed; %s" % (program, self.reprobe_why), file=sys.stderr)
         return None
 

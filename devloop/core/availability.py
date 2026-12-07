@@ -45,6 +45,9 @@ import time
 from . import cooldown, machine, osx
 
 PROBE_TIMEOUT = 30
+LOGIN_PROBE_PROMPT = "reply with just: ok"
+LOGIN_PROBE_TIMEOUT = 120
+LOGIN_PROBE_WINDOW = 300        # one minimal call per account in this many seconds; its verdict is reused
 KINDS = ("account", "member", "command")
 
 
@@ -202,6 +205,73 @@ def reprobe_login(cfg, key):
     if not named:
         return None, "devloop.availability names no row for %s" % key
     return False, "devloop.availability says %s" % json.dumps(named[0], sort_keys=True)
+
+
+def _login_probe_path():
+    return os.path.join(machine.folder(), "login-probes.json")
+
+
+def _tail(text, limit=300):
+    lines = [x.strip() for x in text.strip().splitlines() if x.strip()]
+    return " | ".join(lines[-3:])[-limit:]
+
+
+def login_probe(cfg, argv, env, cwd, now=None):
+    """T-h / R5: one real, minimal agent call: `argv` (the command that said its login failed, so the
+    same HOME, account and program) with LOGIN_PROBE_PROMPT on stdin, in `env` (without the failed
+    run's DEVLOOP_RESULT, so the probe cannot leave a hand-in) and `cwd`. {"ok", "command", "tail",
+    "at", "reused"}: ok when it exits 0 without a login phrase. At most one call per account
+    (cooldown.login_key) in LOGIN_PROBE_WINDOW seconds machine-wide, a lock held while it runs so a
+    concurrent run waits for the verdict and reuses it; a failed verdict is reused only while the
+    account's needs_login record still stands (after `login-ok` the next failure probes again)."""
+    from .agents import LOGIN_SIGNS
+    key = cooldown.login_key(argv)
+    target = _login_probe_path()
+    command = " ".join(str(a) for a in argv)[:300]
+    try:
+        osx.makedirs(os.path.dirname(target))
+        fd = os.open(target + ".lock", os.O_RDWR | os.O_CREAT, 0o644)
+    except (OSError, osx.OSFailure):
+        fd = None
+    try:
+        if fd is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        now = time.time() if now is None else now
+        try:
+            data = osx.read_json(target, None) if fd is not None else None
+        except osx.OSFailure:
+            data = None
+        entries = data.get("entries") if isinstance(data, dict) and isinstance(data.get("entries"), dict) else {}
+        hit = entries.get(key)
+        if (isinstance(hit, dict) and isinstance(hit.get("at"), (int, float))
+                and 0 <= now - hit["at"] < LOGIN_PROBE_WINDOW and (hit.get("ok") or key in cooldown.records())):
+            return dict(hit, reused=True)
+        run_env = dict(env) if env is not None else dict(os.environ)
+        run_env.pop("DEVLOOP_RESULT", None)
+        try:
+            res = osx.run(list(argv), cwd=cwd, env=run_env, timeout=LOGIN_PROBE_TIMEOUT,
+                          stdin_text=LOGIN_PROBE_PROMPT, what="login probe")
+            text = (res.out or "") + "\n" + (res.err or "")
+            ok = res.rc == 0 and not res.timed_out and not any(sign in text.lower() for sign in LOGIN_SIGNS)
+            tail = _tail(text) or "exit %s, no output" % res.rc
+            if res.timed_out:
+                tail = "it did not finish within %d s" % LOGIN_PROBE_TIMEOUT
+        except osx.OSFailure as exc:
+            ok, tail = False, str(exc)
+        at = time.time()
+        verdict = {"ok": ok, "command": command, "tail": tail, "at": at}
+        if fd is not None:
+            entries = {k: v for k, v in entries.items()
+                       if isinstance(v, dict) and isinstance(v.get("at"), (int, float)) and at - v["at"] < 86400}
+            entries[key] = verdict
+            try:
+                osx.write_json(target, {"version": 1, "entries": entries})
+            except osx.OSFailure as exc:
+                print("availability: cannot write %s (%s)" % (target, exc), file=sys.stderr)
+        return dict(verdict, reused=False)
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def describe(row):

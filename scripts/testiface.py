@@ -8,6 +8,8 @@ project-runnable-entries.md` §4 "How A invokes a command").
     python3 scripts/testiface.py select --mode base
     printf '%s\\n' tests/test_event.py | python3 scripts/testiface.py loadable
     python3 scripts/testiface.py run test_event browser:safari:test_login
+    python3 scripts/testiface.py select --changed demo/web/app.js verify/a/test_x.py   # or --since SHA
+    python3 scripts/testiface.py run --since main        # select as above, then run those ids (not `quick`)
     python3 scripts/testiface.py full
     python3 scripts/testiface.py regression --tag example
     actl test <command> …                     # the same thing through the entry
@@ -80,8 +82,11 @@ time limit kept it out. A command that stops itself at its own deadline, before
 failed never carries it.
 """
 
+import contextlib
+import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -411,6 +416,52 @@ def covers(passed, got):
     return testids.ids_overlap(passed, got)
 
 
+LEGACY_RE = re.compile(r"\bAC_[A-Z][A-Z0-9_]*\b")      # D-128: the names before KEEPDAG_*, no fallback (#80)
+SCRIPT_RE = re.compile(r"[\w./-]+\.(?:sh|py|js|mjs|rb|ts)\b")
+SCAN_LIMIT = 1 << 20
+
+
+def legacy_names(root, conf):
+    """#80: [(path relative to root, [AC_* names it mentions])] for board/config.json and the script
+    files the tests.* command strings name (and the scripts those name, two levels), as `actl
+    doctor` and the "result.json missing" hint read them. Unreadable files are skipped."""
+    seen, found, queue = set(), [], [("board/config.json", 0)]
+    for value in conf.values():
+        for text in ([value] if isinstance(value, str) else []):
+            queue += [(tok, 0) for tok in SCRIPT_RE.findall(text)]
+    while queue:
+        rel, depth = queue.pop(0)
+        path = os.path.normpath(os.path.join(root, rel))
+        if path in seen or not os.path.isfile(path):
+            continue
+        seen.add(path)
+        try:
+            if os.path.getsize(path) > SCAN_LIMIT:
+                continue
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        names = sorted(set(LEGACY_RE.findall(text)))
+        if names:
+            found.append((os.path.relpath(path, root), names))
+        if depth < 2 and path != os.path.join(root, "board", "config.json"):
+            here = os.path.dirname(path)
+            for tok in SCRIPT_RE.findall(text):
+                queue.append((os.path.relpath(os.path.join(here, tok), root) if os.path.isfile(os.path.join(here, tok))
+                              else tok, depth + 1))
+    return found
+
+
+def legacy_hint(root, conf):
+    """The sentence added to "result.json missing" when an adapter script reads AC_TEST_OUT, else ""."""
+    for rel, names in legacy_names(root, conf):
+        if "AC_TEST_OUT" in names:
+            return ("; %s reads AC_TEST_OUT, which D-128 renamed KEEPDAG_TEST_OUT with no fallback "
+                    "(docs/MIGRATING-TO-KEEPDAG.md)" % rel)
+    return ""
+
+
 def check_result(command, out, rc, passed):
     """`(rows of environment_suspect, why)`; `why` non-empty = unmeasured."""
     path = os.path.join(out, "result.json")
@@ -500,12 +551,83 @@ def parse(argv):
     return command, args, suspect_file
 
 
+CHANGED_FLAGS = ("--changed", "--since")
+_stdin_override = None      # select's stdin when `--changed` / `--since` named the files
+
+
+def changed_files(args, code):
+    """`(files, why)` for `--changed FILE…` or `--since SHA` in `args`: the paths relative to the code
+    root. `--since SHA`: what differs from SHA in the working tree (committed, staged and unstaged
+    changes of tracked files, and the untracked ones), so it works in a fix worktree before a commit."""
+    if args[:1] == ["--changed"]:
+        files = []
+        for path in args[1:]:
+            if path.startswith("--"):
+                return None, "unexpected %s after --changed" % path
+            path = os.path.relpath(os.path.abspath(os.path.join(code, path)), code)
+            if path not in files:
+                files.append(path)
+        return files, "" if files else "--changed names no file"
+    if args[:1] == ["--since"] and len(args) == 2:
+        out = []
+        for cmd in (["git", "diff", "--name-only", "--no-renames", args[1], "--"],
+                    ["git", "ls-files", "--others", "--exclude-standard"]):
+            done = subprocess.run(cmd, cwd=code, capture_output=True, text=True)
+            if done.returncode != 0:
+                return None, "%s: %s" % (" ".join(cmd[:2]), done.stderr.strip() or "rc %d" % done.returncode)
+            out += [line for line in done.stdout.splitlines() if line and line not in out]
+        return out, "" if out else "nothing differs from %s" % args[1]
+    return None, "usage: %s <select|run> --changed FILE… | --since SHA" % os.path.basename(sys.argv[0])
+
+
+def run_changed(command, args):
+    """`select --changed FILE…|--since SHA` prints the ids `select --mode branch` gives for those
+    files (the selection the gates make, core/testrun.select); `run --changed …` runs the ids it
+    names through `tests.run`, not the `quick` subset, and sets KEEPDAG_TEST_OUT itself."""
+    global _stdin_override
+    code = code_root()
+    if not code:
+        say("no code root: set KEEPDAG_CODE_ROOT or run inside the tree under test")
+        return UNMEASURED
+    files, why = changed_files(args, code)
+    if files is None or why:
+        say("%s: %s" % (command, why))
+        return NOTHING if files is not None else UNMEASURED
+    _stdin_override = "".join(f + "\n" for f in files)
+    try:
+        if command == "select":
+            return main(["select", "--mode", "branch"])
+        mine = os.environ.pop("KEEPDAG_TEST_OUT", None)     # the select's out dir is its own
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                rc = main(["select", "--mode", "branch"])
+        finally:
+            if mine is not None:
+                os.environ["KEEPDAG_TEST_OUT"] = mine
+    finally:
+        _stdin_override = None
+    lines = [line.strip() for line in buf.getvalue().splitlines() if line.strip()]
+    unmapped = [line[len("unmapped "):] for line in lines if line.startswith("unmapped ")]
+    ids = [line for line in lines if not line.startswith("unmapped ")]
+    if rc not in (GREEN, NOTHING):
+        return rc
+    if unmapped:
+        say("run --changed: no test selected for %s" % ", ".join(unmapped))
+    if not ids:
+        say("run --changed: no test maps to the changed file(s), nothing run")
+        return NOTHING
+    return main(["run"] + ids)
+
+
 def main(argv):
     parsed = parse(argv)
     if parsed is None:
         sys.stderr.write(USAGE + "\n")
         return UNMEASURED
     command, args, suspect_file = parsed
+    if command in ("select", "run") and args[:1] and args[0] in CHANGED_FLAGS:
+        return run_changed(command, args)
     if command == "run":
         seen = []
         for one in args:
@@ -549,7 +671,8 @@ def main(argv):
         with open(os.path.join(out, "%s.log" % command), "w", encoding="utf-8") as handle:
             handle.write("built-in %s: nothing to check\n" % command)
         return GREEN
-    stdin_text = sys.stdin.read() if command in ("select", "loadable") else ""
+    stdin_text = (_stdin_override if _stdin_override is not None else sys.stdin.read()) \
+        if command in ("select", "loadable") else ""
     started = time.monotonic()
     rc, stdout, stderr = launch(cmd, args, env, code, out, command, timeout, stdin_text,
                                 split=command in ("select", "preflight", "loadable"), grace=timeout_grace(conf),
@@ -613,6 +736,8 @@ def main(argv):
             % (source, rc, time.monotonic() - started, os.path.join(out, "%s.log" % command)))
         return UNMEASURED
     rows, why = check_result(command, out, rc, args)
+    if why and why.startswith("result.json missing"):
+        why += legacy_hint(root, conf)
     if why:
         say("unmeasured: %s; out %s" % (why, out))
         return UNMEASURED

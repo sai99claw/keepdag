@@ -9,6 +9,12 @@ All notable changes to KeepDAG are recorded here. The format follows
 
 ### Added
 
+- `actl test select --changed FILE...|--since SHA` and `actl test run --changed ...|--since SHA`: the
+  ids the gates select for the changed files (also uncommitted ones, from a fix-gN worktree), run
+  through `tests.run` with `KEEPDAG_TEST_OUT` set by the command (R6).
+- `actl tickets list` shows a running regression per group ("regression: full, since HH:MM").
+- `actl doctor` warns about files that still read an `AC_*` variable and about the old
+  `~/.agent-control` folder; a missing `result.json` names `AC_TEST_OUT` when the adapter reads it (#80).
 - `tests.helpers` (paths or globs) lists the project's test helper files at the end of every agent's
   code map with their public functions, classes and methods, signatures and first docstring lines,
   also inside a test root; capped at 40 entries per file and 12000 characters in all (#72).
@@ -107,6 +113,11 @@ All notable changes to KeepDAG are recorded here. The format follows
   project" with the main session's checklist.
 
 ### Fixed
+- A login failure is only paged after one real minimal agent call (`reply with just: ok`, same
+  command and environment, one per account per 5 minutes) also fails; an availability row with
+  `"usable": true` and no `"state": "ok"` used to park the account at once (T-h). The page names
+  the call's command line and output tail.
+- The "`~/.agent-control` is not read any more" warning is printed once, not by every `actl` call (T-j).
 - macOS test and platform fixes: `devloop/core/osx.py` (`boot_id`, `group_members`) and
   `devloop/core/host.py` fall back to `/usr/sbin/sysctl` and `/bin/ps` when not on `PATH` (e.g.
   under launchd or narrowed test `PATH`s), `osx.proc_started` / `osx.proc_argv` replace Linux-only

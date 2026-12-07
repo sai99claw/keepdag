@@ -47,7 +47,9 @@ TABLE='actl [-C <project dir>] <command> [args…]
   migrate init                       scripts/project_config.py (board/config.json version, schema)
   version                            version (from VERSION), KEEPDAG_HOME, keepdag_sha, KEEPDAG_ROOT, KEEPDAG_CODE_ROOT (works outside a project)
   test <preflight|quick|select|run|full|regression> [args…]
-                                     scripts/testiface.py (the declared tests.* command, or the built-in)'
+                                     scripts/testiface.py (the declared tests.* command, or the built-in)
+  test select|run --changed FILE… | --since SHA
+                                     the ids the gates select for those files (uncommitted ones too); run runs them through tests.run'
 
 C_DIR=""
 while [ $# -gt 0 ]; do
