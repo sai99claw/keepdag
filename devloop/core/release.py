@@ -16,9 +16,10 @@ stderr interleaved, also what was printed before a timeout) is kept in
 After the command ended (exit or timeout stop) and before the checkout is removed, run() writes what
 `git status --porcelain --untracked-files=no` reports there to <worktrees>/runs/release/<group>.checkout.json
 (checkout_path); checkout_line() turns it into the line release pages carry.
-Every _run appends one row to the group's ledger <DEVLOOP_RELEASE_DIR>/attempts.jsonl (attempts_path;
-never rewritten): {sha, started, ended, ran, rc, timed_out, ok, stages, deployed, by}, stages being the
-'devloop-stage:' lines of that run's log in order and ran whether the command was started. When the
+Every _run appends one row to the group's ledger <worktrees>/runs/release/<group>.attempts.jsonl
+(attempts_path; beside the log, outside DEVLOOP_RELEASE_DIR, which belongs to the project; never
+rewritten): {sha, started, ended, ran, rc, timed_out, ok, stages, deployed, by}, stages being the
+stage lines (core/logtail) of that run's log in order and ran whether the command was started. When the
 ledger's last row with ran is the same sha, failed,
 printed a stage and has no deployed stage, env() adds DEVLOOP_RELEASE_RESUME (its last stage) and
 DEVLOOP_RELEASE_DONE (the stages before it, comma separated); the project's command decides what it
@@ -99,18 +100,18 @@ def with_checkout(text, cfg, gid, sha):
     return first + "\n" + line + (sep + rest if sep else "")
 
 
-ATTEMPTS = "attempts.jsonl"
+ATTEMPTS = ".attempts.jsonl"
 RESUME_ENV, DONE_ENV = "DEVLOOP_RELEASE_RESUME", "DEVLOOP_RELEASE_DONE"
 
 
 def attempts_path(cfg, gid):
     """Absolute path of the group's release ledger: one row per run, appended, never rewritten."""
-    return os.path.abspath(os.path.join(cfg.worktree_root, "runs", "release", gid, ATTEMPTS))
+    return os.path.abspath(os.path.join(cfg.worktree_root, "runs", "release", gid + ATTEMPTS))
 
 
 def _attempts_of(log):
-    """The ledger beside a release log: <runs>/release/<gid>.log -> <runs>/release/<gid>/attempts.jsonl."""
-    return os.path.join(os.path.splitext(log)[0], ATTEMPTS) if isinstance(log, str) and log else None
+    """The ledger beside a release log: <runs>/release/<gid>.log -> <runs>/release/<gid>.attempts.jsonl."""
+    return os.path.splitext(log)[0] + ATTEMPTS if isinstance(log, str) and log else None
 
 
 def last_attempt(path, ran=False):

@@ -20,7 +20,7 @@ class ReleaseCalm(test_release.ReleaseJobUnit):
         self.config(max_load_per_cpu=value)
 
     def ledger(self):
-        return os.path.join(self.tmp, "wt", "runs", "release", "g1", "attempts.jsonl")
+        return os.path.join(self.tmp, "wt", "runs", "release", "g1.attempts.jsonl")
 
     def ledger_row(self, **row):
         os.makedirs(os.path.dirname(self.ledger()), exist_ok=True)

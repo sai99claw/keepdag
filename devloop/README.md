@@ -2487,7 +2487,7 @@ the run once more when the failed run's ledger row recorded pressure: the contro
 group is queued (`release_queued.calm_until`, in the pool, so it survives a restart) and a later tick
 starts the run once `host.pressure` is None or `calm_until` (now + `regression_timeout_seconds`) has
 passed; idle lines say it waits for calm. Each ledger row of
-`runs/release/<gid>/attempts.jsonl` also carries `host` (a host sample at its end), `pressure` and
+`runs/release/<gid>.attempts.jsonl` also carries `host` (a host sample at its end), `pressure` and
 `others` (`machine.others_line()`); the fix ticket's request names the pressure and who else ran.
 
 ## Dashboard
@@ -2676,7 +2676,7 @@ The release checkout is new for every run, so nothing a build needs that git doe
 - `DEVLOOP_RELEASE_RESUME` / `DEVLOOP_RELEASE_DONE`: see **Resuming**; unset otherwise (never inherited).
 - Limit: `devloop.release_timeout_seconds` (default 3600).
 - Kept output: `<worktrees>/runs/release/<group>.log` (stdout and stderr), replaced by each run.
-- Ledger: `$DEVLOOP_RELEASE_DIR/attempts.jsonl`, one JSON row appended per run and never rewritten: `{sha, started, ended, ran, rc, timed_out, ok, stages, deployed, by}`. `stages` are the run's stage lines in the order printed, `ran` says whether the command started (false when the slot wait ran out or `worktree_setup` failed), `rc` is null when the command did not end by itself, `by` names the process (`prog`, `pid`, `host`). Leave the file where it is.
+- Ledger: `<worktrees>/runs/release/<group>.attempts.jsonl` (beside the log, not in `$DEVLOOP_RELEASE_DIR`), one JSON row appended per run and never rewritten: `{sha, started, ended, ran, rc, timed_out, ok, stages, deployed, by}`. `stages` are the run's stage lines in the order printed, `ran` says whether the command started (false when the slot wait ran out or `worktree_setup` failed), `rc` is null when the command did not end by itself, `by` names the process (`prog`, `pid`, `host`). Leave the file where it is.
 
 ### Stage lines
 

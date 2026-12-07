@@ -226,6 +226,7 @@ class ReleaseKeptOutput(unittest.TestCase):
 
         values = {}
         machine_slots = None
+        name = "proj"               # core.config.Config names the project by its root's basename
 
     def test_log_path_is_absolute_under_runs_release(self):
         from core import release

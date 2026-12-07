@@ -1,4 +1,4 @@
-"""the release ledger and the resume variables (#89 part 2): runs/release/<gid>/attempts.jsonl,
+"""the release ledger and the resume variables (#89 part 2): runs/release/<gid>.attempts.jsonl,
 DEVLOOP_RELEASE_RESUME / DEVLOOP_RELEASE_DONE, failure_text from the ledger"""
 
 import json
@@ -20,7 +20,7 @@ class ResumeStage(LoopCase):
         super().setUp()
         self.sha = git(self.proj, "rev-parse", "main").strip()
         self.group = {"id": "g1", "members": ["1"]}
-        self.ledger = os.path.join(self.tmp, "wt", "runs", "release", "g1", "attempts.jsonl")
+        self.ledger = os.path.join(self.tmp, "wt", "runs", "release", "g1.attempts.jsonl")
         self.log = os.path.join(self.tmp, "wt", "runs", "release", "g1.log")
         self.seen = os.path.join(self.tmp, "seen")
 
@@ -55,6 +55,16 @@ class ResumeStage(LoopCase):
         self.assertTrue(row["started"] and row["ended"] and row["by"]["pid"], row)
         self.go("true")
         self.assertEqual([r["ok"] for r in self.rows()], [False, True], "the ledger is appended to, not rewritten")
+
+    def test_1b_a_real_config_registers_the_release_and_keeps_the_ledger_out_of_its_dir(self):
+        ok, text = self.go('cat "$KEEPDAG_MACHINE_RUN" > %s' % self.seen)
+        self.assertTrue(ok, text)
+        with open(self.seen) as fh:
+            doc = json.load(fh)
+        self.assertEqual((doc["project"], doc["what"]), (os.path.basename(self.proj), "release"), doc)
+        self.assertEqual(len(self.rows()), 1)
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "wt", "runs", "release", "g1")), [],
+                         "the ledger is written into the release's own DEVLOOP_RELEASE_DIR")
 
     def test_2_the_same_sha_after_a_failed_run_gets_resume_and_done(self):
         self.go(STAGES3 + "exit 1")
