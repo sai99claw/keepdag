@@ -2479,6 +2479,16 @@ the machine as quick and full end into the report's `host` ({stage: {at, load1, 
 pressure, others}}), and gives a red stage that ended under pressure the second look described under
 Flaky cases; `scripts/testiface.py` waits for calm before a `quick` / `run` / `full` / `regression`
 not nested in a registered run, at most `slot_wait_seconds` (then rc 2).
+A release waits
+for calm too, only when `max_load_per_cpu` is set: before its command starts (up to
+`regression_timeout_seconds`; then it is not started, the failure text says why and who else runs, and
+it is not an `rc 1`), and, after an rc 1, between opening the fix ticket (D-122 #3 order is kept) and
+the run once more when the failed run's ledger row recorded pressure: the controller does not block; the
+group is queued (`release_queued.calm_until`, in the pool, so it survives a restart) and a later tick
+starts the run once `host.pressure` is None or `calm_until` (now + `regression_timeout_seconds`) has
+passed; idle lines say it waits for calm. Each ledger row of
+`runs/release/<gid>/attempts.jsonl` also carries `host` (a host sample at its end), `pressure` and
+`others` (`machine.others_line()`); the fix ticket's request names the pressure and who else ran.
 
 ## Dashboard
 

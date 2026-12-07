@@ -102,6 +102,11 @@ def idle_lines(snap, cfg=None, now=None, main_wait=None, parallel=None):
     for gid in chain.sequence(snap):
         g = snap.groups[gid]
         state = g.get("state")
+        calm = (g.get("release_queued") or {}).get("calm_until")
+        if state == "landed" and calm is not None and not g.get("job"):
+            out.append("%s waits for the machine to calm down before its release runs once more "
+                       "(devloop.max_load_per_cpu; gives up waiting at %s)" % (
+                           gid, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(calm))))
         if state == "stuck":
             history = g.get("history") or []
             out.append("%s stuck: %s" % (gid, history[-1].get("event", "") if history else ""))
