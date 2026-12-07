@@ -545,7 +545,9 @@ as the issuer's timeout). `null`: the free rounds go on to the round cap, as bef
 `devloop.affected_tests` (default `10`, a whole number >= 0; `0` = off; #58, #59): before merging,
 the issuer also runs at most this many existing test files that name a function or an old string
 the ticket changed (see "Before merging" under Agents, models and tests); when more match, the files
-with the most matches run and one `affected tests skipped` event counts the rest. Of those files,
+with the most matches run and one `affected tests skipped` event counts the rest. A file holding
+another ticket's recorded acceptance cases (`T<n>Acceptance`) is taken first and does not count
+against this cap (L6b). Of those files,
 only as many (most matches first, whole files) run as keep the ids `select` maps them to at 200 or
 fewer (`core/affected.py` `MAX_IDS`; the rest counted by another `affected tests skipped` event).
 
@@ -2013,12 +2015,14 @@ Platform notes:
   that reference what the ticket changed (#58): from the ticket branch's `git diff -U0` against the
   target over files that are not test paths it takes the functions, classes and methods defined on
   changed lines or named in the hunk headers (git's diff drivers per extension; best effort beyond
-  Python) and the string literals of removed lines (at least 4 characters, not only punctuation,
-  not also on an added line of that file); `git grep -F` finds the test files (`is_test_path`) that
+  Python), the string literals of removed lines (at least 4 characters, not only punctuation,
+  not also on an added line of that file) and the basenames of the changed files (at least 4
+  characters, e.g. `me-pool.js`: a test asserting a file's structure names the file, L6b); `git grep -F` finds the test files (`is_test_path`) that
   name one (a name as a whole word), without the files the branch changed. A token that more than
   20 of those test files name (`core/affected.py` `GENERIC_FILES`) is too generic to point at a
   test and is dropped (one `affected tokens too generic` event: count, tokens, #59). Of the files
-  left, most matches first, at most `devloop.affected_tests`, and of those only as many as keep
+  left, those holding another ticket's recorded acceptance cases first (outside the cap, L6b), then
+  most matches first at most `devloop.affected_tests` others, and of all these only as many as keep
   the selected ids at 200 or fewer, are mapped and run as the unit tests are (one `affected tests`
   event); a file that holds another ticket's acceptance cases (`T<n>Acceptance`) also runs that
   ticket's recorded case ids (`cases.run`), since `select` may map a case file only to the tests

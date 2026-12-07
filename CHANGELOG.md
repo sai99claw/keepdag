@@ -9,6 +9,9 @@ All notable changes to KeepDAG are recorded here. The format follows
 
 ### Added
 
+- Issuer affected run (L6b): files holding a recorded acceptance case of another ticket are taken
+  before the `devloop.affected_tests` cap and do not count against it; the basenames of the non-test
+  files the branch changed are grep tokens too (still dropped when more than 20 test files name them).
 - Fix round contract (cluster A): the fixer may rewrite a landed (non-member) ticket's acceptance case
   under a member's acceptance item quoted word for word in `test_updates`, per case mark (Q1); `tickets
   ready gN --allow-test PATH[::Case]` grants more; a decision/blocked hand-in keeps the round's clean

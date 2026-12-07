@@ -5293,5 +5293,112 @@ class AffectedLandedCaseFiles(LoopCase):
         self.assertEqual(events[0]["ids"], ["test_guard", "test_ticket_9"], t["history"])
 
 
+class AffectedCaseFilesFirstAndFileNames(LoopCase):
+    """L6b, the two gaps wave 1's T-c net left in the affected run, measured downstream: (A) an
+    older ticket's case file was the first file the devloop.affected_tests cap skipped (#649), so
+    files with a landed ticket's case mark are taken first and do not count against the cap; (B)
+    the only tokens reaching the stale structural asserts were dropped as generic (#658), so the
+    basenames of the non-test files the branch changed are text tokens too."""
+
+    SELECT = AffectedLandedCaseFiles.SELECT
+
+    def setUp(self):
+        super().setUp()
+        for k in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            del self.env[k]
+        self.run_ids = os.path.join(self.tmp, "run-ids.txt")
+        self.env["FAKE_RUN_IDS"] = self.run_ids
+        select = os.path.join(self.tmp, "select.py")
+        with open(select, "w") as fh:
+            fh.write(self.SELECT)
+        path = os.path.join(self.proj, "board", "config.json")
+        with open(path) as fh:
+            cfg = json.load(fh)
+        cfg["tests"]["select"] = "python3 %s" % select
+        with open(path, "w") as fh:
+            json.dump(cfg, fh)
+        os.makedirs(os.path.join(self.proj, "src"))
+        os.makedirs(os.path.join(self.proj, "tests"))
+
+    def commit(self, files):
+        for rel, text in files.items():
+            with open(os.path.join(self.proj, rel), "w") as fh:
+                fh.write(text)
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-qm", "fixture")
+
+    def runs(self):
+        if not os.path.exists(self.run_ids):
+            return []
+        with open(self.run_ids) as fh:
+            return [line.split() for line in fh.read().splitlines()]
+
+    def sent_back(self, worker_files, message):
+        self.config(max_rounds=2, affected_tests=1)
+        self.add(1)
+        self.env["FAKE_WORKER_FILES"] = json.dumps(worker_files)
+        self.plan(worker={"1": ["write_files"] * 2})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        self.assertEqual((t["state"], (t.get("stuck") or {}).get("reason")), ("stuck", "rounds"),
+                         (self.runs(), t["history"]))
+        self.assertIn(message, t["feedback"][-1])
+        return t
+
+    def test_a_landed_case_file_is_taken_before_the_cap(self):
+        self.commit({"src/pad.py": 'LABEL = "Total amount"\n',
+                     "tests/test_many.py": "# Total amount\n# Total amount\n# Total amount\n",
+                     "tests/test_ticket_9.py": ('class T9Acceptance:\n'
+                                                '    pass\n# expects ["src/pad.py", "Total amount"]\n')})
+        self.add(9, state="landed", cases={"branch": "t/9-cases", "run": ["test_ticket_9"]})
+        t = self.sent_back({"src/pad.py": 'LABEL = "Sum"\n'},
+                           "- test_ticket_9: AssertionError: 'Total amount' not in src/pad.py")
+        first = [h for h in t["history"] if h["event"] == "affected tests"][0]
+        self.assertEqual(sorted(first["ids"]), ["test_guard", "test_many", "test_ticket_9"], t["history"])
+        self.assertEqual(first["paths"], ["tests/test_ticket_9.py", "tests/test_many.py"])
+        self.assertFalse([h for h in t["history"] if h["event"] == "affected tests skipped"], t["history"])
+
+    def test_the_cap_still_skips_ordinary_files(self):
+        self.commit({"src/pad.py": 'LABEL = "Total amount"\n',
+                     "tests/test_many.py": "# Total amount\n# Total amount\n# Total amount\n",
+                     "tests/test_more.py": "# Total amount\n# Total amount\n",
+                     "tests/test_ticket_9.py": ('class T9Acceptance:\n'
+                                                '    pass\n# expects ["src/pad.py", "Total amount"]\n')})
+        self.add(9, state="landed", cases={"branch": "t/9-cases", "run": ["test_ticket_9"]})
+        t = self.sent_back({"src/pad.py": 'LABEL = "Sum"\n'},
+                           "- test_ticket_9: AssertionError: 'Total amount' not in src/pad.py")
+        skipped = [h for h in t["history"] if h["event"] == "affected tests skipped"]
+        self.assertEqual([(h["paths"], h["limit"]) for h in skipped][:1], [(["tests/test_more.py"], 1)],
+                         t["history"])
+
+    def test_a_test_naming_a_changed_file_runs(self):
+        self.commit({"src/me-pool.js": "var lanes = 1;\n",
+                     "tests/test_web.py": ('# reads src/me-pool.js\n'
+                                           '# expects ["src/me-pool.js", "lanes = 1"]\n')})
+        t = self.sent_back({"src/me-pool.js": "var lanes = 2;\n"},
+                           "- test_web: AssertionError: 'lanes = 1' not in src/me-pool.js")
+        first = [h for h in t["history"] if h["event"] == "affected tests"][0]
+        self.assertEqual(first["ids"], ["test_web"], t["history"])
+        self.assertIn("me-pool.js", first["tokens"])
+
+    def test_a_file_name_too_many_tests_name_is_dropped(self):
+        files = {"src/me-pool.js": "var lanes = 1;\n"}
+        for n in range(21):
+            files["tests/test_web_%02d.py" % n] = ('# reads src/me-pool.js\n'
+                                                   '# expects ["src/me-pool.js", "lanes = 1"]\n')
+        self.commit(files)
+        self.config(max_rounds=2, affected_tests=1)
+        self.add(1)
+        self.env["FAKE_WORKER_FILES"] = json.dumps({"src/me-pool.js": "var lanes = 2;\n"})
+        self.plan(worker={"1": ["write_files"] * 2})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        generic = [h for h in t["history"] if h["event"] == "affected tokens too generic"]
+        self.assertEqual([h["tokens"] for h in generic][:1], [["me-pool.js"]], t["history"])
+        self.assertFalse([h for h in t["history"] if h["event"] == "affected tests"], t["history"])
+
+
 if __name__ == "__main__":
     unittest.main()
