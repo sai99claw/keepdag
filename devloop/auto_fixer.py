@@ -1112,8 +1112,8 @@ def audit_round(g, start, main, cfg=None, members=(), declared=None, member_ids=
             grant = None if why else {"path": path, "case": None, "by": "allow-test"}
         else:
             if not why and _marked(rc, path):
-                why = ("changed outside its acceptance cases in a file that carries a case mark, which needs a "
-                       "person's grant (`tickets ready gN --allow-test %s` or `%s::<test name>`)" % (path, path))
+                why = ("a verifier's acceptance case file (it carries a case mark) changed outside its acceptance "
+                       "cases, which needs a person's grant (`tickets ready gN --allow-test %s` or `%s::<test name>`)" % (path, path))
             grant = None if why else edit_grant(path, members, declared)
         if why:
             refused.append(rc.test_line(path, why, counted=True))
