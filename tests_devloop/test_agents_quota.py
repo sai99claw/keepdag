@@ -968,7 +968,12 @@ class T31Acceptance(LoopCase):
     def test_a_quota_hit_at_the_chain_end_waits_without_a_round(self):
         import calendar
         import fcntl
-        self.config(quota_retry_seconds=15, issuer_timeout_seconds=12, machine_slots=1)
+        # The quota wait passes the issuer's limit; the issuer's counted work (about 3 s on an idle
+        # host, past 8 s in a loaded full run) must fit in what the cases gate leaves of the limit:
+        # the limit less a quarter kept for the merge, less 1 s.
+        limit = 32
+        wait = limit + 3
+        self.config(quota_retry_seconds=wait, issuer_timeout_seconds=limit, machine_slots=1)
         self.env["FAKE_QUOTA_TEXT"] = "Error: usage limit reached"
         self.add(1)
         self.plan(worker={"1": ["quota", "ok"]})
@@ -991,7 +996,7 @@ class T31Acceptance(LoopCase):
         self.assertEqual(w["reason"], "quota")
         since = calendar.timegm(time.strptime(w["since"], "%Y-%m-%dT%H:%M:%SZ"))
         until = calendar.timegm(time.strptime(w["until"], "%Y-%m-%dT%H:%M:%SZ"))
-        self.assertLessEqual(abs((until - since) - 15), 2, w)
+        self.assertLessEqual(abs((until - since) - wait), 2, w)
         self.assertLessEqual(len(w["text"]), 200)
         self.assertIn("usage limit", w["text"])
         self.assertEqual([c.get("outcome") for c in seen.get("cost") or [] if c["role"] == "worker"], ["quota"])
