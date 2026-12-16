@@ -17,7 +17,7 @@
   "vision": "每張票需要我介入幾次 (down): in the reported onboarding an emulator switch lived only in a gitignored web/.env.development.local, so every agent's e2e failed in its worktree while the main checkout's suite was green; this names such files before the first ticket",
   "removes": "none: a warning row of a hand-run report; it replaces discovering by a failed agent e2e run that an emulator switch lived only in a gitignored env file of the main checkout",
   "id": "217",
-  "state": "merged",
+  "state": "cancelled",
   "round": 1,
   "created": "2026-11-29T05:08:45Z",
   "request": "Issue #27 (from brain-dump/DuckDump via tabby_pool, 2026-11-29; read it in full on GitHub sai99claw/agent-control). A new project lost about 5 hours to environment problems found only after tickets burned rounds.\n1. Rehearse the agent environment: `actl doctor --rehearse` makes a throwaway worktree, runs the project's worktree setup, then for each configured agent environment (each account's HOME/config folder from the accounts registry, and plain commands) runs tests preflight and one `run <id>` per declared layer; it warns about gitignored files that build or tests read (.env* and similar found by `git check-ignore` on files the test command opens, or simply gitignored .env* files present in the main checkout but absent from the worktree) and about fixed ports in the test config when cheap to detect. Report per environment, pass/fail, no ticket needed.\n2. Know which A you run: `actl doctor` and `actl run` print A's own commit and warn when it is behind its origin (fetch failures are a warning, not an error).\n3. `actl doctor` checks that each command in devloop.agents (including adapter paths and accounts entries) exists and is executable.\n4. Restart a running ticket from its target's newest head: one command (extend `actl tickets handoff N` with a flag such as `--fresh`, or the closest existing command; reuse D-098's replay where it applies) that stops the issuer cleanly, keeps backup refs of the ticket's branches under refs/devloop/dropped, clears its worktree and leftover throwaway folders, and starts the ticket again from the target branch's head.\n5. Timeout pages say which timeout fired (agent_timeout, issuer timeout, test timeout), how long it ran, and how long of that was spent waiting for a slot or a lock; README suggests higher timeout defaults for projects with a browser layer.\n\nGeneral rule for these tickets (decision D-105, user: \"A 是一個通用方案 要留給T porting 的地方 介面要乾淨\"): agent-control is a generic tool. Nothing project-specific (account names, paths under a home, model names, thresholds) is hard-coded in A: such values come from the project config (board/config.json devloop.*) with documented defaults. Each feature documents its config shape in devloop/README.md, and a section \"Porting from project wrappers\" says how a project that does this today in its own scripts (e.g. tabby_pool board/agents/rotate.sh, agy.sh, claude-api/claude) switches to the A feature. Interfaces are small and stable: one config key per concept, CLI commands with --reason/--by like the existing ones.\n\nvision: a new project finds its environment problems before the first ticket, and always knows which A it is running.\nremoves: nothing.\n",
@@ -56,6 +56,12 @@
       "at": "2026-11-29T07:17:08Z",
       "event": "merged",
       "target": "int/g35"
+    },
+    {
+      "at": "2026-12-16T09:18:10Z",
+      "event": "cancelled with group g35",
+      "by": "main-session",
+      "why": "already merged into main directly on 2026-11-30 (DECISIONS D-107 items 2-3; the cancel lines of g36/g37 say D-110 by mistake); the pool was never updated; its int branch is gone"
     }
   ],
   "cost": [
