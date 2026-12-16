@@ -2521,8 +2521,8 @@ passed; idle lines say it waits for calm. Each ledger row of
 ## Dashboard
 
 `board.py` reads the pool only: the four VISION numbers (tokens and time per landed ticket,
-first-pass share, user interventions per ticket, what waits for the user: the unread pages other than
-`created` ones, plus stuck tickets), every ticket, every
+first-pass share, user interventions per ticket, what waits for the user: the number of 要你判 cards,
+`N 件`, the same value as the tab title and the badge, #92), every ticket, every
 integration branch, unread pages, memory files. Unknown numbers show as 「未知」, never 0.
 The cost table of a ticket's or group's detail and the Token tab's 近 30 天, 每天, 依角色 and 依模型 tables have a 子代理 column: input + output + cache read its subagents spent, from the row's `subagent_*` fields, 未知 when the CLI did not report them, never 0.
 The page has six tabs, chosen by `?tab=`: 要你判 (`?tab=decide`), 進行中 (`?tab=live`), 票
@@ -2612,7 +2612,15 @@ the ticket or group its `ref` names; created, landed, cancelled and idle pages, 
 quota waits make no card. Cards run newest first by when the wait began (the page's `at`,
 `stuck.at`, `paused.at`, a stuck group's last history event, the quota `until`; no time sorts last)
 and carry one line saying what is asked, the stuck category, the last feedback or regression
-text, the page's text and a link to the ticket's or group's timeline. Every link and form action is
+text, the page's text and a link to the ticket's or group's timeline. A question of the main session
+(`tickets.py ask`, `asked_by` `main`) is an ask card (`data-ask="1"`): `主線問你:` and its question,
+`建議:` and its default, and the line `不等你回:工作照建議先做下去。` (once its ticket or group has
+landed: `已照建議做完(已落地);改成會當作新的改動。`); it stays until it is answered, also after its
+subject lands, and it does not hide the card of its stuck ticket or group. Under the cards, 代你答的
+lists up to 20 answered `decision` pages, newest `acked_at` first: those whose `answer.by` is not the
+user (`user` or a `board.allowed_users` entry, case ignored) and that are not for the main session
+(`audience` `main`), each with its question (`ask_question`, else `question`, else its text cut to 300
+characters), the action, the why, who answered and when; the section is left out when empty. Every link and form action is
 relative and the server routes by the last path segment only, so the board works under a path
 prefix (for example behind a reverse proxy at `/board/`).
 `--key-file` accepts the key once as `?key=` and trades it for an HttpOnly, SameSite=Strict cookie
@@ -2629,6 +2637,8 @@ box and buttons (POST `act` with the card's subject and page) that run what the 
 | stuck group gN | 取消這組 | `tickets.py cancel gN --why <text>` |
 | paused group gN (not stuck) | 環境修好了,重跑 | `tickets.py rerun gN --why <text>` |
 | any card with a page, not for the main session | 知道了 (last) | `tickets.py ack --via web <page>` |
+| ask card (only these two) | 照建議 | `tickets.py ack --by <name> --via web -- <page>` |
+| ask card (only these two) | 改成 (text required) | `tickets.py ack --by <name> --answer=<text> --via web -- <page>` |
 | a page option on landed group gN | 重跑發版 | `tickets.py release gN` |
 
 A decision or env page that carries a question (`question`, `options`, `recommendation`, valid by
@@ -2641,7 +2651,8 @@ prepared note does not hold the 30 s reload. Read-only viewers see the same text
 The free-text box and its buttons stay below.
 
 A ticket or group card that is neither stuck nor paused, and a card about anything else, have only
-知道了. Every command runs with `--by <name>` (the trusted user's `board.allowed_users` entry; `user`
+知道了; an ask card has only 照建議 and 改成 (POST `act` with `accept` or `change`: 400 without a page,
+for 照建議 with text, for 改成 without text, and on a page that is not a question of the main session). Every command runs with `--by <name>` (the trusted user's `board.allowed_users` entry; `user`
 for the key or its cookie), so it lands in the subject's history as one user intervention, and with
 `--page <page>` when the card has one, so handling it acknowledges the card's page. The server
 checks only the form's shape (400 otherwise) and replies 303 to
@@ -2893,7 +2904,8 @@ The release runs in a checkout of the landing commit and should leave its tracke
 - **Questions from the main session** (#92): `tickets.py ask` writes a `decision` page with
   `asked_by: "main"`, `ask_question`, `ask_default` (the suggestion the work goes on with when nobody
   answers) and, for a free-text `--ref`, `about` (ref `ask`). It never blocks: no step waits for it.
-  It shows on 要你判 like any user page (the board's 知道了 is `accept`), is pushed and reminded, and
+  It shows on 要你判 as an ask card with 照建議 (`accept`) and 改成 (`change`) (see Dashboard; elsewhere
+  the board's 知道了 is `accept`), is pushed and reminded, and
   closes only by an answer: `ack P --by NAME` (accept) or `--answer TEXT` (change); no
   `close_pages`, moved-on sweep, `ack --all` or finished subject closes it. `tickets.py wait` does not
   return for it. In the same write as the answer, `ack_in` writes one page for the main session: kind

@@ -19,7 +19,7 @@ from core import dag as dagmod  # noqa: E402
 from core import memory, osx, phase, release_pause  # noqa: E402
 from core import pages as pagemod  # noqa: E402
 from core.config import aggressive_parallel_now  # noqa: E402
-from board_data import (USAGE_WINDOWS, usage_breakdown, account_usage, cooldown_text, cooldowns, countdown, row_until,
+from board_data import (USAGE_WINDOWS, usage_breakdown, ASK_DEFAULT, ASK_DONE, ASK_PROCEEDS, answered_for_you, account_usage, cooldown_text, cooldowns, countdown, row_until,
     BLOCKED_TEXT, BLOCKER_TEXT, CATEGORY_TEXT, FILTER_STATES, HOST_CHARTS,
     HOST_WINDOWS, JOB_DIED, MEMBER_TEXT, NOTE_ACTIONS, RELEASE_TEXT, STATE_TEXT, TABLE_MEASURES, TOKEN_MEASURES, UNKNOWN,
     WAIT_PATH_TEXT, _clip, _num_key, _number, act_draft, act_label, cache_written, card_actions, cell, clock, cost_rows,
@@ -94,14 +94,14 @@ def render_release_pause(snap):
                e("-" if mark.get("reason") is None else mark["reason"])))
 
 
-def render_metrics(snap):
-    m = metrics(snap)
+def render_metrics(snap, now=None):
+    m = metrics(snap, now)
     out = ['<section><h2>四個指標</h2><div class="cards">']
     for label, name, note in (("每張落地票的 token(中位,含快取讀)", "tokens", "越少越好"),
                               ("每張落地票的時間(中位)", "minutes", "派工到落地"),
                               ("一次就過", "first_pass", "第 1 輪就合進、沒改過票"),
                               ("每張票要你介入幾次", "asks", "決定頁與環境頁 ÷ 落地或卡住的票"),
-                              ("等你處理的", "waiting", "未讀頁(created 除外)+ 卡住的票")):
+                              ("等你處理的", "waiting", "要你判的卡片數,與分頁標題相同")):
         out.append('<div class="card"><div class="k">%s</div><div class="v">%s</div><div class="n">%s</div></div>'
                    % (e(label), e(m[name]), e(note)))
     out.append("</div></section>")
@@ -124,7 +124,7 @@ def render(cfg, snap, key=None, query=None, now=None):
              % (e("要你判:%d 件" % waiting), waiting) if waiting else "")
     return "\n".join([PAGE_HEAD % {"title": e(title), "doc_title": e(doc_title), "now": e(clock(now)),
                                    "style": BASE_STYLE, "badge": badge},
-                      render_metrics(snap), render_phase(cfg, snap), render_groups_mode(cfg),
+                      render_metrics(snap, now), render_phase(cfg, snap), render_groups_mode(cfg),
                       render_release_pause(snap),
                       render_nav(shown, waiting),
                       '<div id="tab-%s" class="tab">' % e(shown), body, "</div>",
@@ -157,6 +157,11 @@ section.wait p.question{margin:var(--s2) 0 0;font-weight:650}
 section.wait p.recommendation{margin:0;font-size:12.5px;color:var(--quiet)}
 form.act{display:grid;gap:var(--s2);padding-top:var(--s2);border-top:1px solid var(--line)}
 form.act>div{display:flex;flex-wrap:wrap;gap:var(--s2)}
+section.wait[data-ask]{--kc:var(--accent);--glyph:var(--g-wait)}
+section.wait p.ask-default,section.wait p.ask-proceeds{margin:0}section.wait p.ask-proceeds{font-size:12.5px;color:var(--quiet)}
+form.act.ask-change{border-top:0;padding-top:0}
+.answered{display:grid;gap:2px;padding:var(--s2) var(--s3);background:var(--card);border:1px solid var(--line);border-radius:var(--r-md)}
+.answered p{margin:0}.answered p.who{font-size:12.5px;color:var(--quiet)}.answered span.action{font-weight:650}
 </style>"""
 
 
@@ -238,16 +243,24 @@ def render_act_form(c, actions):
     """One card's form: POST act with its subject and page, a text box kept as a draft, and its buttons."""
     if not actions:
         return ""
+    hidden = ('<input type="hidden" name="subject" value="%s"><input type="hidden" name="page" value="%s">'
+              % (e(c["subject"]), e(c["page"])))
+    if list(actions) == ["accept", "change"]:
+        return ('<form method="post" action="act" class="act ask-accept">%s'
+                '<div><button name="action" value="accept">%s</button></div></form>'
+                '<form method="post" action="act" class="act ask-change">%s'
+                '<textarea name="text" maxlength="8000" rows="2" required data-draft="%s" '
+                'placeholder="你要改成什麼"></textarea>'
+                '<div><button name="action" value="change">%s</button></div></form>'
+                % (hidden, e(act_label(c, "accept")), hidden, e(act_draft(c["subject"], c["page"])),
+                   e(act_label(c, "change"))))
     buttons = " ".join('<button name="action" value="%s">%s</button>' % (e(a), e(act_label(c, a))) for a in actions)
     box = ""
     if list(actions) != ["ack"]:
         box = ('<textarea name="text" maxlength="8000" rows="2" data-draft="%s" '
                'placeholder="你的話(照我的話改時必填;重驗時當作備註)"></textarea>'
                % e(act_draft(c["subject"], c["page"])))
-    return ('<form method="post" action="act" class="act">'
-            '<input type="hidden" name="subject" value="%s"><input type="hidden" name="page" value="%s">'
-            '%s<div>%s</div></form>'
-            % (e(c["subject"]), e(c["page"]), box, buttons))
+    return '<form method="post" action="act" class="act">%s%s<div>%s</div></form>' % (hidden, box, buttons)
 
 
 def render_options(c, may_submit):
@@ -315,17 +328,21 @@ def render_card(c, actions=(), last=None, may_submit=False, sent=False):
     if c.get("audience") == "main":
         actions = ()
         may_submit = False
-    parts = ['<section class="wait" data-kind="%s" data-subject="%s" data-page="%s"%s>'
+    parts = ['<section class="wait" data-kind="%s" data-subject="%s" data-page="%s"%s%s>'
              % (e(c["kind"]), e(c["subject"]), e(c["page"]),
-                ' data-audience="%s"' % e(c["audience"]) if who else ""),
+                ' data-audience="%s"' % e(c["audience"]) if who else "", ' data-ask="1"' if c.get("ask") else ""),
              '<p class="want">%s</p>' % e(c["want"])]
+    if c.get("ask"):
+        parts.append('<p class="ask-default">%s</p>' % e(ASK_DEFAULT + c["ask_default"]))
+        parts.append('<p class="ask-proceeds" data-done="%d">%s</p>'
+                     % (bool(c["ask_done"]), e(ASK_DONE if c["ask_done"] else ASK_PROCEEDS)))
     if who:
         parts.append('<span class="audience">%s</span>' % e(who))
     if c["cat"]:
         parts.append('<span class="cat">%s</span>' % e(c["cat"]))
     if c["feedback"]:
         parts.append('<pre class="feedback">%s</pre>' % e(c["feedback"]))
-    if c["text"] is not None:
+    if c["text"] is not None and not c.get("ask"):
         parts.append('<pre class="page-text">%s</pre>' % e(c["text"]))
         parts.append(render_options(c, may_submit))
     if c["timeline"]:
@@ -357,6 +374,16 @@ def render_decide_tab(cfg, snap, key, query, now):
                            bool(key), sent=card_sent(c))
                for c in cards)
     out.append("</section>")
+    users = (cfg.raw.get("board") or {}).get("allowed_users")
+    answered = answered_for_you(snap, users if isinstance(users, list) else [])
+    if answered:
+        out.append('<section id="answered-for-you"><h2>代你答的</h2>')
+        out.extend('<div class="answered" data-page="%s" data-action="%s" data-by="%s"><p class="q">%s</p>'
+                   '<p class="a"><span class="action">%s</span>%s</p><p class="who">%s · %s</p></div>'
+                   % (e(a["page"]), e(a["action"]), e(a["by"]), e(a["question"]), e(a["action"]),
+                      " · " + e(a["why"]) if a["why"] else "", e(a["by"]), e(a["at"]))
+                   for a in answered)
+        out.append("</section>")
     return "\n".join(out)
 
 

@@ -13,7 +13,8 @@ SameSite=Strict cookie and redirects to the same page without the key, so the ke
 a URL or a page. Scripts send header `X-Board-Key` instead. The page then gets inputs. They are another front-end to the main session's own entry, nothing more
 (D-083): a new request runs `ticket_creator.py --request-file ... --via web`; each 要你判 card's buttons
 (POST act) run the command the main session would (ticket_creator.py --revise N --from user --decision ...,
-tickets.py ready|cancel|rerun gN, tickets.py ack PAGE) with --by (the trusted user's name, else 'user'),
+tickets.py ready|cancel|rerun gN, tickets.py ack PAGE; a question of the main session has only 照建議,
+tickets.py ack PAGE, and 改成, tickets.py ack PAGE --answer=TEXT) with --by (the trusted user's name, else 'user'),
 acknowledge the card's page, and the card shows how its last action ended. Only the opener's path writes
 tickets; web text first passes the injection check of prompts/web-guard.md. Unsent text is kept in the
 viewer's browser only.
@@ -67,12 +68,14 @@ from board_render import _dl, _measure_cells, _measure_heads  # noqa: E402,F401
 from board_render import e, render  # noqa: E402
 
 
-ACTIONS = ("revise", "retry", "cancel", "group-ready", "group-cancel", "rerun", "release", "ack")
+ACTIONS = ("revise", "retry", "cancel", "group-ready", "group-cancel", "rerun", "release", "ack", "accept", "change")
+PAGE_ACTIONS = ("ack", "accept", "change")      # answer one page; the subject may be a ticket, gN or a page ref
 TICKET_ACTIONS = ("revise", "retry", "cancel")
 GROUP_ACTIONS = ("group-ready", "group-cancel", "rerun", "release")
 OPTION_VALUES = ("1", "2", "3", "4")
 MAIN_AUDIENCE = "main"      # issue #67, F-15: a page for the main session; the web shows it but does not ack it
 MAIN_ACK_REFUSED = "page %s is for the main session: it acks it there (actl tickets ack <page>), not the board"
+NOT_ASKED = "page %s is not a question of the main session: 照建議 and 改成 answer only those"
 
 
 def page_problem(page):
@@ -89,7 +92,7 @@ def act_problem(action, subject, page, text, option=""):
         return "unknown action"
     if option and option not in OPTION_VALUES:
         return "option must be 1 to 4"
-    if action == "ack":
+    if action in PAGE_ACTIONS:
         if (not re.fullmatch(r"[0-9A-Za-z_/,.-]{1,120}", subject)
                 or not re.fullmatch(r"[0-9A-Za-z_/,.-]{0,120}", page)
                 or ".." in subject or ".." in page
@@ -101,10 +104,14 @@ def act_problem(action, subject, page, text, option=""):
         return "%s is for a ticket id" % action
     if action in GROUP_ACTIONS and not re.fullmatch(r"g[0-9]+", subject):
         return "%s is for a group g<N>" % action
-    if action == "ack" and not page:
-        return "ack needs a page"
+    if action in PAGE_ACTIONS and not page:
+        return "%s needs a page" % action
     if action == "ack" and text:
         return "知道了 does not take words: use 照我的話改 or 帶著我的話重驗 to send them"
+    if action == "accept" and text:
+        return "照建議 does not take words: use 改成 to send them"
+    if action == "change" and not text:
+        return "write what the answer changes to"
     if action == "revise" and not text:
         return "write how the ticket should change"
     return None
@@ -127,8 +134,10 @@ def act_command(action, subject, page, text, by):
         return "tickets.py", ["rerun", subject, "--why=" + text] + who + on_page
     if action == "release":
         return "tickets.py", ["release", subject] + who + on_page
-    if action == "ack":
+    if action in ("ack", "accept"):
         return "tickets.py", ["ack"] + who + ["--via", "web", "--", page]
+    if action == "change":
+        return "tickets.py", ["ack"] + who + ["--answer=" + text, "--via", "web", "--", page]
     raise ValueError("unknown action %r" % action)
 
 
@@ -451,8 +460,12 @@ def serve(cfg, pool, host, port, key):
                     if problem:
                         self._send(400, problem)
                         return
-                    if action == "ack" and (pool.snapshot().inbox.get(page) or {}).get("audience") == MAIN_AUDIENCE:
+                    row = (pool.snapshot().inbox.get(page) or {}) if action in PAGE_ACTIONS else {}
+                    if row.get("audience") == MAIN_AUDIENCE:
                         self._send(400, MAIN_ACK_REFUSED % page)
+                        return
+                    if action in ("accept", "change") and row.get("asked_by") != MAIN_AUDIENCE:
+                        self._send(400, NOT_ASKED % page)
                         return
                     by = self.user or "user"     # D-093 item 3: the trusted user's entry, else 'user'
                     script, argv = act_command(action, subject, page, text, by)

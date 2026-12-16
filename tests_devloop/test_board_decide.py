@@ -843,8 +843,8 @@ class BoardPageOptions(LoopCase):
     def test_every_page_action_has_a_label_and_the_board_takes_it(self):
         import board
         from core import pages
-        self.assertEqual(set(board.ACT_LABELS), set(pages.ACTIONS))
-        self.assertEqual(set(board.ACTIONS), set(pages.ACTIONS) - {'approve'})
+        self.assertEqual(set(board.ACT_LABELS), set(pages.ACTIONS) | {"accept", "change"})
+        self.assertEqual(set(board.ACTIONS), set(pages.ACTIONS) - {'approve'} | {"accept", "change"})
         self.assertEqual(board.ACT_LABELS["release"], "重跑發版")
 
     def test_approve_option_is_text_only_and_not_a_post_action(self):

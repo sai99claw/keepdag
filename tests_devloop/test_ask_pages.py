@@ -169,7 +169,7 @@ class AskPages(LoopCase):
         snap = self.snap()
         row = snap.inbox[p]
         self.assertFalse(pages.subject_finished(snap, row))
-        self.assertTrue(board_data.metrics(snap)["waiting"].startswith("1 頁"), board_data.metrics(snap))
+        self.assertTrue(board_data.metrics(snap)["waiting"] == "1 件", board_data.metrics(snap))
         self.assertIn(p, [c["page"] for c in board_data.user_waiting_cards(snap, time.time())])
         self.assertNotIn("page:" + p, [f.key for f in runnable.warnings(snap)])
         self.pool.update(lambda tx: pool_mod.close_pages(tx, "1", "x"), "test: close")
