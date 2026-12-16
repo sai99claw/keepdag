@@ -1,0 +1,8 @@
+{
+  "kind": "created",
+  "ref": "236",
+  "text": "opened #236 Merge of main into int/gN is made and gated on a detached HEAD and published only by compare-and-swap (issue #93)",
+  "at": "2026-12-16T10:39:26Z",
+  "acked": false,
+  "request_id": "r-20261216T102825Z-93313"
+}
