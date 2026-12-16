@@ -1,0 +1,7 @@
+{
+  "layer": "project",
+  "name": "project",
+  "text": "A new 要你判 button is a board.py action too (ACTIONS, act_problem, act_command, do_POST), and test_board_decide.BoardPageOptions pins board.ACTIONS and ACT_LABELS to core/pages.ACTIONS: a board-only action changes that test in place.",
+  "source": "request (opener)",
+  "at": "2026-12-16T12:13:58Z"
+}
