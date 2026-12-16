@@ -16,7 +16,11 @@ regression afterwards). Two kinds of red:
     count). A merge that fails is tried once more with the failing tickets' tests as feedback; a
     second failure, a merger that judges the conflict semantic, a merger whose own edits touch
     hard_block, tests that give no verdict, or a merge git refuses for another reason is a
-    decision page for the main session (audience "main": no notify push) and exit 3. A round from
+    decision page for the main session (audience "main": no notify push) and exit 3. Issue #93:
+    the merge is made and checked on a detached HEAD at the branch head and the branch is moved to
+    it by compare-and-swap only once it passed, so the branch never holds an unproven merge and
+    nothing is reset; a branch that moved meanwhile gets the merge made again on its new head (at
+    most MERGE_RESTARTS times, then exit 6). A round from
     a main-moved report ends after the merge (no fixer agent; exit 7 when it was git's own clean
     merge: the round is not counted); a red round's fixer starts after it, so the fixer's audit
     never sees the merge.
@@ -479,22 +483,33 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=Non
 
 
 MERGE_ATTEMPTS = 2       # #67 / #74: a merge that fails its checks or its tickets' tests is tried once more with that feedback
+MERGE_RESTARTS = 3       # #93: a merge whose publish lost to a move of the branch is made again this often on the new head
 CLEAN_MERGED = 7         # #74: a main-moved round whose merge was git's own, clean and green: not counted, verify again
+_LOST = object()         # a pass whose compare-and-swap publish lost: the next pass starts from the new head
 
 
 def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard=None, label=None,
                counted=True):
-    """Issue #67 / #74: bring main_sha into `branch` (checked out in g's worktree) before any fix.
+    """Issue #67 / #74: bring main_sha into `branch` before any fix.
     Returns (None, how) when main is in (the branch has the merge commit; `how` is "clean" for
-    git's own merge committed ungated, "gated" for git's own merge whose tickets' tests passed on
+    git's own merge published ungated, "gated" for git's own merge whose tickets' tests passed on
     it, "merger" when the merger made it), else (3, None) after the decision page for the main
     session.
 
-    git's merge comes first (core.merging.start). A clean merge is committed as git made it when
+    Issue #93: the merge is made and checked on a detached HEAD in g's worktree at the branch head
+    (`pre`), never on the branch: the branch only ever holds a merge that passed, published by
+    compare-and-swap (Git.move_ref(branch, merge, pre)). When the swap loses (the branch moved
+    while the merge was checked: a ticket merged meanwhile), nothing is published, one group event
+    names both heads and the unpublished merge, and the whole step runs again on the new head (a
+    counted call first marks it as the round's start; runs and kept refs carry the label
+    "<label>-again<k>"), at most MERGE_RESTARTS times, then BranchMoved (exit 6). Every return
+    leaves the worktree on `branch` at its current head.
+
+    git's merge comes first (core.merging.start). A clean merge is published as git made it when
     the group has no merged ticket with a test id (core.mergegate.plan) or devloop.merge_tests_clean
     is off; otherwise it is committed and the tickets' own tests run on it (core.mergegate.run):
-    green, it stands; red, it is kept under refs/devloop/refused/<gid>-<label>-merge0, the branch
-    goes back and the merger gets the same merge with the failing tickets' tests as feedback. A
+    green, it is published; red, it is kept under refs/devloop/refused/<gid>-<label>-merge0 and the
+    merger gets the same merge with the failing tickets' tests as feedback. A
     conflict, or a clean merge that took a test line both sides changed the same way (a review),
     goes to the merger. Each merger run (at most MERGE_ATTEMPTS, the next one told why the last
     failed) is checked: the merge commit's parents are the group head and main, no conflict
@@ -503,15 +518,46 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
     does not count (core.mergegate). Where the merger edited - inside the hunks or not - is no
     refusal (#74): core.merging.audit's findings and the paths it changed are recorded on the
     merge's group event. A merge that fails is kept under refs/devloop/refused/<gid>-<label>-merge<n>
-    and the branch goes back to its head from before the merge. Pages (audience "main"): a merge
-    git refuses for another reason, a `semantic` (or any other non-done) hand-in, a hard_block hit,
-    a test run that gave no verdict, a merger prompt no command of the chain can take for its size
-    (#82: nothing ran; no second attempt), every attempt failed (naming the failing tickets and tests
-    and the kept refs). `label` names the runs and refs ("r<rnd>" by default); with `counted` a merger
-    run marks the round (mark_agent_round), so the controller counts it. `guard` (#70): a fix
-    round's checks, before and while the merger runs."""
-    pre = g.sha("HEAD")
+    and the next attempt starts again from `pre`; the branch is never moved. Pages (audience
+    "main"): a merge git refuses for another reason, a `semantic` (or any other non-done) hand-in,
+    a hard_block hit, a test run that gave no verdict, a merger prompt no command of the chain can
+    take for its size (#82: nothing ran; no second attempt), every attempt failed (naming the
+    failing tickets and tests and the kept refs). `label` names the runs and refs ("r<rnd>" by
+    default); with `counted` a merger run marks the round (mark_agent_round), so the controller
+    counts it. `guard` (#70): a fix round's checks, before and while the merger runs."""
     label = label or "r%d" % rnd
+    for again in range(MERGE_RESTARTS + 1):
+        pre = g.sha("refs/heads/" + branch)
+        if not pre:
+            raise BranchMoved("%s no longer exists; main %s was not merged into it" % (branch, main_sha[:12]))
+        if again and counted:
+            guard = guard if guard is not None else Guard(pool, gid, rnd)
+            mark_round_start(pool, gid, rnd, pre, guard)
+        out = _merge_pass(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard,
+                          label if not again else "%s-again%d" % (label, again), counted, pre)
+        if out is not _LOST:
+            g.run("merge", "--abort", check=False)
+            g.run("checkout", "-q", "--force", branch)
+            return out
+    raise BranchMoved("%s kept moving while the merge of main %s was checked (%d passes); nothing was published"
+                      % (branch, main_sha[:12], MERGE_RESTARTS + 1))
+
+
+def _publish(pool, gid, g, branch, main_sha, pre, merge, rnd):
+    """#93: move `branch` from `pre` to the checked `merge` (compare-and-swap); False, with a group
+    event, when the branch moved meanwhile."""
+    if g.move_ref(branch, merge, pre):
+        return True
+    now = g.sha("refs/heads/" + branch)
+    _merge_event(pool, gid, "%s moved from %s to %s while the merge of main %s was checked; merge %s is not "
+                 "published and is made again on the new head" % (branch, pre[:12], (now or "?")[:12],
+                                                                  main_sha[:12], merge[:12]), rnd)
+    return False
+
+
+def _merge_pass(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard, label, counted, pre):
+    """One pass of merge_main on a detached HEAD at `pre`: its result, or _LOST."""
+    _merge_reset(g, pre)
     roots = casediff.test_roots(cfg)
 
     def is_test(path):
@@ -520,6 +566,8 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
     hold = bool(plan) and bool(cfg.merge_tests_clean)
     kind, got = merging.start(g, main_sha, review=is_test, hold=hold)
     if kind == "clean":
+        if not _publish(pool, gid, g, branch, main_sha, pre, got, rnd):
+            return _LOST
         _merge_event(pool, gid, "main %s merged into %s by git (clean)" % (main_sha[:12], branch), rnd)
         return None, "clean"
     feedback, kept = [], []
@@ -527,16 +575,18 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
         problems = merging.finish(g, got) or merging.check(g, g.sha("HEAD"), got)
         if problems:
             kept += _merge_keep(g, gid, label, 0, pre)
-            _merge_reset(g, branch, pre)
+            _merge_reset(g, pre)
             return _merge_page(pool, gid, branch, main_sha, "git's clean merge could not be committed: %s"
                                % "; ".join(problems), kept), None
         gate = _run_gate(cfg, g, gid, pre, plan, cfg.runs_dir("fix", gid, label, "merge-0"))
         if gate.passed:
+            if not _publish(pool, gid, g, branch, main_sha, pre, g.sha("HEAD"), rnd):
+                return _LOST
             _merge_event(pool, gid, "main %s merged into %s by git (clean); %s" % (
                 main_sha[:12], branch, gate.summary()), rnd, **_gate_detail(gate))
             return None, "gated"
         kept += _merge_keep(g, gid, label, 0, pre)
-        _merge_reset(g, branch, pre)
+        _merge_reset(g, pre)
         _merge_event(pool, gid, "git's clean merge of main %s into %s: %s" % (main_sha[:12], branch, gate.summary()),
                      rnd, **_gate_detail(gate))
         if gate.kind != mergegate.RED:
@@ -554,10 +604,12 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
         if attempt > 1:
             kind, got = merging.start(g, main_sha, review=is_test, hold=True)
         if kind == "clean":             # cannot happen with the same two commits; it is git's own
+            if not _publish(pool, gid, g, branch, main_sha, pre, got, rnd):
+                return _LOST
             _merge_event(pool, gid, "main %s merged into %s by git (clean)" % (main_sha[:12], branch), rnd)
             return None, "clean"
         if kind == "failed":
-            _merge_reset(g, branch, pre)
+            _merge_reset(g, pre)
             return _merge_page(pool, gid, branch, main_sha, "git refused the merge: %s" % got, kept), None
         snap = got
         run_dir = cfg.runs_dir("fix", gid, label, "merge-%d" % attempt)
@@ -580,19 +632,20 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
             # #82 / D-147: the merger prompt is abnormally large or no command of its chain can take
             # it: nothing ran, and another attempt (a longer prompt) would not either; the round is
             # not counted (a fix round exits PROMPT_TOO_LARGE)
-            _merge_reset(g, branch, pre)
+            _merge_reset(g, pre)
             _merge_event(pool, gid, "merge of main %s not attempted (attempt %d): %s" % (
                 main_sha[:12], attempt, hand.problem()), rnd)
             return prompt_page(pool, gid, hand, "merger", "fix" if counted else "merge", rnd,
                                "No merger ran, so no merge of main %s was made; %s is back on its head from "
                                "before the merge%s." % (main_sha[:12], branch,
                                                         "; merges kept under " + ", ".join(kept) if kept else "")), None
-        if g.current_branch() != branch:
-            problems = ["the merger left %s" % branch]
+        on = g.current_branch()
+        if on is not None:
+            problems = ["the merger checked out %s; the merge is made on a detached HEAD" % on]
         elif hand.kind == "done":
             problems = merging.finish(g, snap) or merging.check(g, g.sha("HEAD"), snap)
         elif hand.kind in ("semantic", "blocked", "decision", "rejected"):
-            _merge_reset(g, branch, pre)
+            _merge_reset(g, pre)
             if hand.kind == "rejected":      # F-12: the user's note, the user's page (the fixer's injection page)
                 _mark_rejected_note(pool, gid, (hand.result or {}).get("text"))
                 return injection_page(pool, gid, (hand.result or {}).get("text"),
@@ -614,13 +667,15 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
             hits = mergegate.hard_hits(cfg, edits)
             if hits:
                 kept += _merge_keep(g, gid, label, attempt, pre)
-                _merge_reset(g, branch, pre)
+                _merge_reset(g, pre)
                 _merge_event(pool, gid, "merge of main %s stopped: the merger's own edits touch hard_block "
                              "(attempt %d)" % (main_sha[:12], attempt), rnd, hard_block=hits[:20], **detail)
                 return _merge_page(pool, gid, branch, main_sha, "the merger's own edits touch hard_block, which "
                                    "only the main session may let through: %s" % "; ".join(hits[:10]), kept), None
             gate = _run_gate(cfg, g, gid, pre, plan, run_dir)
             if gate.passed:
+                if not _publish(pool, gid, g, branch, main_sha, pre, head, rnd):
+                    return _LOST
                 how = "merged into %s by the merger" % branch if snap.hunked() else (
                     "merged into %s by git and reviewed by the merger" % branch)
                 _merge_event(pool, gid, "main %s %s (attempt %d); %s" % (main_sha[:12], how, attempt, gate.summary()),
@@ -629,7 +684,7 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
             detail.update(_gate_detail(gate))
             if gate.kind != mergegate.RED:
                 kept += _merge_keep(g, gid, label, attempt, pre)
-                _merge_reset(g, branch, pre)
+                _merge_reset(g, pre)
                 _merge_event(pool, gid, "merge of main %s not checked (attempt %d): %s" % (
                     main_sha[:12], attempt, gate.summary()), rnd, **detail)
                 return _merge_page(pool, gid, branch, main_sha, "the tickets' tests could not be run on the "
@@ -639,7 +694,7 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
         else:
             gate = None
         kept += _merge_keep(g, gid, label, attempt, pre)
-        _merge_reset(g, branch, pre)
+        _merge_reset(g, pre)
         _merge_event(pool, gid, "merge of main %s failed its checks (attempt %d)" % (main_sha[:12], attempt), rnd,
                      problems=problems[:10], **detail)
         feedback = problems
@@ -724,13 +779,10 @@ def merger_values(cfg, group, gid, g, branch, main_sha, snap, members, feedback,
             "result_path": os.path.join(run_dir, "result.json")}
 
 
-def _merge_reset(g, branch, pre):
-    """Back on `branch` at `pre` with no merge in progress and no tracked change (reset_to: a branch
-    moved elsewhere raises BranchMoved, nothing reset)."""
+def _merge_reset(g, pre):
+    """#93: a detached HEAD at `pre` with no merge in progress and no tracked change; no branch moves."""
     g.run("merge", "--abort", check=False)
-    if g.current_branch() != branch:
-        g.run("checkout", "-q", "--force", branch)
-    reset_to(g, branch, pre)
+    g.run("checkout", "-q", "--force", "--detach", pre)
 
 
 def reset_to(g, branch, start):

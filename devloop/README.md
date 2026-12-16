@@ -628,8 +628,22 @@ outside the hunks that differs from git's, a hunk line from neither side, a numb
 sum - are recorded on the merge's group event (`findings`, with `edited`: the merger's own lines,
 `tests`, `failing`, `red_before_merge`), and refuse nothing.
 
-A merge that fails the check or the gate is kept under `refs/devloop/refused/<gid>-r<round>-merge<n>`,
-the branch goes back to its head before the merge, one group event says why, and the merger runs
+Where the merge is made (#93): every step above runs in the fix worktree on a detached HEAD at the
+branch head (`pre`), never on the branch. A merge that passed is published with
+`Git.move_ref(branch, merge, pre)`, the compare-and-swap the issuer and landing use, and only then
+is its group event written. So the branch never holds an unproven merge, nothing is ever reset on
+it, and while the step runs the branch still lacks main: the group's tickets wait (`merge_first`
+sees the job), and a commit an issuer adds to the branch meanwhile stays. When the swap loses (the
+branch moved while the merge was checked), nothing is published, a group event names the old and
+the new head and the unpublished merge, and the whole step runs again on the new head (a fix round
+first sets `fix_start_sha` to it), with runs and kept refs labelled `<label>-again<k>`; after
+`MERGE_RESTARTS` (3) such restarts, or when the branch is gone, auto_fixer exits 6 (`BranchMoved`).
+Every return leaves the fix worktree on the branch at its current head. A merger that checks out a
+branch fails that attempt (`the merger checked out <name>; the merge is made on a detached HEAD`).
+
+A merge that fails the check or the gate is kept under `refs/devloop/refused/<gid>-r<round>-merge<n>`
+(`<gid>-r<round>-again<k>-merge<n>` in a restarted pass), the next attempt starts again from the
+branch head the pass started from, one group event says why, and the merger runs
 once more (`MERGE_ATTEMPTS`, 2) with the failing tickets, their failing tests and the last line of
 each message as feedback ("fix the merge, not the tests"). A second failure, a gate without a
 verdict, a `hard_block` hit, a merger hand-in `semantic` (both sides changed the same behaviour
@@ -647,8 +661,8 @@ moved onto the branch (`git update-ref refs/heads/int/gN <kept sha> <head>`) the
 gN`, or merge main into int/gN by hand and `tickets ready gN`.
 
 A merge git makes cleanly is gated too when `devloop.merge_tests_clean` is true (the default): it
-is left uncommitted (`core.merging.start(hold=True)`), committed by the merge step, and run through
-the same gate; one that fails the tickets' tests is kept and goes to the merger with that as
+is left uncommitted (`core.merging.start(hold=True)`), committed by the merge step on the detached
+HEAD, run through the same gate and published only when it passes; one that fails the tickets' tests is kept and goes to the merger with that as
 feedback. The cost is one test run (the merged tickets' ids, not the regression) for every move of
 main a group follows; the gain is that git's textually clean but wrong merges (both sides adding
 migration V51) never reach the regression. A clean merge whose gate passes in a round started for
@@ -666,8 +680,10 @@ only open group that starts tickets. When its turn comes and its integration bra
 was made long ago, or holds tickets merged before an earlier group landed), the controller starts a
 group job of kind `merge` (`auto_fixer.py --group gN --merge-main <sha>`, runs under
 `runs/fix/<gid>/start/merge-<n>`) before any of its tickets starts: the same merge step and gate,
-not a fix round. It starts only while no member runs and a ready member could start. When the
-branch carries main afterwards the tickets start on it (event `main <sha> merged into int/gN before
+not a fix round, made on a detached HEAD and published by compare-and-swap as in **Merge step** (refs
+`refs/devloop/refused/<gid>-start[-again<k>]-merge<n>`); the branch lacks main until the merge passed,
+so no ticket of the group starts while the job runs. It starts only while no member runs and a ready
+member could start. When the branch carries main afterwards the tickets start on it (event `main <sha> merged into int/gN before
 its tickets start`); a merge that paged sets the group's `merge_wait`, its tickets wait (the idle
 page says so) and `tickets ready gN [--note ...]` drops it and merges again. `merge_wait` holds the
 group open only while a ready member can still start (F-04): once none is left (every member merged,
