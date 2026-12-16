@@ -29,7 +29,7 @@
   "vision": "docs/VISION.md 'A request from start to end' item 5 (git is the worker's own: what a worker wrote is never silently dropped) and metric 'token and time per landed ticket' (down): new files written by a run that ended in an error or a timeout are kept in the round-start commit instead of left loose for the next worker to redo or lose; it saves up to one worker run's file work per such round (how often rounds end that way with new files is not measured).",
   "removes": "The second, tracked-files-only way of saving a worktree: the two `Git.dirty()` + `git commit -a` blocks in Issuer.rebase_round. After this ticket `wip_commit` is the only way devloop saves a ticket worktree or the verifier's clone (handoff, fresh restart, round start).",
   "id": "244",
-  "state": "ready",
+  "state": "cancelled",
   "round": 0,
   "created": "2026-12-16T12:46:24Z",
   "request": "GitHub issue #90, the lost edits. At the start of a round `Issuer.rebase_round` (`devloop/ticket_issuer.py`) saves what the previous run left uncommitted with `if g.dirty(): git commit -a`, and `Git.dirty()` ignores untracked files. New files written by a run that ended in an error or a timeout are therefore neither noticed nor committed, and no \"uncommitted changes … at the start of round N\" commit appears. The handoff path already saves a worktree completely with `wip_commit` (`git add -A`, ignored files excluded by git). Use that one way to save a worktree in `rebase_round` too, for the ticket worktree and the verifier's clone, and delete the `commit -a` variant. The commit message keeps the \"uncommitted changes in <branch> at the start of round <N>\" text.\nAcceptance:\n1. A round whose worker run ends in an error after creating a new untracked file and editing a tracked one: at the start of the next round `t/<N>` has one devloop commit containing both.\n2. A clean worktree gets no such commit.\n3. A file matched by `.gitignore` is not committed.\n4. The handoff path behaves as before.\nFor `vision`: metric \"token and time per landed ticket\" (work of an errored run is kept instead of redone). For `removes`: the second, tracked-files-only way of saving a worktree.\nThis ticket may run in the iterate phase (a verifier also writes acceptance cases and the group runs a regression) or in the explore phase (no verifier, no regression per group). In both, the worker writes its own unit tests under `tests_devloop/` for every acceptance line above and runs only those tests plus the test modules of the files it changed; it does not run the full suite. Do not skip, delete or loosen an existing test; if an existing test asserts behaviour this request changes, update it to the new behaviour and say so in the hand-in. Update the matching section of `devloop/README.md` in the same ticket.\nStop or signal processes only through the existing helpers in `devloop/core/osx.py`; a diff line containing `os.kill`, `killpg`, `pkill` or `kill -` hits this project's hard_block and stops the ticket.\nOpen one ticket for this request unless the text says otherwise, and put it in a new group of its own.\n",
@@ -40,6 +40,12 @@
     {
       "at": "2026-12-16T12:46:24Z",
       "event": "opened"
+    },
+    {
+      "at": "2026-12-16T12:49:41Z",
+      "event": "cancelled with group g47",
+      "by": "main-session",
+      "why": "owner 2026-12-16: 「這邊的所有工作 改成由claude 自主運作 不要keepdag」; done directly by Claude Code, this ticket's text is the spec"
     }
   ],
   "cost": [
