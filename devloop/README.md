@@ -85,8 +85,8 @@ writes the pool record `phase.json` (phase, at, by, reason and a history of swit
 once it exists, so a switch needs no edit of the committed config and no controller restart: the
 controller, the issuer (at each round start) and the opener read it from the pool. One helper,
 `devloop/core/phase.py` `rules(cfg, snap)`, turns the phase into switches (verifier, reviewer,
-reviewer_all, regression, fixer, consolidate, release_auto, user_gate, sandbox_default, flaky_gate,
-daily_cap); code asks it instead of comparing phase names.
+reviewer_all, regression, fixer, consolidate, release_auto, sandbox_default, release_stages); code
+asks it instead of comparing phase names.
 
 In explore:
 - no verifier and no red check (every ticket runs as `needs_verifier` false), no reviewer; the
@@ -109,14 +109,21 @@ are not given cases afterwards. `actl doctor` prints the phase as an info row, `
 phase switch: no phase changes it. Not relaxed in any phase: hard_block,
 main only moving through the controller, web text being data.
 
-In stable (so far): every ticket gets the reviewer, not only `complexity: "complex"` ones
+In stable: every ticket gets the reviewer, not only `complexity: "complex"` ones
 (`reviewer_all`; the issuer reads it at each round start), and agents run sandboxed when
 `devloop.sandbox` is unset (`sandbox_default`: null runs as `"auto"`; a missing sandbox program
 holds every agent start with one env page, see **Write sandbox**), and the release runs
-`devloop.release_stages` when it is set (`release_stages`, see **Staged release**). Still to come,
-each a switch that stays off until it takes effect: the user's yes before a green group lands
-(`user_gate`), a flaky case's fix ticket landing before its group (`flaky_gate`) and a daily
-spending cap (`daily_cap`). Until then stable runs as iterate in every other respect.
+`devloop.release_stages` when it is set (`release_stages`, see **Staged release**). Stable runs as
+iterate in every other respect. Three stable gates were decided against (#48), each need being
+covered by an existing mechanism:
+- the user's yes before a green group lands: `actl release pause` / `actl release resume` ship
+  nothing without the owner's yes, and a ticket with `verify: "manual"` holds its group for the
+  owner's look (see **Manual check**);
+- a flaky case's fix before its group lands: the controller already opens a fix
+  ticket for flaky cases (see the regression's `flaky` report);
+- a daily spending cap: the round limits (`devloop.max_rounds`), the time limits (see
+  **Time limits**) and the quota cooldowns bound what agents spend, and the board shows the dollars
+  per day.
 
 ## Doctor (`actl doctor`)
 

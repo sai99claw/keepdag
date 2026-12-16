@@ -33,8 +33,52 @@ class PhaseRules(unittest.TestCase):
         self.assertFalse(it.reviewer_all or ex.reviewer_all)
         self.assertTrue(st.sandbox_default and phase.STABLE.sandbox_default)
         self.assertFalse(phase.ITERATE.sandbox_default or phase.EXPLORE.sandbox_default)
-        for name in ("user_gate", "flaky_gate", "daily_cap"):
-            self.assertFalse(getattr(st, name), name + " does not take effect yet, so it stays off")
+
+    DROPPED = ("user_gate", "flaky_gate", "daily_cap")
+
+    def test_dropped_switches_are_gone(self):
+        """#48: the stable gates decided against are no Rules field and no word under devloop/."""
+        self.assertEqual([n for n in self.DROPPED if n in phase.Rules._fields], [])
+        loop = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "devloop")
+        hits = []
+        for root, dirs, files in os.walk(loop):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for name in files:
+                with open(os.path.join(root, name), errors="replace") as fh:
+                    text = fh.read()
+                hits += ["%s: %s" % (os.path.relpath(os.path.join(root, name), loop), n)
+                         for n in self.DROPPED if n in text]
+        self.assertEqual(hits, [])
+
+    def test_remaining_switches_keep_their_values(self):
+        """#48: dropping the gates changes no other switch in any phase."""
+        want = {
+            "iterate": dict(verifier=True, reviewer=True, reviewer_all=False, regression=True, fixer=True,
+                            consolidate=True, release_auto=True, sandbox_default=False,
+                            release_stages=False),
+            "explore": dict(verifier=False, reviewer=False, reviewer_all=False, regression=False,
+                            fixer=False, consolidate=False, release_auto=False, sandbox_default=False,
+                            release_stages=False),
+            "stable": dict(verifier=True, reviewer=True, reviewer_all=True, regression=True, fixer=True,
+                           consolidate=True, release_auto=True, sandbox_default=True,
+                           release_stages=True),
+        }
+        for name, fields in want.items():
+            got = phase.rules(self.cfg(name))._asdict()
+            self.assertEqual(got, dict(fields, phase=name), name)
+
+    def test_readme_stable_names_the_covering_mechanisms(self):
+        """#48: the README's stable section says what covers each dropped gate."""
+        readme = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "devloop",
+                              "README.md")
+        with open(readme) as fh:
+            text = fh.read()
+        start = text.index("In stable: ")
+        section = text[start:text.index("\n## ", start)]
+        for words in ("actl release pause", "actl release resume", 'verify: "manual"',
+                      "fix\n  ticket for flaky cases", "round limits", "time limits", "quota cooldowns",
+                      "dollars\n  per day"):
+            self.assertIn(words, section)
 
     def test_pool_record_wins_over_the_config_default(self):
         snap = types.SimpleNamespace(raw={"phase": {"phase": "explore"}})

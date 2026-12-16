@@ -229,9 +229,10 @@ What each phase runs today (from `devloop/core/phase.py`):
 - `explore`: no verifier, no reviewer, no regression, no fixer, no memory consolidation; a group
   lands without a regression and its release is held.
 - `iterate`: the full loop.
-- `stable`: `iterate` plus the reviewer on every ticket, and agents sandboxed (`"auto"`) when
-  `devloop.sandbox` is unset. A landing gate, staged release with rollback, flaky tests blocking
-  landing and a daily spend cap are planned ([#48](https://github.com/sai99claw/keepdag/issues/48)).
+- `stable`: `iterate` plus the reviewer on every ticket, agents sandboxed (`"auto"`) when
+  `devloop.sandbox` is unset, and `devloop.release_stages` run when it is set. No landing gate,
+  flaky gate or daily spend cap ([#48](https://github.com/sai99claw/keepdag/issues/48)): see
+  Project phase in the README for what covers each.
 
 See [Project phase](../devloop/README.md#project-phase).
 
