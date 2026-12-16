@@ -4138,6 +4138,147 @@ class MissingProgramKeepsText(unittest.TestCase):
                     "cannot start no-such-program-132: not found ("), str(ctx.exception))
 
 
+class StepUnits(LoopCase):
+    """#92: Pending.step() never waits on a running command or sleeps in a quota or parked wait, and
+    agents.next_finished takes the run that ends first (implementer's tests)."""
+
+    def setUp(self):
+        super().setUp()
+        from unittest import mock
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("DEVLOOP_SLOT", None)
+        os.environ["KEEPDAG_ROOT"] = self.proj
+        from core.config import Config
+        self.config(quota_retry_seconds=30)
+        self.cfg = Config(self.proj)
+
+    def configure(self, worker):
+        """board/config.json's worker chain is `worker` (a wait ends when the configured chain
+        is no longer the run's)."""
+        from core.config import Config
+        with open(os.path.join(self.proj, "board", "config.json")) as fh:
+            agents_cfg = json.load(fh)["devloop"]["agents"]
+        self.config(quota_retry_seconds=30, agents=dict(agents_cfg, worker=worker))
+        self.cfg = Config(self.proj)
+
+    def pending(self, name, chain, on_quota=None, timeout=30):
+        from core import agents
+        run = os.path.join(self.tmp, name)
+        os.makedirs(run)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("DEVLOOP_")}
+        env["DEVLOOP_RESULT"] = os.path.join(run, "result.json")
+        p = agents.Pending("worker", chain, "go", self.proj, env, run, env["DEVLOOP_RESULT"], timeout, 1,
+                           cfg=self.cfg, on_quota=on_quota)
+        p.launch()
+        self.addCleanup(p.stop)
+        return p
+
+    @staticmethod
+    def sh(script, model):
+        return ["sh", "-c", "cat >/dev/null; " + script, "sh", "--model", model]
+
+    DONE = 'echo \'{"kind": "done"}\' > "$DEVLOOP_RESULT"'
+
+    def test_step_is_none_while_the_command_runs_then_hands_in(self):
+        from core import inflight
+        p = self.pending("run", [self.sh("sleep 0.6; " + self.DONE, "a")])
+        began = time.time()
+        self.assertIsNone(p.step())
+        self.assertLess(time.time() - began, 0.5)
+        self.assertIn(p.live_name, [n for n, _ in inflight.records(self.cfg)])
+        p.proc.wait(timeout=10)
+        h = p.step()
+        self.assertEqual((h.kind, h.cost["outcome"]), ("done", "done"))
+        self.assertIs(p.hand, h)
+        self.assertIsNotNone(p.ended)
+        self.assertNotIn(p.live_name, [n for n, _ in inflight.records(self.cfg)])
+
+    def test_step_stops_a_command_whose_time_is_up(self):
+        p = self.pending("run", [self.sh("sleep 30", "a")], timeout=1)
+        self.assertIsNone(p.step())
+        time.sleep(1.2)
+        h = p.step()
+        self.assertTrue(h.timed_out)
+        self.assertEqual(h.cost["outcome"], "timeout")
+        self.assertIsNotNone(p.proc.poll())
+
+    def test_a_quota_wait_does_not_hold_back_the_other_run(self):
+        """A6: every command of one run's chain is out of quota (the reset 30 s away): its step()
+        returns None at once, and the other run's hand-in is taken before the wait ends."""
+        from core import agents
+        calls = []
+        chain = [self.sh('echo "Error: usage limit reached"; exit 1', "q")]
+        self.configure(chain)
+        quota = self.pending("quota", chain,
+                             on_quota=lambda phase, **kw: calls.append(phase))
+        other = self.pending("other", [self.sh("sleep 1; " + self.DONE, "o")])
+        quota.proc.wait(timeout=10)
+        began = time.time()
+        self.assertIsNone(quota.step())
+        self.assertLess(time.time() - began, 2)
+        self.assertEqual(calls, ["wait"])
+        self.assertTrue(quota.sleeping)
+        began = time.time()
+        self.assertIsNone(quota.step())
+        self.assertLess(time.time() - began, 0.5)
+        p, h = agents.next_finished([quota, other], lambda: False, 0.2)
+        self.assertIs(p, other)
+        self.assertEqual(h.kind, "done")
+        self.assertLess(time.time() - began, 5)
+        self.assertEqual(calls, ["wait"])
+        self.assertIsNone(quota.hand)
+
+    def test_a_parked_wait_does_not_hold_back_the_other_run(self):
+        """A6: the run's only command is parked by a quota record 30 s long: step() returns None
+        without sleeping and the other run's hand-in is taken first."""
+        from core import agents, cooldown
+        argv = self.sh(self.DONE, "parked")
+        self.configure([argv])
+        cooldown.record_quota(argv, time.time() + 30, "usage limit reached", "p", "worker")
+        calls = []
+        parked = self.pending("parked", [argv], on_quota=lambda phase, **kw: calls.append(phase))
+        self.assertIsNone(parked.proc)
+        other = self.pending("other", [self.sh("sleep 1; " + self.DONE, "o")])
+        began = time.time()
+        self.assertIsNone(parked.step())
+        self.assertIsNone(parked.step())
+        self.assertLess(time.time() - began, 2)
+        self.assertEqual(calls, ["wait"])
+        p, h = agents.next_finished([parked, other], lambda: False, 0.2)
+        self.assertIs(p, other)
+        self.assertLess(time.time() - began, 5)
+        self.assertIsNone(parked.hand)
+
+    def test_next_finished_takes_the_earlier_in_the_list_when_both_ended(self):
+        from core import agents
+        a = self.pending("a", [self.sh(self.DONE, "a")])
+        b = self.pending("b", [self.sh(self.DONE, "b")])
+        a.proc.wait(timeout=10)
+        b.proc.wait(timeout=10)
+        self.assertIs(agents.next_finished([b, a], lambda: False, 0.2)[0], b)
+        self.assertIs(agents.next_finished([a], lambda: False, 0.2)[0], a)
+
+    def test_next_finished_returns_none_on_watch_and_stops_nothing(self):
+        from core import agents
+        a = self.pending("a", [self.sh("sleep 30", "a")])
+        calls = []
+        self.assertEqual(agents.next_finished([a], lambda: calls.append(1) or len(calls) >= 2, 0.2),
+                         (None, None))
+        self.assertIsNone(a.proc.poll())
+        self.assertIsNone(a.hand)
+
+    def test_next_finished_lets_what_watch_raises_through(self):
+        from core import agents
+        a = self.pending("a", [self.sh("sleep 30", "a")])
+
+        def watch():
+            raise agents.Interrupted("signal 15")
+        with self.assertRaises(agents.Interrupted):
+            agents.next_finished([a], watch, 0.2)
+
+
 class T151Acceptance(LoopCase):
     """#151: `tickets.py login-ok <command>` removes the program's machine-wide needs_login record
     and acks its env page, so a run waiting on it resumes. Expected values come from the ticket's

@@ -749,27 +749,32 @@ class Issuer:
         whand = vh = None
         problems = []
         wkept = False     # the worker's revise hand-in ended UNCHANGED
-        for p in [work, ver]:
-            if p:
-                h = p.finish(self.watch, self.cfg.poll_seconds)
-                if h.too_large is not None:      # D-147: its adapter refused the prompt; nothing else takes it
-                    self.prompt_stuck(h.role, h.too_large)
-                costs.append(h.cost)
-                if h.stopped:
+        # Issue #92: the two hand-ins are taken in the order the runs end, so an agent that ends
+        # first moves on (its next command, its cost row, its live record) while the other runs.
+        running = [p for p in (work, ver) if p]
+        while running:
+            p, h = agents.next_finished(running, self.watch, self.cfg.poll_seconds)
+            if p is None:
+                return self.revised_mid_round([work, ver], costs), costs
+            running.remove(p)
+            if h.too_large is not None:      # D-147: its adapter refused the prompt; nothing else takes it
+                self.prompt_stuck(h.role, h.too_large)
+            costs.append(h.cost)
+            if h.stopped:
+                return self.revised_mid_round([work, ver], costs), costs
+            memory.collect(self.pool, h, "#%s r%d %s" % (self.id, r, h.role))
+            if p is ver:
+                vh = h
+                continue
+            whand = h
+            # A worker's revise hand-in is handled when it is taken, so a revision or an
+            # escalation stops a verifier that still runs.
+            if h.kind == "revise" and not h.problem():
+                end, text = self.revise_hand(h, "worker")
+                if end == "revised":
                     return self.revised_mid_round([work, ver], costs), costs
-                memory.collect(self.pool, h, "#%s r%d %s" % (self.id, r, h.role))
-                if p is ver:
-                    vh = h
-                    continue
-                whand = h
-                # A worker's revise hand-in is handled before the verifier is waited for, so a
-                # revision or an escalation stops a verifier that still runs.
-                if h.kind == "revise" and not h.problem():
-                    end, text = self.revise_hand(h, "worker")
-                    if end == "revised":
-                        return self.revised_mid_round([work, ver], costs), costs
-                    wkept = end == "unchanged"
-                    problems.append(text)
+                wkept = end == "unchanged"
+                problems.append(text)
         self.pending = []
         if ver:
             worktrees.fetch_back(self.repo, self.cwt, self.cases_branch)
