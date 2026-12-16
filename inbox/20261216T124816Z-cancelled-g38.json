@@ -1,0 +1,7 @@
+{
+  "kind": "cancelled",
+  "ref": "g38",
+  "text": "group g38 cancelled by main-session (owner 2026-12-16: 「這邊的所有工作 改成由claude 自主運作 不要keepdag」; done directly by Claude Code, this ticket's text is the spec); cancelled tickets: #235",
+  "at": "2026-12-16T12:48:16Z",
+  "acked": false
+}
