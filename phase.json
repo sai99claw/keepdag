@@ -1,8 +1,8 @@
 {
-  "phase": "explore",
-  "at": "2026-12-16T09:18:29Z",
+  "phase": "iterate",
+  "at": "2026-12-16T10:14:34Z",
   "by": "main-session",
-  "reason": "owner (2026-12-16): fix issues #93 #92 #91 #90 #47 #48 through KeepDAG's own loop in explore; one full regression at the end on a cloud VM",
+  "reason": "D-152: group A (#93 R2 R1, #90 R3) runs in iterate; back to explore once A lands",
   "history": [
     {
       "at": "2026-12-16T09:18:29Z",
@@ -10,6 +10,13 @@
       "to": "explore",
       "by": "main-session",
       "reason": "owner (2026-12-16): fix issues #93 #92 #91 #90 #47 #48 through KeepDAG's own loop in explore; one full regression at the end on a cloud VM"
+    },
+    {
+      "at": "2026-12-16T10:14:34Z",
+      "from": "explore",
+      "to": "iterate",
+      "by": "main-session",
+      "reason": "D-152: group A (#93 R2 R1, #90 R3) runs in iterate; back to explore once A lands"
     }
   ]
 }
