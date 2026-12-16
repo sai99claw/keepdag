@@ -20,7 +20,7 @@
   "vision": "VISION item 7 (the built-in regression) and the metric 'token and time per landed ticket': removes an intermittent deadlock that ended a whole regression as unmeasured (g33: 3600 s plus a manual rerun). Measured rate: the condition that deadlocks today's test held in 11 of 200 probe runs at load about 2 on 4 cores, and one of 41 recorded runs hung.",
   "removes": "none: a test-only fix; it adds no gate or rule, so there is none to remove in exchange.",
   "id": "231",
-  "state": "merged",
+  "state": "cancelled",
   "round": 1,
   "created": "2026-11-29T08:03:31Z",
   "request": "A regression of g33 came back \"unmeasured: timeout after 3600s\" (tested, 2026-11-29): 60 of 61 shards finished by 06:33, but shard-15 (test_pages) stopped printing at 06:28 inside test_pages.T123Acceptance.test_item11_ack_inbox_wait_and_refusals_after_a_close and never ended; the adapter waited for it until the whole run's limit, so one hung test cost an hour and left nothing to diagnose (console.txt empty, no stack). The same test passed in 25 earlier regressions and 15 isolated reruns (tested), so the cause is an intermittent hang that nobody can see yet. Fix the visibility and the cost, and harden that test; do not skip or disable it.\n\n1. When a shard (or the in-process run) is stopped for its time limit, the adapter first makes the stuck test's Python stacks visible: run each shard with faulthandler enabled and a dump_traceback_later (or send SIGUSR1/SIGABRT handled by faulthandler) shortly before the shard's deadline, written into that shard's console.txt / run.log, and the merged full.log names the shard, its module, the last test that started, and where the stacks are.\n2. A shard has its own stall limit: when a shard's run.log has not grown for `tests.shard_stall_seconds` (documented default, e.g. 600; null = off), the adapter dumps its stacks (item 1), stops that shard, and reports its rows as an error naming the stalled test, while the other shards finish normally. The regression then is red (a real failure with a stack), not unmeasured, unless the stall is in environment setup the existing environment_suspect rules classify.\n3. test_pages.T123Acceptance.test_item11: its `cmd_wait` part patches the global `time.sleep` (tickets.time is the time module) and turns it into a busy loop that also writes a page from inside sleep; any other thread or helper that sleeps in that window (git timeouts, kill_tree waits) runs the page writer instead. Make the patch local to cmd_wait's poll (e.g. inject the sleep function, or patch only within tickets) so nothing else is affected, and give the in-process wait a short timeout that fails the test instead of hanging.\nGeneral rule for these tickets (decision D-105, user: \"A 是一個通用方案 要留給T porting 的地方 介面要乾淨\"): agent-control is a generic tool. Nothing project-specific (account names, paths under a home, model names, thresholds) is hard-coded in A: such values come from the project config (board/config.json devloop.*) with documented defaults. Each feature documents its config shape in devloop/README.md, and a section \"Porting from project wrappers\" says how a project that does this today in its own scripts (e.g. tabby_pool board/agents/rotate.sh, agy.sh, claude-api/claude) switches to the A feature. Interfaces are small and stable: one config key per concept, CLI commands with --reason/--by like the existing ones.\n\nvision: a hung test costs minutes, not the whole regression, and leaves its stack behind so the cause can be fixed.\nremoves: nothing.\n",
@@ -74,6 +74,12 @@
       "at": "2026-11-29T10:24:27Z",
       "event": "merged",
       "target": "int/g36"
+    },
+    {
+      "at": "2026-12-16T09:17:34Z",
+      "event": "cancelled with group g36",
+      "by": "main-session",
+      "why": "already merged into main directly on 2026-11-30 (DECISIONS D-110 items 2-3, HANDOFF 'main = 55d545f'); the pool was never updated"
     }
   ],
   "cost": [

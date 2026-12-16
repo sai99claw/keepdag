@@ -18,7 +18,7 @@
   "vision": "docs/VISION.md 目的與成功指標: 一次就過測試的比例 (up) and 每張落地票的 token 與時間 (down): one flaky red under load in g34's fixer run goes away, and such a red costs a fixer round of a whole group.",
   "removes": "The race in T180 item 5's member copy (a `cat` of a glob that can match nothing yet, straight into the file the test reads). Adds one guard case on the live-record write.",
   "id": "234",
-  "state": "merged",
+  "state": "cancelled",
   "round": 1,
   "created": "2026-11-29T10:46:55Z",
   "request": "Acceptance cases pin which README bullet sits directly before or after another (tested 2026-11-29: g34's merge of main conflicted because #209's DeployedStageUnits pins `- Release outcomes:` right after `- Accounts that need a human:` in devloop/README.md \"Porting from project wrappers\", while #219 item 11(b) and #213 item 8 pin `- Copied agent wrappers (new projects):` and `- Time limits:` there). Any two groups that each add a bullet to the same list then conflict and need a user decision. Wanted: cases that check README documentation assert that the bullet exists in the named section (and, where the order matters to a reader, relative order of the bullets the ticket itself added), never which unrelated bullet is its neighbour. Change the existing neighbour pins in tests/ and tests_devloop/ accordingly (keep what each checks about its own text), and add to devloop/prompts (the opener's / worker's guidance on acceptance cases) one line saying not to pin neighbours of shared lists. Do not loosen any other check.\n\nSecond item (flaky, measured by the g34 fixer 2026-11-29): tests_devloop/test_agents_quota.py T180Acceptance.test_item5_records_name_the_member_that_ran hit a JSONDecodeError reading the fake agent's .live file once under load (green 3/3 alone). Inference: the reader races a non-atomic write. Wanted: the .live record (and fake_agent's copy of it) is written atomically (temp file + rename, like osx.atomic_write) and its readers treat a half-written file as not-yet-written, with a case that reads while writing repeatedly.\n\nvision: groups that document their features in the same README list land without conflicting over bullet order.\nremoves: the neighbour-bullet pins in README cases; non-atomic .live writes.\n",
@@ -49,6 +49,12 @@
       "at": "2026-11-29T10:48:56Z",
       "event": "merged",
       "target": "int/g36"
+    },
+    {
+      "at": "2026-12-16T09:17:34Z",
+      "event": "cancelled with group g36",
+      "by": "main-session",
+      "why": "already merged into main directly on 2026-11-30 (DECISIONS D-110 items 2-3, HANDOFF 'main = 55d545f'); the pool was never updated"
     }
   ],
   "cost": [
