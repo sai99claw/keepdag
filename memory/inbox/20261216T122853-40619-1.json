@@ -1,0 +1,7 @@
+{
+  "layer": "project",
+  "name": "project",
+  "text": "ticket_creator with --page acks that page itself once it has handled it, recording its own action as the answer; a caller that must record a different answer on the page acks it first, so the callee's ack is a no-op.",
+  "source": "request (opener)",
+  "at": "2026-12-16T12:28:50Z"
+}
