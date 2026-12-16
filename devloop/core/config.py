@@ -112,6 +112,8 @@ KEYS = [
     ("poll_seconds", "number", 10),
     ("release", "string", None),                # required: shell command run at the landed sha
     ("release_timeout_seconds", "number", 3600), # time limit of the release command at landing
+    ("release_stages", "list?", None),          # #48: stable only: [{"name", "command", "check", "rollback"?}] run in
+                                                # order instead of devloop.release (core/release.py); null = release
     ("notify", "string?", None),                # shell command run (detached) for every new decision, env or idle page
     ("notify_remind_hours", "number?", 2),      # an unread decision or env page is pushed again this many hours after
                                                 # its last push (by a running controller); null = no reminders
@@ -205,6 +207,31 @@ def type_ok(value, kind):
     return isinstance(value, {"bool": bool, "string": str, "list": list, "object": dict}[kind])
 
 
+STAGE_KEYS = ("name", "command", "check", "rollback")
+
+
+def _check_release_stages(stages):
+    """Refuse a devloop.release_stages that is not a non-empty list of {"name", "command", "check",
+    "rollback"?} objects (non-empty strings; rollback may be null) with unique names."""
+    key = "board/config.json devloop.release_stages"
+    if not isinstance(stages, list) or not stages:
+        raise osx.OSFailure("%s must be null or a non-empty list of stages, not %r" % (key, stages))
+    names = set()
+    for i, st in enumerate(stages):
+        if not isinstance(st, dict) or set(st) - set(STAGE_KEYS):
+            raise osx.OSFailure("%s[%d] must be an object with only the keys %s, not %r" % (
+                key, i, ", ".join(STAGE_KEYS), st))
+        for field in STAGE_KEYS:
+            value = st.get(field)
+            if (field != "rollback" or value is not None) and not (isinstance(value, str) and value.strip()):
+                raise osx.OSFailure("%s[%d].%s must be a non-empty string%s, not %r" % (
+                    key, i, field, " or null" if field == "rollback" else "", value))
+        if st["name"] in names:
+            raise osx.OSFailure("%s[%d].name %r is used by an earlier stage; stage names are unique" % (
+                key, i, st["name"]))
+        names.add(st["name"])
+
+
 class Config:
     def __init__(self, root=None):
         self.home = KEEPDAG_HOME
@@ -266,6 +293,9 @@ class Config:
         if not (isinstance(ignored, list) and all(isinstance(p, str) and p for p in ignored)):
             raise osx.OSFailure("board/config.json devloop.rehearse_ignored_files must be a list of "
                                 "non-empty fnmatch patterns ([] = off), not %r" % (ignored,))
+        stages = self.values.get("release_stages")
+        if stages is not None:
+            _check_release_stages(stages)
         notify = self.values.get("notify")
         if notify is not None and not (isinstance(notify, str) and notify):
             raise osx.OSFailure("board/config.json devloop.notify must be null or a shell "

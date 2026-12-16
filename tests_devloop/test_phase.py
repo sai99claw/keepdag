@@ -23,8 +23,11 @@ class PhaseRules(unittest.TestCase):
                         and it.release_auto)
         self.assertFalse(ex.verifier or ex.reviewer or ex.regression or ex.fixer or ex.consolidate
                          or ex.release_auto)
-        self.assertEqual(st._replace(phase="iterate", reviewer_all=False, sandbox_default=False), it,
-                         "stable is iterate plus reviewer_all and sandbox_default so far")
+        self.assertEqual(st._replace(phase="iterate", reviewer_all=False, sandbox_default=False,
+                                     release_stages=False), it,
+                         "stable is iterate plus reviewer_all, sandbox_default and release_stages so far")
+        self.assertTrue(st.release_stages)
+        self.assertFalse(it.release_stages or ex.release_stages)
         self.assertEqual(st.phase, "stable")
         self.assertTrue(st.reviewer_all)
         self.assertFalse(it.reviewer_all or ex.reviewer_all)

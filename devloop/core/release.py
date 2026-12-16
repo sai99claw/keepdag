@@ -28,6 +28,13 @@ run replaced the log.
 One release runs per project at a time: run() first takes the flock <worktrees>/release.lock
 (lock_path; osx.PidLock), waiting at most devloop.release_timeout_seconds, before it touches the log,
 the checkout record or the worktree, and holds it until it returns.
+In the stable phase (core/phase.Rules.release_stages, read from the pool's phase record) with
+devloop.release_stages set, run() runs the stages instead of devloop.release, in order, in the same
+checkout, lock and release_timeout_seconds deadline: each stage's command, then its check, and the
+stage line (logtail.STAGE_MARK) 'stage <name>' in the log once both exited 0. A failed check runs that stage's
+rollback (when it has one) and stops; a failed command stops without a rollback; a stage still
+running at the deadline is stopped and stops the release, without a rollback. Nothing is retried;
+the failure text's first line names the stage (staged_failure()).
 """
 
 import json
@@ -35,8 +42,9 @@ import os
 import sys
 import time
 
-from . import host, inflight, logtail, machine, osx, slots, worktrees
+from . import host, inflight, logtail, machine, osx, phase, slots, worktrees
 from .gitx import Git
+from .pool import Pool
 
 
 def log_path(cfg, gid):
@@ -250,21 +258,91 @@ def _lock(cfg, gid, sha):
             time.sleep(max(0.05, min(LOCK_POLL, deadline - time.time())))
 
 
+STAGE_HEAD = "release stage "
+
+
+def stages_in_force(cfg):
+    """devloop.release_stages when it is set and the phase in force (the pool's phase record, else
+    devloop.phase) has release_stages; else None (devloop.release runs)."""
+    stages = cfg.values.get("release_stages")
+    if not stages:
+        return None
+    snap = None
+    if os.path.isdir(os.path.join(cfg.pool_path, ".git")):
+        try:
+            snap = Pool(cfg.pool_path, branch=cfg.pool_branch, remote=cfg.pool_remote).snapshot()
+        except osx.OSFailure:
+            snap = None
+    return stages if phase.rules(cfg, snap).release_stages else None
+
+
+def staged_failure(text):
+    """The stage named by the first line of run()'s failure text of a staged release, else None."""
+    first = (text or "").split("\n")[0]
+    return first[len(STAGE_HEAD):].partition(":")[0] if first.startswith(STAGE_HEAD) else None
+
+
 def run(cfg, group, sha):
-    """Run devloop.release for `group` at `sha` once. Returns (ok, text): the output tail, or on
-    failure 'rc N[ (timeout)]' followed by it. Never retries, never rolls back."""
+    """Run devloop.release (or the stages in force, stages_in_force()) for `group` at `sha` once.
+    Returns (ok, text): the output tail, or on failure 'rc N[ (timeout)]' (a staged release:
+    'release stage <name>: ...') followed by it. Never retries; only a stage's rollback rolls back."""
     cmd = cfg.require_release()
+    stages = stages_in_force(cfg)
     gid = group["id"]
     lock, busy = _lock(cfg, gid, sha)
     if lock is None:
         return False, busy
     try:
-        return _run(cfg, group, sha, cmd)
+        return _run(cfg, group, sha, cmd, stages)
     finally:
         lock.release()
 
 
-def _run(cfg, group, sha, cmd):
+def _step(cfg, cmd, tree, run_env, log, live_name, gid, sha, limit, attempt):
+    """Run one shell command of the release in its checkout for at most `limit` seconds; its output
+    goes to the log. Returns (rc, timed_out)."""
+    proc = osx.spawn(["sh", "-c", cmd], cwd=tree, env=run_env, log_path=log)
+    attempt["ran"] = True
+    try:
+        inflight.put(cfg, live_name, {
+            "kind": "release", "group": gid, "sha": sha, "log": log, "result": None,
+            "stamp": {"pid": proc.pid, "host": osx.host(), "boot": osx.boot_id(),
+                      "started": osx.now()}})
+        return osx.wait(proc, limit)
+    except BaseException:               # a signal or a failed live-record write stops the command too
+        osx.kill_tree(proc.pid)
+        raise
+
+
+def _run_stages(cfg, stages, step, log):
+    """Run the stages in order within release_timeout_seconds. Returns (rc, timed_out, None) when
+    all passed, else (rc, timed_out, the failure's first line naming the stage)."""
+    deadline = time.time() + cfg.release_timeout_seconds
+    for st in stages:
+        name = st["name"]
+        for part in ("command", "check"):
+            left = deadline - time.time()
+            rc, timed_out = step(st[part], left) if left > 0 else (None, True)
+            if timed_out:
+                return rc, True, "%s%s: %s timeout (devloop.release_timeout_seconds %s) - stopped, no rollback run" % (
+                    STAGE_HEAD, name, part, cfg.release_timeout_seconds)
+            if rc == 0:
+                continue
+            if part == "command":
+                return rc, False, "%s%s: command rc %s - stopped, no rollback run" % (STAGE_HEAD, name, rc)
+            if not st.get("rollback"):
+                return rc, False, "%s%s: check rc %s - stopped, the stage has no rollback" % (STAGE_HEAD, name, rc)
+            with open(log, "a") as f:
+                f.write("devloop: stage %s check rc %s; its rollback runs\n" % (name, rc))
+            rb_rc, rb_out = step(st["rollback"], max(deadline - time.time(), 0.1))
+            return rc, False, "%s%s: check rc %s - its rollback ran: rc %s%s" % (
+                STAGE_HEAD, name, rc, rb_rc, " (timeout)" if rb_out else "")
+        with open(log, "a") as f:
+            f.write("%s stage %s\n" % (logtail.STAGE_MARK, name))
+    return 0, False, None
+
+
+def _run(cfg, group, sha, cmd, stages=None):
     repo = Git(cfg.root)
     gid = group["id"]
     tree = os.path.join(cfg.worktree_root, "release-" + gid)
@@ -302,23 +380,19 @@ def _run(cfg, group, sha, cmd):
         _copy_setup_log(cfg, tree, log, ok=True)
         presence = machine.register(cfg.name, "release")
         run_env.update({machine.RUN_ENV: presence.path} if presence.path else {})
-        proc = osx.spawn(["sh", "-c", cmd], cwd=tree, env=run_env, log_path=log)
-        attempt["ran"] = True
-        try:
-            inflight.put(cfg, live_name, {
-                "kind": "release", "group": gid, "sha": sha, "log": log, "result": None,
-                "stamp": {"pid": proc.pid, "host": osx.host(), "boot": osx.boot_id(),
-                          "started": osx.now()}})
-            rc, timed_out = osx.wait(proc, cfg.release_timeout_seconds)
-        except BaseException:               # a signal or a failed live-record write stops the command too
-            osx.kill_tree(proc.pid)
-            raise
+        def step(command, limit):
+            return _step(cfg, command, tree, run_env, log, live_name, gid, sha, limit, attempt)
+        if stages:
+            rc, timed_out, failed = _run_stages(cfg, stages, step, log)
+        else:
+            rc, timed_out = step(cmd, cfg.release_timeout_seconds)
+            failed = "rc %s%s" % (rc, " (timeout)" if timed_out else "")
         attempt.update(rc=rc, timed_out=timed_out)
         _check_checkout(tree, sha, checked)
         text = _read(log).strip()[-2000:]
         if rc == 0 and not timed_out:
             return True, text
-        return False, "rc %s%s\n%s" % (rc, " (timeout)" if timed_out else "", text)
+        return False, "%s\n%s" % (failed, text)
     except osx.OSFailure as exc:
         with open(log, "a") as f:
             f.write(str(exc) + "\n")

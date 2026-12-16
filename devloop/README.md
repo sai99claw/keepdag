@@ -112,11 +112,11 @@ main only moving through the controller, web text being data.
 In stable (so far): every ticket gets the reviewer, not only `complexity: "complex"` ones
 (`reviewer_all`; the issuer reads it at each round start), and agents run sandboxed when
 `devloop.sandbox` is unset (`sandbox_default`: null runs as `"auto"`; a missing sandbox program
-holds every agent start with one env page, see **Write sandbox**). Still to come, each a switch
-that stays off until it takes effect: the user's yes before a green group lands (`user_gate`), a
-staged release with rollback (`devloop.release_stages`), a flaky case's fix ticket landing before
-its group (`flaky_gate`) and a daily spending cap (`daily_cap`). Until then stable runs as iterate
-in every other respect.
+holds every agent start with one env page, see **Write sandbox**), and the release runs
+`devloop.release_stages` when it is set (`release_stages`, see **Staged release**). Still to come,
+each a switch that stays off until it takes effect: the user's yes before a green group lands
+(`user_gate`), a flaky case's fix ticket landing before its group (`flaky_gate`) and a daily
+spending cap (`daily_cap`). Until then stable runs as iterate in every other respect.
 
 ## Doctor (`actl doctor`)
 
@@ -2821,6 +2821,29 @@ devloop never rolls back. It runs a release again by itself only in the rc 1 cas
 ### The checkout
 
 The release runs in a checkout of the landing commit and should leave its tracked files as they are: a release that edits a tracked file, e.g. to carry a version number, builds from a tree that is not that commit, so a build stamped `<sha>-dirty` and a post-deploy "live commit equals HEAD" check can fail after deploying. Write such values to `$DEVLOOP_RELEASE_DIR` or pass them to the build instead. After the command devloop runs `git status --porcelain --untracked-files=no` in the checkout and names the files on the release page (at most 10, the full list in `<worktrees>/runs/release/<group>.checkout.json`); untracked files are not named. `actl doctor` does not check this ahead of time, because only running the release shows it.
+
+
+### Staged release (`devloop.release_stages`, #48)
+
+In the stable phase (the pool's phase record, else `devloop.phase`), `devloop.release_stages` set
+replaces the one release command: a list of `{"name", "command", "check", "rollback"?}` (non-empty
+strings, unique names; `rollback` may be left out or null), for example staging, then prod. The
+stages run in order in the same throwaway checkout, with the same environment, release lock, ledger
+and `devloop.release_timeout_seconds` deadline (for all stages together). For each stage devloop runs
+its `command`, then its `check`, and writes `devloop-stage: stage <name>` to the release log once
+both exited 0, so the ledger's `stages` and the resume variables name the stages that passed.
+
+- A `check` that does not exit 0 runs that stage's `rollback` once (when it has one; it gets what is
+  left of the deadline), and the release stops. Earlier stages are not rolled back.
+- A `command` that does not exit 0 stops the release; no rollback runs.
+- A stage still running at the deadline is stopped (its process group) and the release stops; no
+  rollback runs.
+
+Each of these is a failed release whose failure text starts with `release stage <name>: ...` (what
+failed, its rc, and whether a rollback ran): one decision page says the release stopped at that
+stage. It is never retried: no fix ticket and no run once more (that is only for an exit 1 of
+`devloop.release`). `devloop.release` stays required: in explore and iterate, and with
+`release_stages` null, it runs as before.
 
 ## Contracts
 

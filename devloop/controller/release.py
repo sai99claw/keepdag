@@ -289,10 +289,12 @@ class ReleaseMixin:
                                              gid, main, sha[:12], rel_text.split("\n")[0], rel_log,
                                              release.failure_text(rel_log, rel_text), rerun["line"]), self.cfg, gid, sha)
         else:
-            head = ("and was deployed, but the release failed after deploying - not run again" if deployed
-                    else "but the release failed - not retried")
+            stage = release.staged_failure(rel_text)
+            head = ("and was deployed, but the release failed after deploying - not run again, not rolled back"
+                    if deployed else "but the release failed - not retried, not rolled back" if stage is None
+                    else "but its release stopped at stage %s - not retried" % stage)
             kind, ask = "decision", release_ask(gid, main, sha[:12])
-            text = release.with_checkout("group %s is in %s (%s) %s, not rolled back "
+            text = release.with_checkout("group %s is in %s (%s) %s "
                                          "(release log: %s):\n%s" % (
                                              gid, main, sha[:12], head, rel_log, release.failure_text(rel_log, rel_text)),
                                          self.cfg, gid, sha)
