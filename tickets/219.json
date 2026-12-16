@@ -25,7 +25,7 @@
   "vision": "docs/VISION.md 目的與成功指標: 每張票需要我介入幾次 and 等我處理的事積了多少 (both down). Issue #30: a new project copied another project's wrappers and config paths and stalled several times before it ran; with the registry filled, setup becomes one `actl init` (or one paste), roughly removing those setup interventions for every new project.",
   "removes": "none: the request removes nothing; this replaces a manual step (copying another project's wrappers and config paths) with a generated block and adds no gate, rule or step.",
   "id": "219",
-  "state": "merged",
+  "state": "cancelled",
   "round": 3,
   "created": "2026-11-29T05:25:58Z",
   "request": "Issue #30 (from brain-dump via tabby_pool, 2026-11-29; read it in full on GitHub sai99claw/agent-control). A new project copied tabby_pool's board/agents wrappers wholesale; its quota page said \"the reset time could not be read\" because the copied rotate.sh dropped the member's own message that carried the time.\n1. New projects use A's adapters, not copies of another project's wrappers: `actl init` (or `doctor init`, whichever creates board/config.json) and the README's getting-started text say so, and offer a starter devloop.agents block built from `actl accounts list` (accounts entries by priority, per role), printed for the user to paste or written only into a new config; never overwrite an existing agents block.\n2. When every member of a tier (rotate or accounts level) is out of quota, the run's output and the quota page name the earliest reset among the members, and devloop schedules the retry from it (the existing cooldown records), instead of \"could not be read\" when any member gave a time.\n\nGeneral rule for these tickets (decision D-105, user: \"A 是一個通用方案 要留給T porting 的地方 介面要乾淨\"): agent-control is a generic tool. Nothing project-specific (account names, paths under a home, model names, thresholds) is hard-coded in A: such values come from the project config (board/config.json devloop.*) with documented defaults. Each feature documents its config shape in devloop/README.md, and a section \"Porting from project wrappers\" says how a project that does this today in its own scripts (e.g. tabby_pool board/agents/rotate.sh, agy.sh, claude-api/claude) switches to the A feature. Interfaces are small and stable: one config key per concept, CLI commands with --reason/--by like the existing ones.\n\nvision: a new project starts on A's accounts and adapters in minutes, and a fully used tier still says when it comes back.\nremoves: nothing.\n",
@@ -108,6 +108,12 @@
       "at": "2026-11-29T06:39:23Z",
       "event": "merged",
       "target": "int/g34"
+    },
+    {
+      "at": "2026-12-16T09:18:05Z",
+      "event": "cancelled with group g34",
+      "by": "main-session",
+      "why": "already merged into main directly on 2026-11-30 (DECISIONS D-107 items 2-3; the cancel lines of g36/g37 say D-110 by mistake); the pool was never updated; its int branch is gone"
     }
   ],
   "cost": [

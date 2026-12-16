@@ -1,7 +1,7 @@
 {
   "id": "g34",
   "branch": "int/g34",
-  "state": "pr",
+  "state": "cancelled",
   "members": [
     "211",
     "212",
@@ -9,16 +9,6 @@
     "219"
   ],
   "fix_round": 0,
-  "job": {
-    "kind": "regression",
-    "stamp": {
-      "pid": 8071,
-      "host": "vm",
-      "boot": "5bd986b2-5065-468d-b8fe-f4d893330681",
-      "started": "2026-11-29T10:52:29Z"
-    },
-    "out": "/home/user/agent-control-devloop/runs/regression/g34/result-1795949549.json"
-  },
   "created": "2026-11-29T05:08:45Z",
   "history": [
     {
@@ -116,6 +106,12 @@
     {
       "at": "2026-11-29T10:52:29Z",
       "event": "regression started"
+    },
+    {
+      "at": "2026-12-16T09:18:05Z",
+      "event": "cancelled by the main session (repair, D-146)",
+      "by": "main-session",
+      "why": "already merged into main directly on 2026-11-30 (DECISIONS D-107 items 2-3; the cancel lines of g36/g37 say D-110 by mistake); the pool was never updated; its int branch is gone"
     }
   ],
   "base": "ade9a6d06099a113ca69caf737483f9b09c29adc",
