@@ -1,0 +1,49 @@
+{
+  "kind": "decision",
+  "ref": "request",
+  "text": "the opener needs your decision before opening tickets:\n警告：照請求的寫法(log 沒有新行、或只多了重複的最後一行，都算停滯),預設 600 秒會停掉健康的 run。claude 的 log 在整個執行期間是空的：本專案 3 次正常交件的 claude run,空白 796、642、521 秒，其中 2 次 ≥ 600 秒。\n\n實測，本專案 `<worktrees>/runs/`(只有 claude 在用，codex、agy 在本專案沒有 run 紀錄):\n- claude:3 次正常交件(都是開題者,2026-12-16),log 從啟動到唯一一次寫入的空白是 796、642、521 秒。原因:claude 指令都帶 `--output-format json`(`devloop/core/config.py:25`、`devloop/core/accounts.py:281`),只在結束時寫一行 JSON;這一次開題跑了 15 分鐘以上，log 仍是 0 bytes。量法：起動前寫的 `prompt-<n>.md` 的 mtime,到 `agent-<n>.log` 的 mtime(唯一一次寫入)。\n- 本專案沒設 `devloop.agents`,鏈只有一個 claude 指令(`DEFAULT_AGENTS`)。停滯的是最後一個指令時，沒有下一個指令可接，這個 run 就結束、這一輪失敗。所以預設 600 秒，等於把 KeepDAG 自己每個 claude run 的時限從 3600 秒降到 600 秒。\n\n本機其他專案(參考，不在請求要求的範圍內，同一種量法):\n- brain-dump-app:claude 75 次正常交件，有 7 次空白 ≥ 600 秒(最長 913);agy(經 rotate.sh)229 次，至少 4 次空白 ≥ 600 秒(這是下界，最長的 ≥ 788;最長的一次執行 1488 秒);codex 13 次，最長的一次執行只有 531 秒，所以空白都 < 600。\n- shopping-site:claude 123 次(最長執行 576 秒)、agy 62 次(599)、codex 22 次(558),都沒有 ≥ 600 秒的空白。\n- agy 的 `root agent idle; waiting for 1 background task(s) to finish` 在健康的 run 也會出現，而且不是一直重複：有這一行的 142 個 log 裡，129 個只印一次、9 個兩次、3 個三次、1 個四次。所以 tabby 那一輪的第三個指令，多半是印了一行就不再輸出。\n\n選項:\nA(建議)規則照請求的字面寫(沒有新行、或只多了重複的最後一行，都算),但預設改成 1800 秒，所有專案適用,null 關掉。上面量到的健康 run 沒有一次會被停(最長的一次執行 1488 秒)。tabby 那一輪會變成：第三個指令在 30 分鐘被停，第四個指令在第 66 分鐘開始，拿到完整時限(今天是第 60 分鐘逾時結束，第四個指令沒被試過)。代價：對 claude、agy 這種到結束才輸出的指令，這個規則其實是第二道時限，30 分鐘。數字可以再挑，只要高於 1488 秒，上面量到的健康 run 都不會被停。\nB 照裁示用 600 秒：上面那些健康的 run 會被停(本專案 3 次中 2 次;brain-dump-app 的 claude 75 次中 7 次、agy 至少 229 次中 4 次),對 claude 與 agy 等於 10 分鐘的時限。tabby 那一輪則是第四個指令在第 46 分鐘開始。\nC 安靜不算，只有「一直重複最後一行」才算停滯：健康的 run 都不會被停，但 tabby 那種印一行 idle 就安靜的情況抓不到(見上面的計數),等於請求的第 (2) 點沒有用。\nD 600 秒，但只對會持續輸出的指令生效：鏈上每個指令自己設 `stall_seconds`(claude、agy 預設不設),或另開一張票把 claude 改成 `--output-format stream-json`。多一個設定，或多一張大票，而且 agy 還是要另外處理。\n\n我建議 A。不管選哪個，請求的第 (1) 點(額度用完的指令花掉的時間不算，下一個指令拿到完整時限)都不受影響，答覆後同一張票一起開。\n另外有一個假設，除非你另有指示，否則我會照這樣寫進票：停滯的是鏈上最後一個指令時(後面沒有指令可接),這個 run 像逾時一樣結束：不等待、不重啟鏈、不寫冷卻紀錄，問題文字寫明是停滯。",
+  "at": "2026-12-16T10:54:28Z",
+  "acked": false,
+  "cause": "question",
+  "request": "GitHub issue #90, the lost hour. In `devloop/core/agents.py` a run's time limit is one deadline for the whole chain: `Pending.started` is set once, each command that falls through after a quota error gets only what is left, and a command that reaches the limit ends the run as a timeout without trying the next command. Seen on a worker round: two agy commands worked 14 and 22 minutes before reporting \"Individual quota reached … Resets in 124h\", and the third printed only `root agent idle; waiting for 1 background task(s) to finish` until the limit; the next commands of the chain were never tried.\nChange two things. (1) Time spent by a command that ended out of quota does not count against the run's limit: the next command starts with the full limit, the same way a restart after a quota sleep already does. The issuer's own overall limit still bounds the round. (2) Add an output stall limit for agent runs: when a running command's log has gained nothing but repeats of its last line for `devloop.agent_stall_seconds` (a new optional number; default 600, in every project; null turns the rule off), the command is stopped through the existing stop path, recorded in `tried` with outcome \"stalled\", and the chain goes on to the next command exactly as after a quota error, without a cooldown record. Define \"nothing new\" on the log text devloop already keeps, in one function, and do not teach `core/agents.py` any provider's wording. What the stopped command left in the worktree stays there.\nAcceptance:\n1. Chain of two commands, limit 60 s: the first ends with a quota error after 40 s; the second is allowed to run 60 s, not 20 s.\n2. Chain of two commands with the stall limit set to 5 s: the first prints one line and then the same line every second; it is stopped after about 5 s, `tried` shows \"stalled\", and the second command runs. No cooldown record is written for the first.\n3. A command that keeps printing different lines is not stopped by the stall limit.\n4. With the key absen",
+  "request_id": "r-20261216T104833Z-7692",
+  "cost": [
+    {
+      "role": "creator",
+      "model": "opus",
+      "effort": "xhigh",
+      "command": "claude",
+      "round": null,
+      "seconds": 345.9,
+      "at": "2026-12-16T10:54:21Z",
+      "outcome": "question",
+      "run_dir": "/Users/franksai/ai_workspace/claude_workspace/agent-control-devloop/runs/creator/2026-12-16T104833Z-a1",
+      "input_tokens": 52,
+      "output_tokens": 34505,
+      "cache_read_tokens": 2304961,
+      "cache_write_tokens": 113947,
+      "usd": 2.0628762,
+      "session_id": "f9bb9c4c-55b6-4f79-b864-a73d05b645ed",
+      "subagent_input_tokens": 0,
+      "subagent_output_tokens": 0,
+      "subagent_cache_read_tokens": 0,
+      "subagent_cache_write_tokens": 0,
+      "turns": 28,
+      "peak_context_tokens": 129621,
+      "top_tool_results": [
+        {
+          "tool": "Read",
+          "bytes": 32813
+        },
+        {
+          "tool": "Read",
+          "bytes": 24729
+        },
+        {
+          "tool": "Read",
+          "bytes": 13180
+        }
+      ]
+    }
+  ]
+}
