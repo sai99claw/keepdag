@@ -7,7 +7,7 @@
     iterate  the full loop (the default)
     stable   iterate plus every ticket reviewed, agents run sandboxed ("auto") when
              devloop.sandbox is unset, and the release runs devloop.release_stages when it is set
-             (core/release.py); more gates to come (see rules())
+             (core/release.py)
 
 Never relaxed in any phase: hard_block, main only moves through the controller, web text is data.
 Not a phase switch: devloop.aggressive_parallel (#66, whether later groups start tickets before
@@ -42,16 +42,12 @@ Rules = collections.namedtuple("Rules", [
     "fixer",            # a red regression or a main conflict starts auto_fixer
     "consolidate",      # the controller starts memory_keeper for due lessons
     "release_auto",     # landing runs devloop.release (else the release is held)
-    "user_gate",        # a green group waits for the user's yes before it lands (stable, not yet)
     "sandbox_default",  # agents run sandboxed ("auto") when devloop.sandbox is unset (stable)
     "release_stages",   # the release runs devloop.release_stages when set (stable)
-    "flaky_gate",       # a flaky case opens a fix ticket and holds the landing (stable, not yet)
-    "daily_cap",        # a daily spending cap stops new agents (stable, not yet)
 ])
 
 ITERATE = Rules("iterate", verifier=True, reviewer=True, reviewer_all=False, regression=True, fixer=True,
-                consolidate=True, release_auto=True, user_gate=False, sandbox_default=False,
-                release_stages=False, flaky_gate=False, daily_cap=False)
+                consolidate=True, release_auto=True, sandbox_default=False, release_stages=False)
 EXPLORE = ITERATE._replace(phase="explore", verifier=False, reviewer=False, regression=False, fixer=False,
                            consolidate=False, release_auto=False)
 STABLE = ITERATE._replace(phase="stable", reviewer_all=True, sandbox_default=True,
@@ -78,11 +74,7 @@ def rules(cfg, snap=None):
 
     stable is iterate with reviewer_all on (every ticket gets the reviewer, not only complex ones),
     sandbox_default on (core/sandbox.py runs an unset devloop.sandbox as "auto") and release_stages
-    on (core/release.py runs devloop.release_stages, when set, instead of devloop.release).
-    TODO (D-114 item 3, later changes; each switch stays False until it takes effect): user_gate
-    (a green group lands only after `actl tickets ready gN`), flaky_gate (a flaky case's fix
-    ticket must land before the group lands) and daily_cap (devloop.daily_cost_cap_usd stops new
-    agents for the day)."""
+    on (core/release.py runs devloop.release_stages, when set, instead of devloop.release)."""
     name = current(cfg, snap)
     if name == "explore":
         return EXPLORE
