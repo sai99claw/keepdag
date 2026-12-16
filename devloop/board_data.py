@@ -88,24 +88,20 @@ def first_pass(t):
     return int(t.get("round") or 0) == 1 and not revised
 
 
-def metrics(snap):
+def metrics(snap, now=None):
+    """The four numbers and what waits for the user: "waiting" is the number of 要你判 cards
+    (user_waiting_cards), the same value as the tab title and the badge (#92)."""
     landed = [t for t in snap.tickets.values() if t.get("state") == "landed"]
     finished = [t for t in snap.tickets.values() if t.get("state") in ("landed", "stuck")]
     tok = [sum(x for x in tokens(t) if x is not None) for t in landed if any(x is not None for x in tokens(t))]
     mins = [m for m in (minutes(t) for t in landed) if m is not None]
     asks = [p for p in snap.inbox.values() if p.get("kind") in ("decision", "env")]
-    waiting = [p for p in snap.inbox.values()
-               if p.get("acked") is not True
-               and p.get("kind") in ("decision", "env")
-               and p.get("audience") != "main"
-               and not page_subject_finished(snap, p)]
-    stuck = [t for t in snap.tickets.values() if t.get("state") == "stuck"]
     return {
         "tokens": "%s" % format(int(statistics.median(tok)), ",") if tok else UNKNOWN,
         "minutes": "%s 分" % statistics.median(mins) if mins else UNKNOWN,
         "first_pass": "%d / %d" % (sum(first_pass(t) for t in landed), len(landed)) if landed else UNKNOWN,
         "asks": "%.2f" % (len(asks) / float(len(finished))) if finished else UNKNOWN,
-        "waiting": "%d 頁 + %d 張卡住" % (len(waiting), len(stuck)),
+        "waiting": "%d 件" % len(user_waiting_cards(snap, time.time() if now is None else now)),
     }
 
 
@@ -262,7 +258,9 @@ def waiting_cards(snap, now):
     """One dict per thing that waits for the user, newest first: kind, subject, page ('' when none),
     at (when it began to wait), want, cat, feedback, text (the page's text or None), timeline (href or None);
     a page card whose row carries valid question keys (core/pages.problems() == []) also has question,
-    options and recommendation."""
+    options and recommendation. A question of the main session (asked_by main, #92) is an ask card:
+    ask True, ask_question, ask_default, ask_done (its ticket or group has landed); its subject keeps
+    its own card (a stuck ticket's buttons stay on that card)."""
     cards = []
     about = set()
     for name, p in snap.inbox.items():
@@ -271,6 +269,14 @@ def waiting_cards(snap, now):
         if page_subject_finished(snap, p):
             continue
         kind, subject = page_subject(snap, p)
+        if p.get("asked_by") == pagemod.MAIN:
+            row = {"ticket": snap.tickets, "group": snap.groups}.get(kind, {}).get(subject) or {}
+            cards.append({"kind": kind, "subject": subject, "page": name, "at": p.get("at"),
+                          "want": ASK_WANT + str(p.get("ask_question") or ""), "cat": None, "feedback": None,
+                          "text": "" if p.get("text") is None else str(p.get("text")), "ask": True,
+                          "ask_question": str(p.get("ask_question") or ""),
+                          "ask_default": str(p.get("ask_default") or ""), "ask_done": row.get("state") == "landed"})
+            continue
         about.add((kind, subject))
         cat, feedback = card_details(snap, kind, subject)
         card = {"kind": kind, "subject": subject, "page": name, "at": p.get("at"),
@@ -328,6 +334,33 @@ def waiting_cards(snap, now):
 def user_waiting_cards(snap, now):
     """Cards in `waiting_cards(snap, now)` addressed to the user (excludes audience == 'main')."""
     return [c for c in waiting_cards(snap, now) if c.get("audience") != "main"]
+
+
+def answered_for_you(snap, users=()):
+    """The 代你答的 list (#92): one dict (page, question, action, why, by, at) per acked decision page
+    with an `answer` whose `by` is not the user (`user` or a board.allowed_users entry, case and
+    surrounding spaces ignored), leaving out pages for the main session (audience main); newest
+    acked_at first (ties: page name descending, an unreadable time last), at most ANSWERED_MAX."""
+    mine = set(str(u).strip().lower() for u in users if isinstance(u, str))
+    out = []
+    for name, p in snap.inbox.items():
+        answer = p.get("answer") if isinstance(p, dict) else None
+        if (not isinstance(answer, dict) or p.get("kind") != "decision" or p.get("acked") is not True
+                or p.get("audience") == pagemod.MAIN):
+            continue
+        by = str(answer.get("by") or "").strip()
+        if by == "user" or by.lower() in mine:
+            continue
+        question = p.get("ask_question")
+        if not (isinstance(question, str) and question):
+            question = p.get("question")
+        if not (isinstance(question, str) and question):
+            question = _clip(p.get("text"), ANSWERED_TEXT_MAX)
+        out.append({"page": name, "question": question, "action": answer.get("action"),
+                    "why": answer.get("why"), "by": answer.get("by"), "at": p.get("acked_at")})
+    out.sort(key=lambda r: r["page"], reverse=True)
+    out.sort(key=lambda r: (pool_seconds(r["at"]) is None, -(pool_seconds(r["at"]) or 0)))
+    return out[:ANSWERED_MAX]
 
 
 def decide_default(snap, query, now):
@@ -663,8 +696,15 @@ def live_idle_reason(cfg, snap, now):
     return "dispatch", "沒有在跑的;controller 下一輪就會接手。"
 
 
+ASK_WANT = "主線問你:"
+ASK_DEFAULT = "建議:"
+ASK_PROCEEDS = "不等你回:工作照建議先做下去。"
+ASK_DONE = "已照建議做完(已落地);改成會當作新的改動。"
+ANSWERED_MAX = 20           # entries in 代你答的
+ANSWERED_TEXT_MAX = 300     # a 代你答的 entry's text when its page has no question
 ACT_LABELS = {"revise": "照我的話改", "retry": "再試一次", "cancel": "取消", "approve": "核准(只在主線 CLI)", "group-ready": "帶著我的話重驗",
-              "group-cancel": "取消這組", "rerun": "環境修好了,重跑", "release": "重跑發版", "ack": "知道了"}
+              "group-cancel": "取消這組", "rerun": "環境修好了,重跑", "release": "重跑發版", "ack": "知道了",
+              "accept": "照建議", "change": "改成"}
 MANUAL_READY_LABEL = "看過了,落地"   # group-ready on a group waiting for the manual check (#45): it lands, no re-verify
 
 
@@ -681,7 +721,10 @@ NOTE_ACTIONS = ("revise", "retry", "cancel", "group-ready", "group-cancel", "rer
 
 def card_actions(snap, c):
     """The button values a card offers, in order: by the card's kind and its subject's state, then ack
-    when the card has a page. A quota card has none."""
+    when the card has a page. A quota card has none; a question of the main session (an ask card) has
+    only its two answers, accept and change."""
+    if c.get("ask"):
+        return ["accept", "change"]
     if c["kind"] == "quota":
         return []
     out = []
@@ -1890,7 +1933,7 @@ def status_summary(cfg, snap, now):
                        "last_regression": g.get("last_regression"), "category": group_category(snap, g),
                        "waiting": waiting_view(g.get("waiting"), now)})
     return {"project": cfg.name, "now": clock(now), "phase": phasemod.current(cfg, snap),
-            "aggressive_parallel": aggressive_parallel_now(cfg), "metrics": metrics(snap),
+            "aggressive_parallel": aggressive_parallel_now(cfg), "metrics": metrics(snap, now),
             "tickets": {"total": len(tickets), "by_state": by_state, "rows": tickets},
             "groups": groups, "waiting": len(user_waiting_cards(snap, now))}
 

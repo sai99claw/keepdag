@@ -406,7 +406,7 @@ class BoardWaitingCount(LoopCase):
 
     def test_waiting_skips_created_pages(self):
         import board
-        self.assertEqual(board.metrics(self.snap())["waiting"], "2 頁 + 1 張卡住")
+        self.assertEqual(board.metrics(self.snap())["waiting"], "3 件")
 
     def test_waiting_counts_only_user_decide_pages(self):
         import board
@@ -427,11 +427,11 @@ class BoardWaitingCount(LoopCase):
             "groups": {"g1": {"id": "g1", "state": "cancelled"}},
             "inbox": inbox, "lessons": {}, "memory_state": {},
         })
-        self.assertEqual(board.metrics(snap)["waiting"], "2 頁 + 1 張卡住")
+        self.assertEqual(board.metrics(snap)["waiting"], "2 件")
 
     def test_card_note_says_created_is_left_out(self):
         import board
-        self.assertIn("未讀頁(created 除外)+ 卡住的票", board.render_metrics(self.snap()))
+        self.assertIn("要你判的卡片數,與分頁標題相同", board.render_metrics(self.snap()))
 
 
 class BoardInboxUnread(LoopCase):
