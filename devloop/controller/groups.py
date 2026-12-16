@@ -4,12 +4,13 @@ and the one write every group state change goes through (set_group)."""
 import os
 import sys
 
-from core import cases, chain, merging, mergegate, osx, pages, ticketlock
+from core import cases, chain, merged, merging, mergegate, osx, pages, ticketlock
 from core.gitx import Git
 from core.pool import GROUP_STATES, close_pages, event, page_in, set_group_state
 
 from .common import LOST
 from .idle import ready_waits
+from .landing import merged_members, missing_event
 from .regression import with_flaky
 
 
@@ -304,7 +305,12 @@ class GroupsMixin:
                 g["members"] = [m for m in g["members"] if m != i]
                 event(g, "member #%s left: it cannot start in %s" % (i, gid))
             states = [(tx.data.tickets.get(i) or {}).get("state") for i in g["members"]]
-            if "merged" in states:
+            head = self.repo.sha("refs/heads/" + g["branch"]) if "merged" in states and g.get("branch") else None
+            lost = merged.missing(self.repo, merged_members(tx.data.tickets, g), head) if head else []
+            if lost:                            # #93: a merged member's code is not on the branch
+                set_group_state(g, "stuck")
+                why = missing_event(g["branch"], head, lost)
+            elif "merged" in states:
                 set_group_state(g, "pr")
                 why = "all tickets merged or stuck: PR ready"
             elif states:
@@ -320,6 +326,8 @@ class GroupsMixin:
                 event(g, "merge_wait dropped: no ticket of the group is left to start (F-04)")
             event(g, why)
             tx.put_group(g)
+            if lost:                            # same commit as the stuck write (audit F3)
+                self.missing_page(tx, gid, g["branch"], head, lost)
             for i in left:                      # their pages are in this same commit (audit F3)
                 w = ", ".join(ready_waits(tx.data, i, g, self.main_wait)) or "nothing found"
                 page_in(

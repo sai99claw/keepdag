@@ -37,7 +37,7 @@ sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "scripts")]
 
 import project_config  # noqa: E402
 import testiface  # noqa: E402  the operational tests keys (#76)
-from core import accounts, agents, availability, cases, codemap, config, cooldown, home_version, osx, phase, rehearse, runnable, sandbox, userdir  # noqa: E402
+from core import accounts, agents, availability, cases, codemap, config, cooldown, home_version, merged, osx, phase, rehearse, runnable, sandbox, userdir  # noqa: E402
 from core.gitx import Git  # noqa: E402
 from core import chain  # noqa: E402
 from core.pool import Pool  # noqa: E402
@@ -580,6 +580,40 @@ def guide_rows(root, guide, files):
     return rows
 
 
+def landed_rows(root):
+    """#93: one row on whether every landed ticket's code is in main (core/merged.landed_losses:
+    its merged_sha, else its t/<N> head, reachable from main): a warning naming each one that is
+    not (it takes a new ticket, not a repair, so it is not an error), else an info row with how
+    many were checked; either names the landed tickets with neither sha. None when the config or
+    the pool cannot be read or no ticket is landed."""
+    try:
+        cfg = config.Config(root)
+    except osx.OSFailure:
+        return []
+    snap = _pool_snap(cfg)
+    if snap is None:
+        return []
+    repo = Git(root)
+    main_sha = repo.sha(cfg.main_branch)
+    tickets = list(snap.tickets.values())
+    if not main_sha or not any(t.get("state") == "landed" for t in tickets):
+        return []
+    lost, unknown, checked = merged.landed_losses(repo, tickets, main_sha)
+    main = cfg.main_branch
+    rest = ""
+    if unknown:
+        more = " and %d more" % (len(unknown) - SHOWN_GROUPS) if len(unknown) > SHOWN_GROUPS else ""
+        rest = "; not checkable (no merged_sha, no t/<N>): %s%s" % (
+            ", ".join("#%s" % i for i in unknown[:SHOWN_GROUPS]), more)
+    if lost:
+        named = ", ".join("#%s (%s %s)" % (i, where, sha)
+                          for i, sha, where in lost)
+        return [("warning", "landed tickets whose code is not in %s: %s%s" % (main, named, rest),
+                 "each listed sha holds code that never reached %s: bring it back with a new ticket "
+                 "(actl new --request \"...\")" % main)]
+    return [("info", "landed tickets in %s: %d checked%s" % (main, checked, rest), None)]
+
+
 def main(argv):
     if argv not in ([], ["--rehearse"]):
         sys.stderr.write("usage: actl doctor [--rehearse]\n")
@@ -597,6 +631,7 @@ def main(argv):
     code = project_config.print_rows(rows + agent_rows(root, rows, os.environ.get("PATH", ""))
                                      + sandbox_rows(root, os.environ.get("PATH", "")) + phase_rows(root)
                                      + legacy_name_rows(root) + groups_rows(root) + chain_rows(root) + runnable_rows(root)
+                                     + landed_rows(root)
                                      + context_rows(root)
                                      + (availability_rows(root, probed) if probed else [])
                                      + (login_probe_rows(root, probed) if probed else [])
