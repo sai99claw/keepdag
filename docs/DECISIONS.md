@@ -841,3 +841,11 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 1. 範圍:#93 #92 #91 #90 #47 #48 全部開票，由 Fable 規劃根因、拆票與群組順序(plan5.md),主線照它 `actl new` 與 `actl dag chain --set`。
 2. 階段:2026-12-16 phase iterate -> explore (actl phase set): owner (2026-12-16): fix issues #93 #92 #91 #90 #47 #48 through KeepDAG's own loop in explore; one full regression at the end on a cloud VM。explore 不寫驗收案例、各組不跑回歸、不發版;做完後主線在雲端虛擬機跑一次全套，紅了再開票修。
 3. 修復票池(D-146,實測):本機沒有 `pools/agent-control`,從 origin `pool/keepdag` clone 回來;裡面 g34–g37 停在 11-29(int 分支已不在),其工作已在 D-107 第 2、3 點直接合進 main。g36、g37 用 `actl tickets cancel`,g34、g35(pr,無指令可取消)用 devloop 自己的 `core.pool` 狀態函式標成 cancelled,事件寫明原因。g36/g37 的取消理由誤寫成 D-110,應為 D-107。之後 `actl doctor` 無 error。
+4. 裁示(2026-12-16,計畫 plan5b,13 個請求分 A–E 組，加 R16):
+   - A 組(#93 兩張、#90 額度記錄)用 iterate 跑，落地後切回 explore;A 組照常發版(使用者選「讓它發版」)。
+   - #92 提問，使用者原話:「不擋只顯示 如果我沒有回 就照建議跑下去 我完成以後才回的話 就當作改動改掉」。
+   - #90 停滯判定：預設開，600 秒，所有專案適用。
+   - #47:負載下每個目標 200 次以上 0 失敗，就附數字結案;之後再紅另開 issue。
+   - #48:分段發版指令失敗時停下、不退回;每日上限 KeepDAG 自己不設;預設沙箱照設計，缺工具時發 env 頁說明。
+   - #48 的 user_gate、flaky_gate、daily_cap:使用者原話「再review一次這些關卡 有沒有意義 會引入不需要的複雜度嗎?」;Fable 重審後建議三個都不做，使用者選「三個都不做」。R16 刪掉這三個沒人讀的開關，README 寫明各由哪個現有機制涵蓋。
+   - tabby_pool 那半(#93 補回 #786 #795 #796、#90 帳號列帶 measured_at)由主線轉告 T,在 T 自己的專案開票。
