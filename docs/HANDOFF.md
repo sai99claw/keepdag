@@ -1051,3 +1051,12 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - KeepDAG 自己設了 1.5:開發 session 用 testiface 跑未巢狀的 quick/run/full,機器忙時會先等(最多 slot_wait_seconds)。直接跑 `scripts/adapter-unittest.py full` 只登記、不等。
 - 沒修，記著:T31 另有寫死的 20 s 觀察窗;`time_use` 的 verifier 時間與 quota 等待重疊時重複計算;案例關卡的 stuck 文字沒寫時間去向，且說「under 2 s」實際門檻是 1 s;發版等平靜的 `calm_until` 只在 controller 有在跑時才會到期。
 - #47 的 T138、T118、T54 item 4/5、T150:推論是同一把鎖的問題，沒有個別量測;再紅就看新的卡住文字。
+
+## 2026-12-17 第五波(#93 #92 #91 #90 #48 #47)直接模式合入並上線
+- main = 6197a7f3,已推;六張 issue 都結了。細節在 D-153 第 3 點。
+- 新用法:主線要問使用者，用 `actl tickets ask --question … --default …`(不擋);回頁、ready、cancel、approve 都要帶 `--by main-session`。
+- 階段仍是 iterate(D-152 切的;D-153 後沒有再切)。
+- 待辦 / 注意:
+  - CI 沒設 `KEEPDAG_CODE_ROOT`,有一類環境外漏的測試錯誤 CI 抓不到。本機跑全套要照 adapter 的跑法，設 KEEPDAG_ROOT 與 KEEPDAG_CODE_ROOT。
+  - 雲端驗證那條實際跑在本機;下次要真的雲端虛擬機，要先確認 remote isolation 能用。
+  - g36/g37 取消理由寫成 D-110,應為 D-107(D-152 已記)。

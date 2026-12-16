@@ -854,3 +854,9 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 使用者原話:「這邊的所有工作 改成由claude 自主運作 不要keepdag」、「都跑完之後再跑驗證 再上線」。
 1. 停掉開題批次(R13、R10、R16 尚未開成票),g38–g47(#235–#244)取消，票的內容留作規格;R13、R10、R16 照 plan5b 文字，R4 等 Fable 依開題者的實測重定(開題者量到 claude 的 log 只在結束時寫一次，健康的 run 常 10 分鐘以上沒輸出，最長 1488 s;600 s 會誤停)。
 2. 做法同 D-151 的直接模式:Claude 子代理在各自 worktree 實作，只跑相關測試;主線依檔案衝突分批整合;全部整合後跑一次全套，綠了才 fast-forward 推 main。D-152 的 explore／iterate 階段安排不再適用。
+3. 補記(2026-12-17)落地結果:main = 6197a7f3,#93 #92 #91 #90 #48 #47 已結。
+   - 實測:全套驗證 a153d576(adapter full 3527 個，2 個跳過——沒裝 pytest、bwrap;`tests/` 213 OK)只紅 `test_legacy_env` 兩條。原因是測試沿用外面的 `KEEPDAG_CODE_ROOT`,testiface 於是跑到被測樹而不是假專案;CI 沒設這個變數所以沒抓到。6197a7f3 只改這個測試檔(拿掉繼承的 KEEPDAG_ROOT/KEEPDAG_CODE_ROOT),同樣環境經 adapter 重跑 5/5 綠。
+   - 推論，未證實：雲端 agent(isolation remote)實際跑在本機 macOS,不是雲端虛擬機。
+   - 不寫停滯判定(D-152 的「預設開 600 秒」作廢):使用者裁示「給FABLE 想」,Fable 依開題者的實測(claude log 只在結束時寫一次)改成：額度轉手時重設計時、issuer 傳外層時限、逾時訊息列出還在跑的程序。
+   - 實測 #47:T138、T118、T54 item4/5 在 wave5 負載下各 400 次，失敗 0,沒改程式;結案留言附數字。推論(沒有量修前):46529dc8 的 devloop-repo.lock 可能是它們消失的原因。
+   - `--by` 改成必填:ack、ready、cancel、rerun、release、approve,以及 `ticket_creator --page`。已轉告 T。
