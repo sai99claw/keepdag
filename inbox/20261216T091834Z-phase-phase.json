@@ -1,0 +1,8 @@
+{
+  "kind": "phase",
+  "ref": "phase",
+  "text": "phase changed from iterate to explore: owner (2026-12-16): fix issues #93 #92 #91 #90 #47 #48 through KeepDAG's own loop in explore; one full regression at the end on a cloud VM",
+  "at": "2026-12-16T09:18:34Z",
+  "acked": false,
+  "by": "main-session"
+}
