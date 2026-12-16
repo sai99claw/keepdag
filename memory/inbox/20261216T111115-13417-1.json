@@ -1,0 +1,7 @@
+{
+  "layer": "project",
+  "name": "project",
+  "text": "A page row that carries any of pages.KEYS (question, options, recommendation) goes through pages.fit() in page_in, which fills in the subject's default options; store free-form question text under other keys.",
+  "source": "request (opener)",
+  "at": "2026-12-16T11:11:13Z"
+}

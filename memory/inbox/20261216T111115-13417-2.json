@@ -1,0 +1,7 @@
+{
+  "layer": "role",
+  "name": "creator",
+  "text": "When a ticket makes a CLI flag required, sweep every test that calls the command without it (including through per-file helpers and subprocess wrappers) before sizing the ticket; here that was about 118 cases in 25 files.",
+  "source": "request (opener)",
+  "at": "2026-12-16T11:11:13Z"
+}
