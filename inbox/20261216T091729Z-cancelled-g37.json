@@ -1,0 +1,7 @@
+{
+  "kind": "cancelled",
+  "ref": "g37",
+  "text": "group g37 cancelled by main-session (already merged into main directly on 2026-11-30 (DECISIONS D-110 items 2-3, HANDOFF 'main = 55d545f'); the pool was never updated); cancelled tickets: #232",
+  "at": "2026-12-16T09:17:29Z",
+  "acked": false
+}
