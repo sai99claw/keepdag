@@ -507,7 +507,7 @@ def chain_order(cfg, role, effort, first=0, rows=None):
 
 def start(cfg, role, prompt, cwd, run_dir, timeout, extra_env=None, effort=None, round_no=None,
           chain_role=None, on_quota=None, first=0, before_spawn=None, wait_check=None, handoff_after=None,
-          limit_name=None, quota_waits_only=False):
+          limit_name=None, quota_waits_only=False, rules=None):
     """Start an agent without waiting. Returns a Pending. `chain_role` picks the commands when
     they differ from the role's (a simple ticket's worker uses "worker_simple"). `first` starts
     the chain at that index; a quota wait then restarts from that command too.
@@ -541,10 +541,13 @@ def start(cfg, role, prompt, cwd, run_dir, timeout, extra_env=None, effort=None,
 
     A prompt holding CODE_MAP_MARK gets the code map of `cwd`, built now into
     <run_dir>/code-map.md (D-115); a failed build names why there is none and the run starts. A
-    prompt holding TEST_GUIDE_MARK gets the project's test guide read from `cwd` (#72), or nothing."""
+    prompt holding TEST_GUIDE_MARK gets the project's test guide read from `cwd` (#72), or nothing.
+
+    `rules`: the phase's rules in force (core/phase.rules); core/sandbox.py reads them for the
+    mode of an unset devloop.sandbox (the stable phase runs it as "auto"). None = no phase default."""
     osx.makedirs(run_dir)
-    # devloop.sandbox on but unusable (#44): refuse before waiting for a slot or starting anything
-    sandbox.resolve(cfg, path=os.environ.get("PATH"))
+    # the sandbox on but unusable (#44): refuse before waiting for a slot or starting anything
+    sandbox.resolve(cfg, path=os.environ.get("PATH"), rules=rules)
     if CODE_MAP_MARK in prompt:
         prompt = prompt.replace(CODE_MAP_MARK, codemap.for_run(cfg, cwd, run_dir))
     if TEST_GUIDE_MARK in prompt:
@@ -562,7 +565,7 @@ def start(cfg, role, prompt, cwd, run_dir, timeout, extra_env=None, effort=None,
                 on_quota=on_quota, chain_role=chain_role, ticket=extra.get("DEVLOOP_TICKET"),
                 group=extra.get("DEVLOOP_GROUP"), first=first, before_spawn=before_spawn, effort=effort,
                 wait_check=wait_check, handoff_after=handoff_after, indexes=[i for i, _ in order],
-                delegate=delegate, limit_name=limit_name, quota_waits_only=quota_waits_only)
+                delegate=delegate, limit_name=limit_name, quota_waits_only=quota_waits_only, rules=rules)
     p.probed = probed
     first_prompt = p.prompt_for(order[0][1] if order else None)
     osx.atomic_write(os.path.join(run_dir, "prompt.md"), first_prompt)
@@ -600,10 +603,11 @@ class Pending:
     def __init__(self, role, chain, prompt, cwd, env, run_dir, result_path, timeout, round_no, cfg=None,
                  on_quota=None, chain_role=None, ticket=None, group=None, first=0, before_spawn=None,
                  effort=None, wait_check=None, handoff_after=None, indexes=None, delegate=None,
-                 limit_name=None, quota_waits_only=False):
+                 limit_name=None, quota_waits_only=False, rules=None):
         self.role, self.chain, self.prompt, self.cwd, self.env = role, chain, prompt, cwd, env
         self.run_dir, self.result_path, self.timeout, self.round_no = run_dir, result_path, timeout, round_no
         self.cfg = cfg
+        self.rules = rules       # the phase's rules: the sandbox mode of every command start
         self.on_quota = on_quota
         self.before_spawn = before_spawn
         self.wait_check = wait_check
@@ -805,7 +809,7 @@ class Pending:
                 if account is not None and accounts.find_cli(
                         account.split("/")[0], (os.environ if run_env is None else run_env).get("PATH", "")) is None:
                     raise osx.OSFailure("%s is not on PATH" % account.split("/")[0])
-                boxed = sandbox.wrap_for(self.cfg, argv, self.cwd, self.run_dir, run_env)
+                boxed = sandbox.wrap_for(self.cfg, argv, self.cwd, self.run_dir, run_env, rules=self.rules)
                 self.proc = osx.spawn(boxed, cwd=self.cwd, env=run_env,
                                       log_path=self.log, stdin_text=prompt)
             except (osx.CwdMissing, sandbox.Unavailable):

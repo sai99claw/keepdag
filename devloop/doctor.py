@@ -135,13 +135,14 @@ def agent_rows(root, rows, path):
 
 
 def sandbox_rows(root, path=None, platform=None):
-    """One row: devloop.sandbox and whether its program is on PATH string `path` (#44); none
-    when the config cannot be read (agent_rows reports that)."""
+    """One row: the sandbox mode in force (devloop.sandbox, or the phase's default) and whether its
+    program is on PATH string `path` (#44); none when the config cannot be read (agent_rows
+    reports that). The phase is read as phase_rows reads it."""
     try:
         cfg = config.Config(root)
     except osx.OSFailure:
         return []
-    return [sandbox.describe(cfg, path, platform)]
+    return [sandbox.describe(cfg, path, platform, rules=phase.rules(cfg, pool_snapshot(cfg)))]
 
 
 def context_rows(root):
@@ -272,13 +273,17 @@ def phase_rows(root):
         cfg = config.Config(root)
     except osx.OSFailure:
         return []
-    snap = None
-    if os.path.isdir(os.path.join(cfg.pool_path, ".git")):
-        try:
-            snap = Pool(cfg.pool_path, branch=cfg.pool_branch, remote=cfg.pool_remote).snapshot()
-        except osx.OSFailure:
-            snap = None
-    return [("info", "devloop.phase: " + phase.describe(cfg, snap), None)]
+    return [("info", "devloop.phase: " + phase.describe(cfg, pool_snapshot(cfg)), None)]
+
+
+def pool_snapshot(cfg):
+    """The pool's snapshot (built directly, as pool_rows does) when the pool exists, else None."""
+    if not os.path.isdir(os.path.join(cfg.pool_path, ".git")):
+        return None
+    try:
+        return Pool(cfg.pool_path, branch=cfg.pool_branch, remote=cfg.pool_remote).snapshot()
+    except osx.OSFailure:
+        return None
 
 
 def groups_rows(root):

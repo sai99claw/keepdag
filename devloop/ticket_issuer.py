@@ -2181,9 +2181,10 @@ class Issuer:
         first = 0
         if role == "worker":
             first, self.next_worker = self.next_worker, 0
-        # devloop.sandbox on but unusable (#44): an env page, never an unsandboxed agent
-        sandbox_check(self.cfg)
-        p = agents.start(self.cfg, role, agents.render(template, values), cwd, run_dir, timeout,
+        # the sandbox on but unusable (#44): an env page, never an unsandboxed agent
+        rules = self.rules()
+        sandbox_check(self.cfg, rules)
+        p = agents.start(self.cfg, role, agents.render(template, values), cwd, run_dir, timeout, rules=rules,
                          extra_env={"DEVLOOP_TICKET": self.id, "KEEPDAG_CODE_ROOT": cwd},
                          effort=t.get("effort") if role == "worker" else None, round_no=r,
                          chain_role=chain, on_quota=self.on_quota, first=first,
@@ -2825,10 +2826,11 @@ def _outcome(issuer):
         return 1
 
 
-def sandbox_check(cfg):
-    """Raise Stuck("env") when devloop.sandbox is on but cannot be used (#44)."""
+def sandbox_check(cfg, rules=None):
+    """Raise Stuck("env") when the sandbox (devloop.sandbox, or the phase's default under `rules`)
+    is on but cannot be used (#44)."""
     try:
-        sandbox.resolve(cfg)
+        sandbox.resolve(cfg, rules=rules)
     except sandbox.Unavailable as exc:
         raise Stuck("env", str(exc))
 

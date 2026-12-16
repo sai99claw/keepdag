@@ -34,7 +34,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import agents, osx, promptsize, ticketlock  # noqa: E402
+from core import agents, osx, phase, promptsize, ticketlock  # noqa: E402
 from core import cooldown, memory  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
 
@@ -75,13 +75,13 @@ class PromptTooLarge(Exception):
         self.record, self.role = record, role
 
 
-def _run(cfg, cur, role, prompt, cwd, run_dir, on_quota=None, check=None):
+def _run(cfg, cur, role, prompt, cwd, run_dir, on_quota=None, check=None, rules=None):
     """agents.run, but the Pending stays in `cur` while the agent runs so a signal can stop it.
     `on_quota` (quota_hook) makes a run whose last command hit the usage limit wait for the reset;
     a chain parked only by no_credit / needs_login records raises agents.LongWait instead (#49).
-    `check` is the Pending's wait_check (recorded_check)."""
+    `check` is the Pending's wait_check (recorded_check); `rules` the phase's rules (the sandbox)."""
     p = agents.start(cfg, role, prompt, cwd, run_dir, cfg.agent_timeout_seconds, on_quota=on_quota,
-                     wait_check=check, quota_waits_only=True)
+                     wait_check=check, quota_waits_only=True, rules=rules)
     cur[:] = [p]
     return p.finish()
 
@@ -202,8 +202,9 @@ def _keep(cfg, pool, layer, name, cur, costs, check=None):
         "memory": agents.MEMORY_MARK,
     }
     hook = quota_hook(pool, path, costs)
+    rules = phase.rules(cfg, snap)
     hand = _run(cfg, cur, "consolidator", agents.render("consolidator.md", values), pool.path, run_dir, hook,
-                check)
+                check, rules=rules)
     if hand.cost is not None:
         costs.append(hand.cost)
     cur.clear()
@@ -214,7 +215,8 @@ def _keep(cfg, pool, layer, name, cur, costs, check=None):
     discussion = None
     if cfg.unlimited_tokens and isinstance(text, str) and text.strip():
         try:
-            text, discussion, _, moved_from = discuss(cfg, pool, values, text, run_dir, costs, cur, hand, check)
+            text, discussion, _, moved_from = discuss(cfg, pool, values, text, run_dir, costs, cur, hand, check,
+                                                         rules=rules)
         except PromptTooLarge as exc:
             return too_large(pool, path, rows, costs, exc.record, exc.role)
     ok = isinstance(text, str) and text.strip()
@@ -286,7 +288,7 @@ def too_large(pool, path, rows, costs, record, role="consolidator"):
     return PROMPT_TOO_LARGE
 
 
-def discuss(cfg, pool, values, draft, run_dir, costs=None, cur=None, first=None, check=None):
+def discuss(cfg, pool, values, draft, run_dir, costs=None, cur=None, first=None, check=None, rules=None):
     """Unlimited-token mode (D-084 Q1): a second model reviews the draft; if it asks for
     changes, the consolidator writes the file once more with those notes. The exchange is kept
     in the pool under memory/discussions/. Returns (final text, discussion text, costs, the hand-in
@@ -298,7 +300,7 @@ def discuss(cfg, pool, values, draft, run_dir, costs=None, cur=None, first=None,
     peer_values = dict(values, draft=draft, result_path=os.path.join(peer_dir, "result.json"))
     hook = quota_hook(pool, values["path"], costs)
     review = _run(cfg, cur, "consolidator_peer", agents.render("consolidator_peer.md", peer_values),
-                  pool.path, peer_dir, hook, check)
+                  pool.path, peer_dir, hook, check, rules=rules)
     if review.cost is not None:
         costs.append(review.cost)
     cur.clear()
@@ -314,7 +316,7 @@ def discuss(cfg, pool, values, draft, run_dir, costs=None, cur=None, first=None,
                                 "Its notes:\n\n%s\n\nWrite the file again, taking the notes into account "
                                 "where they are right." % (draft, notes))
         hand = _run(cfg, cur, "consolidator", agents.render("consolidator.md", again), pool.path, again_dir,
-                    hook, check)
+                    hook, check, rules=rules)
         if hand.cost is not None:
             costs.append(hand.cost)
         cur.clear()

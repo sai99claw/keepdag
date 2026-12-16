@@ -82,7 +82,8 @@ class RegressionMixin:
         """Start auto_fixer for fix round `rnd` from `report_path`, with a fresh claim (#70) in its
         environment and on its job. It waits (fix_retry, the round not counted yet) while memory is
         short, while a restart on new code waits, and while an earlier fixer of the group still
-        holds the group's fixer lock (#70: one fixer per group), and while the project is not
+        holds the group's fixer lock (#70: one fixer per group), while the stable default sandbox
+        cannot be used (#48), and while the project is not
         runnable (D-146, F-09: a red regression collected then starts its round after the repair)."""
         if self.blocked_by:
             self.set_group(gid, "pr", "fix round %d waits: the project is not runnable (D-146)" % rnd,
@@ -92,6 +93,10 @@ class RegressionMixin:
         if avail is not None:                   # #145: the fix_retry path of advance_groups starts it later
             self.set_group(gid, "pr", "fix round %d waits: memory short (%.1f GiB available)" % (rnd, avail / GIB),
                            fix_retry=True, fix_report=report_path, fix_round=rnd - 1)
+            return
+        if self.sandbox_why is not None:        # #48: started once the sandbox can be used (fix_retry)
+            self.set_group(gid, "pr", "fix round %d waits: no agent can start (devloop.sandbox, see the env "
+                           "page sandbox)" % rnd, fix_retry=True, fix_report=report_path, fix_round=rnd - 1)
             return
         if self.restart_to is not None:         # #227: the restarted controller starts it (fix_retry)
             self.set_group(gid, "pr", "fix round %d waits: restart on KeepDAG %s"

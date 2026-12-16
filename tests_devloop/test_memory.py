@@ -1379,7 +1379,7 @@ class KeeperDiscussion(LoopCase):
         cfg = Config(self.proj)
         calls = []
 
-        def fake_run(cfg_, cur, role, prompt, cwd, run_dir, on_quota=None, check=None):
+        def fake_run(cfg_, cur, role, prompt, cwd, run_dir, on_quota=None, check=None, rules=None):
             calls.append((role, prompt))
             return hands[len(calls) - 1]
         with mock.patch.object(memory_keeper, "_run", fake_run):

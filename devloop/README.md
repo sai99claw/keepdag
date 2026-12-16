@@ -109,11 +109,13 @@ phase switch: no phase changes it. Not relaxed in any phase: hard_block,
 main only moving through the controller, web text being data.
 
 In stable (so far): every ticket gets the reviewer, not only `complexity: "complex"` ones
-(`reviewer_all`; the issuer reads it at each round start). Still to come, each a switch that stays
-off until it takes effect: the user's yes before a green group lands (`user_gate`), a staged
-release with rollback (`devloop.release_stages`), the sandbox on by default (`sandbox_default`), a
-flaky case's fix ticket landing before its group (`flaky_gate`) and a daily spending cap
-(`daily_cap`). Until then stable runs as iterate in every other respect.
+(`reviewer_all`; the issuer reads it at each round start), and agents run sandboxed when
+`devloop.sandbox` is unset (`sandbox_default`: null runs as `"auto"`; a missing sandbox program
+holds every agent start with one env page, see **Write sandbox**). Still to come, each a switch
+that stays off until it takes effect: the user's yes before a green group lands (`user_gate`), a
+staged release with rollback (`devloop.release_stages`), a flaky case's fix ticket landing before
+its group (`flaky_gate`) and a daily spending cap (`daily_cap`). Until then stable runs as iterate
+in every other respect.
 
 ## Doctor (`actl doctor`)
 
@@ -453,7 +455,7 @@ and the simple roles' model),
 `memory` (D-088 / D-109: the folder of the memory files; default `<root>/.devloop/memory`, a local git repository of its own; a relative path is against the project root, and a folder inside the project root that has no `.git` of its own is not used: devloop warns and uses the default; see Memory).
 The default `pool` is named after the project folder, so two projects whose folders share a name would share it; the first devloop command records the project root in `<pool>/.git/devloop-root` and a command from another root refuses the pool, naming both roots; give one project its own `pool` (`devloop.pool`). The default pool lies inside KeepDAG's checkout and is gitignored there, so `git clean -x` in KeepDAG deletes a pool that has no remote, with its tickets and memory; give the pool a remote or a folder outside KeepDAG (`actl doctor` warns).
 `accounts_dir` (#184: the accounts registry; null = `~/.keepdag/accounts`; an absolute path or one starting with `~/`, outside every repository; see Accounts and keys).
-`sandbox` (#44: null/`"off"` (default), `"auto"`, `"bwrap"` or `"sandbox-exec"`: agents write only their working directory, run dir, temp dir and account folder) and `sandbox_writable` (more writable paths, absolute or `~/...`; default `[]`); see Write sandbox.
+`sandbox` (#44: `"off"`, null (default: off, but `"auto"` in the stable phase, #48), `"auto"`, `"bwrap"` or `"sandbox-exec"`: agents write only their working directory, run dir, temp dir and account folder) and `sandbox_writable` (more writable paths, absolute or `~/...`; default `[]`); see Write sandbox.
 Tests run through the project's existing test interface (`tests.preflight`, optional `tests.quick`, `tests.run`, `tests.full`; `scripts/testiface.py`).
 `hard_block.paths` / `patterns`: a ticket whose own change touches them stops before merging (what it merged in from main does not count). The opener's prompt lists them; a ticket whose outline, test_plan or acceptance matches a pattern is opened only with `hard_block_approval` (why it needs the user's approval at merge), which the created page shows; the main session records that approval with `tickets.py approve N --page P`, which lets exactly the listed change merge. The stop's page and the ticket's `stuck.hard_block` list each hit path and each matching added line (file, text, patterns) and the fingerprint of the ticket's own change (sha256 over its inspected paths, added and removed lines), which a replay onto a newer target (D-098) does not change.
 
@@ -1700,7 +1702,7 @@ the section capped at 6000 characters. The full id list of each ticket, which th
 
 ## Write sandbox (`devloop.sandbox`, #44)
 
-Off by default. Without it nothing limits what a running agent writes outside its worktree:
+Off by default, except in the stable phase (below). Without it nothing limits what a running agent writes outside its worktree:
 `hard_block` only checks the diff before the merge, and the adapters turn the CLIs' own sandboxes
 off (codex `--sandbox danger-full-access`, agy `enableTerminalSandbox: false`). With
 `devloop.sandbox` on, every agent process devloop starts (worker, verifier, reviewer, fixer,
@@ -1720,13 +1722,32 @@ read the whole file system but write only to:
 The pool is not on the list: agents hand their results in through result.json and the scripts
 write the pool. Paths that do not exist when the agent starts are left out. The network is kept.
 
-Values: `null` or `"off"` (the default: the command is spawned exactly as before), `"bwrap"`,
-`"sandbox-exec"`, or `"auto"` (bwrap on Linux, sandbox-exec on macOS, refused elsewhere). When
-the sandbox is on and its program is not on PATH, no agent starts: the issuer stops the ticket
-with an `env` page, the auto_fixer reports an `env` page for the group, the opener and the
-memory keeper exit with the error. devloop never falls back to running unsandboxed. `actl doctor`
-prints one row with the setting and the program it found (`info: devloop.sandbox: auto -> bwrap
-(/usr/bin/bwrap)`), an error row when the program is missing.
+Values: `"off"` (the command is spawned exactly as before), `null` (the default: off in explore
+and iterate; in the stable phase it runs as `"auto"`, D-114), `"bwrap"`, `"sandbox-exec"`, or
+`"auto"` (bwrap on Linux, sandbox-exec on macOS, refused elsewhere). The mode is resolved only in
+`devloop/core/sandbox.py` (`mode_of(cfg, rules)`); every agent start passes the phase's rules.
+When the sandbox is on and its program is not on PATH, no agent starts. devloop never falls back
+to running unsandboxed. Every refusal names two ways out: the platform's fix (Linux: install
+bubblewrap; macOS: sandbox-exec ships at /usr/bin/sandbox-exec, put /usr/bin on PATH; bwrap that
+cannot make namespaces: allow unprivileged user namespaces) or `set devloop.sandbox to "off" in
+board/config.json`.
+
+- An explicit mode (`"auto"`, `"bwrap"`, `"sandbox-exec"`): the issuer stops the ticket with an
+  `env` page, the auto_fixer reports an `env` page for the group, the opener and the memory
+  keeper exit with the error.
+- The stable default (`null` in stable): the controller checks once per tick (board/config.json
+  read again, so a switch to `"off"` counts at the next tick) and, while the program is missing,
+  starts no issuer, fixer, merge step or memory keeper (running work finishes; a fix round that
+  comes due waits with `fix_retry`; a verified group still lands). It writes one `env` page with
+  ref `sandbox` when the hold begins (none while an unread one is in the inbox, none more while
+  the hold lasts, read or not); once the program is there or the key is `"off"` the unread page
+  closes itself and work starts at that tick. A run without `--forever` that ends held exits 3.
+  `actl new` and the release-red opener refuse through agents.start with the same text.
+
+`actl doctor` prints one row with the mode in force and the program it found (`info:
+devloop.sandbox: auto -> bwrap (/usr/bin/bwrap)`; in stable with the key unset `unset -> auto
+(stable phase) -> bwrap (...)`), an error row naming both ways out when the program is missing
+(the phase is read as the phase row reads it).
 
 Platform notes:
 - Linux: `bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --bind <p> <p> ... -- <command>`

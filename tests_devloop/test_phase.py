@@ -23,12 +23,14 @@ class PhaseRules(unittest.TestCase):
                         and it.release_auto)
         self.assertFalse(ex.verifier or ex.reviewer or ex.regression or ex.fixer or ex.consolidate
                          or ex.release_auto)
-        self.assertEqual(st._replace(phase="iterate", reviewer_all=False), it,
-                         "stable is iterate plus reviewer_all so far")
+        self.assertEqual(st._replace(phase="iterate", reviewer_all=False, sandbox_default=False), it,
+                         "stable is iterate plus reviewer_all and sandbox_default so far")
         self.assertEqual(st.phase, "stable")
         self.assertTrue(st.reviewer_all)
         self.assertFalse(it.reviewer_all or ex.reviewer_all)
-        for name in ("user_gate", "sandbox_default", "flaky_gate", "daily_cap"):
+        self.assertTrue(st.sandbox_default and phase.STABLE.sandbox_default)
+        self.assertFalse(phase.ITERATE.sandbox_default or phase.EXPLORE.sandbox_default)
+        for name in ("user_gate", "flaky_gate", "daily_cap"):
             self.assertFalse(getattr(st, name), name + " does not take effect yet, so it stays off")
 
     def test_pool_record_wins_over_the_config_default(self):
@@ -36,6 +38,38 @@ class PhaseRules(unittest.TestCase):
         self.assertEqual(phase.current(self.cfg("iterate"), snap), "explore")
         self.assertEqual(phase.current(self.cfg("stable"), types.SimpleNamespace(raw={"phase": {}})), "stable")
         self.assertEqual(phase.current(self.cfg("stable"), types.SimpleNamespace(raw={})), "stable")
+
+
+class PhaseSandbox(unittest.TestCase):
+    """#48: every agent start hands the phase's rules to core/sandbox.py."""
+
+    def test_every_agents_start_passes_rules(self):
+        import ast
+        loop = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "devloop")
+        calls = []
+        for name in sorted(os.listdir(loop)):
+            if not name.endswith(".py"):
+                continue
+            with open(os.path.join(loop, name)) as fh:
+                tree = ast.parse(fh.read(), name)
+            for node in ast.walk(tree):
+                f = getattr(node, "func", None)
+                if (isinstance(node, ast.Call) and isinstance(f, ast.Attribute) and f.attr == "start"
+                        and isinstance(f.value, ast.Name) and f.value.id == "agents"):
+                    calls.append((name, node.lineno, any(k.arg == "rules" for k in node.keywords)))
+        self.assertGreaterEqual(len(calls), 6, calls)
+        self.assertEqual([c for c in calls if not c[2]], [], "agents.start without rules=")
+
+    def test_issuer_sandbox_check_uses_the_rules(self):
+        import ticket_issuer
+        cfg = types.SimpleNamespace(values={})
+        with mock.patch("core.sandbox.find_tool", return_value=None):
+            ticket_issuer.sandbox_check(cfg)
+            ticket_issuer.sandbox_check(cfg, phase.ITERATE)
+            with self.assertRaises(ticket_issuer.Stuck) as ctx:
+                ticket_issuer.sandbox_check(cfg, phase.STABLE)
+        self.assertEqual(ctx.exception.reason, "env")
+        self.assertIn('set devloop.sandbox to "off" in board/config.json', ctx.exception.text)
 
 
 class PhaseLoop(LoopCase):
