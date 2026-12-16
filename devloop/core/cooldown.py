@@ -7,8 +7,8 @@ The file is $KEEPDAG_COOLDOWN_FILE, else ~/.keepdag/cooldown.json (core/userdir:
 from the user database, never $HOME, as for the accounts registry):
 {"version": 1, "commands": {<key>: {"state": "quota", "until", "since", "text", "project", "role"}}};
 a quota record of a wrapper whose message named its members ("<member>: ..." lines, agents.member_of)
-also lists them in "members", so an availability probe (core/availability.py) that reports one of
-them usable finds the wrapper's record.
+also lists them in "members" (informational: since issue #90 no availability probe row clears a quota
+record through it, core/availability.py).
 A command's key is the program's basename plus its --model value ("claude opus"): one program and
 model share one record across roles, efforts and projects.
 

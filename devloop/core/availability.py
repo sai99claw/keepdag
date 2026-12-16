@@ -7,7 +7,8 @@ at most PROBE_TIMEOUT seconds, and reads one JSON object from its stdout:
 
     {"rows": [{"account": "<adapter account id>", "usable": true, "resets_at": "<iso>" | null},
               {"member": "<wrapper member name>", "usable": true},
-              {"command": "<cooldown record key>", "usable": false, "resets_at": "..."},
+              {"command": "<cooldown record key>", "usable": false, "resets_at": "...",
+               "measured_at": "<iso with offset>"},
               ...]}
 
 Each row names one thing by exactly one of "account" (an adapter account id such as "claude/a1",
@@ -16,15 +17,25 @@ agents.member_of) or "command" (a cooldown record key as `actl tickets` lists it
 or false; "resets_at" and every other field are informational. devloop knows no service: where the
 numbers come from (and any secret needed to read them) stays in the project's command.
 
-A row with "usable": true drops the matching records (cooldown.drop), so the next start tries them:
+A command row also carries "measured_at": "<ISO 8601 with a UTC offset, to the second>", the time
+the project's service started asking that account's source (issue #90).
+
+A row with "usable": true drops the matching records (cooldown.drop), so the next start tries them.
+A quota record is dropped only by a usable "command" row whose value is the record's key exactly and
+whose "measured_at" is later than the record's "since": the probe measured that model after the hit.
+Account and member rows, rows without a readable "measured_at" and rows for another model clear no
+quota record. A no_credit or needs_login record needs a human (a probe that sees quota proves neither
+credit nor a login), so it is dropped only when the row also says "state": "ok":
 - account: that account's records (its key "<id>" or "<id> <model>");
-- member: the records under the member's name, records whose "member" is it, and wrapper quota
-  records whose "members" (or, for older records, whose text's member lines) name it;
+- member: the records under the member's name, records whose "member" is it, and records whose
+  "members" (or, for older records, whose text's member lines) name it;
 - command: the record under that key.
-Only quota records are dropped by "usable": true alone. A no_credit or needs_login record needs a
-human (a probe that sees quota proves neither credit nor a login), so it is dropped only when the row
-also says "state": "ok". A record written after the probe ran (its "since" later than the probe's
-time) is newer evidence and stays. Rows with "usable": false change nothing.
+For those two states a record written after the probe ran (its "since" later than the probe's time)
+is newer evidence and stays. A "usable": false command row whose value is a chain member's cooldown
+key skips that member for that chain start (row_block; nothing is stored, the next probe decides
+again); when every member is blocked by a row or a record the run waits as for cooling commands
+(until the row's "resets_at", else devloop.quota_retry_seconds). Other "usable": false rows change
+nothing.
 
 The result is cached machine-wide in <machine folder>/availability.json under the project root and
 the command string, for devloop.availability_ttl_seconds (default 300): a burst of dispatches runs
@@ -34,6 +45,7 @@ malformed probe is cached too (so it costs one PROBE_TIMEOUT per TTL), prints on
 when it runs and changes nothing: dispatch goes on with the stored records.
 """
 
+import datetime
 import fcntl
 import hashlib
 import json
@@ -149,12 +161,32 @@ def _members(rec):
     return set(filter(None, (member_of(line) for line in str(rec.get("text") or "").splitlines())))
 
 
+def iso_epoch(value):
+    """The epoch of an ISO 8601 string with a UTC offset ("+HH:MM", "-HH:MM" or a trailing "Z"),
+    else None (no offset, unparsable, not a string)."""
+    if not isinstance(value, str):
+        return None
+    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        when = datetime.datetime.fromisoformat(text)
+    except (ValueError, TypeError):
+        return None
+    if when.utcoffset() is None:
+        return None
+    return when.timestamp()
+
+
 def matches(row, key, rec, at):
-    """Whether usable `row` (probe run at epoch `at`) drops record `rec` stored under `key`."""
+    """Whether usable `row` (probe run at epoch `at`) drops record `rec` stored under `key`. A quota
+    record only by a command row of exactly `key` whose measured_at is later than the record's since."""
     state = rec.get("state")
     if state not in ("quota", "no_credit", "needs_login") or row.get("usable") is not True:
         return False
-    if state != "quota" and row.get("state") != "ok":
+    if state == "quota":
+        measured, since = iso_epoch(row.get("measured_at")), cooldown.epoch(rec.get("since"))
+        return (isinstance(row.get("command"), str) and row["command"] == key
+                and measured is not None and since is not None and measured > since)
+    if row.get("state") != "ok":
         return False
     since = cooldown.epoch(rec.get("since"))
     if since is not None and at is not None and since > at:
@@ -313,6 +345,20 @@ def rows_of(probed):
     if probed is None or probed[1] is not None or not isinstance(probed[0], list):
         return None
     return probed[0]
+
+
+def row_block(rows, argv, now, retry_seconds):
+    """The quota-shaped record a "usable": false command row of exactly argv's cooldown key makes
+    for this chain start (until its readable resets_at when later than `now`, else now +
+    retry_seconds; "probe" True; nothing is stored), else None."""
+    name = cooldown.key(argv)
+    for row in rows or []:
+        if row.get("usable") is False and isinstance(row.get("command"), str) and row["command"] == name:
+            reset = iso_epoch(row.get("resets_at"))
+            until = reset if reset is not None and reset > now else now + retry_seconds
+            return {"state": "quota", "until": time.strftime(cooldown.FMT, time.gmtime(math.ceil(until))),
+                    "since": None, "text": "devloop.availability: command %s is not usable" % name, "probe": True}
+    return None
 
 
 def score_of(row):

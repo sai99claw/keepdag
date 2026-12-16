@@ -1893,25 +1893,40 @@ Platform notes:
   {"rows": [
     {"account": "claude/a1", "usable": true,  "resets_at": null},
     {"member": "agy:acct1:pro", "usable": true},
-    {"command": "rotate.sh large", "usable": false, "resets_at": "2026-12-04T08:36:00Z"}
+    {"command": "rotate.sh large", "usable": false, "resets_at": "2026-12-04T08:36:00Z",
+     "measured_at": "2026-12-04T07:10:12+08:00"}
   ]}
   ```
 
   Each row names exactly one of `account` (an adapter account id), `member` (a wrapper member as its
   `<member>: ...` lines name it) or `command` (a cooldown record key, as `actl tickets` lists it),
-  and `usable` (true or false); `score` orders an entry's members (below); `resets_at` and any
-  other field are informational. Rows that do not fit are skipped. devloop knows no service: the
+  and `usable` (true or false); `score` orders an entry's members (below); a `usable` false
+  `command` row's `resets_at` bounds its skip (below); `measured_at` (ISO 8601 with a UTC offset,
+  `+HH:MM` or `Z`, to the second) is the time the project's service started asking that account's
+  source, and without it a row clears no quota record (#90); any other field is informational.
+  Rows that do not fit are skipped. devloop knows no service: the
   command turns whatever the project reads (a local quota endpoint, a CLI's status) into these rows.
-  - A row with `usable` true drops the matching quota records, one stderr line each (`availability:
-    <kind> <name> is usable: dropped the quota record of <key> (until ...)`, in the run's log), and
-    the command is tried again: `account` → that account's records (`<id>` and `<id> <model>`);
-    `member` → records under the member's name, records whose `member` is it and the quota records
-    of wrappers whose message named it (a wrapper's quota record lists the members its lines named
-    in `members`); `command` → the record under that key.
-  - Conservative rule: `usable` true alone drops only quota records. A `no_credit` or `needs_login`
-    record needs a human (seeing quota proves neither credit nor a login), so it is dropped only when
-    the row also says `"state": "ok"`. A record written after the probe ran is newer evidence and
-    stays. Rows with `usable` false change nothing.
+  - A quota record is dropped only by a `command` row with `usable` true whose value is the
+    record's key exactly and whose `measured_at` is later than the record's `since` (the probe
+    measured that model after the hit; #90, owner ruling on D-119). One stderr line each
+    (`availability: command <key> is usable: dropped the quota record of <key> (until ...)`, in the
+    run's log), and the command is tried again. `account` and `member` rows, a row for another model
+    of the same account, and a row whose `measured_at` is missing, `null`, without an offset or not
+    later than `since` clear no quota record: it stands until its `until`. A wrapper's quota record
+    still lists the members its lines named in `members`, for reading only.
+  - Conservative rule for `no_credit` and `needs_login` records: they need a human (seeing quota
+    proves neither credit nor a login), so a `usable` true row drops one only when it also says
+    `"state": "ok"`: `account` → that account's records (`<id>` and `<id> <model>`); `member` →
+    records under the member's name, records whose `member` is it and records whose `members` name
+    it; `command` → the record under that key. Such a record written after the probe ran is newer
+    evidence and stays.
+  - A `command` row with `usable` false whose value is a chain member's cooldown key exactly skips
+    that member for that chain start (fell_back_from outcome `not usable (probe)`); nothing is
+    stored, so the next probe decides again. `account` and `member` rows with `usable` false skip
+    nothing. When every member is blocked by a row or a record the run waits as for cooling
+    commands, until the row's `resets_at` (when it is later than now), else
+    `devloop.quota_retry_seconds`, and a long wait hands off the same way; the controller holds a
+    handed-off ticket while a row still blocks its chain.
   - Order within an entry (#60): a row may carry `"score"`, a number (higher = more headroom; a
     bool, string or anything else is ignored, never a failure), e.g. `{"account": "agy/a",
     "usable": true, "score": 0.8}`. The chain still decides which entry is tried first; within one
@@ -1921,7 +1936,8 @@ Platform notes:
     the rotation step, so ties and unscored members still take turns). Scored first because a score
     is evidence of headroom and no score is none. A member takes the highest score among the rows
     naming it (`account` its account id, `command` its cooldown key, `member` its cooldown or login
-    key); `usable` plays no part here, the cooldown records still decide what is skipped. When the
+    key); `usable` plays no part in the order; the cooldown records and `usable` false `command`
+    rows decide what is skipped. When the
     order changes, one stderr line: `availability: scores order the <role> chain's entry <n> as
     <key> (<score>), ... (was <key>, ...)`. Only a chain start that steps the tiers (first command
     0, and each restart after a wait) uses scores; one probe result (the cached one) orders the chain

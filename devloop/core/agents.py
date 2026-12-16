@@ -27,7 +27,9 @@ is cooling, a caller with `on_quota` waits for the earliest reset (hook "wait" w
 nothing ran) and one without gets a Hand with `cooling` set at once. With devloop.availability set
 (#53, core/availability.py), every chain start and every poll of a parked wait first asks the
 project's probe (cached machine-wide) and drops the records its usable rows clear, so a command
-whose quota came back before its stored reset is tried again.
+whose quota came back before its stored reset is tried again. A "usable": false command row naming a
+command's cooldown key skips that command at that chain start (fell_back_from outcome
+UNUSABLE_OUTCOME; nothing is stored) and counts as parked like a cooling one.
 
 A run that ends with no hand-in, not timed out and a non-zero exit code, whose CLI error text holds
 a LOGIN_SIGNS phrase, is a login failure (checked before quota): its program is parked machine-wide
@@ -122,6 +124,8 @@ CREDIT_SIGNS = ("credit balance is too low", "credit balance too low")
 NO_CREDIT_RECHECK_HOURS = 6   # default of devloop.no_credit_recheck_hours
 # issue #79: the fell_back_from outcome of a login failure the re-probe cleared (the command ran again)
 RELOGIN_OUTCOME = "login failed, re-probed ok"
+# issue #90: the fell_back_from outcome of a command a "usable": false probe row skipped at a chain start
+UNUSABLE_OUTCOME = "not usable (probe)"
 
 
 # Roles that start without a machine slot (issue #7): the opener (also when revising) and memory
@@ -637,6 +641,7 @@ class Pending:
         self.waited = 0.0
         self.slot_waited = 0.0   # the machine-slot part of self.waited
         self.probed = None       # an availability.lookup() result the next launch() applies instead of probing
+        self.rows = None         # the probe rows of the last chain start (availability.row_block)
         self.slot_why = None     # set when no slot came free within devloop.slot_wait_seconds (#35)
         # #82: set when no command of the chain could take the prompt for its size (and none is
         # parked to wait for): the Hand's why, and its too_large
@@ -694,7 +699,10 @@ class Pending:
         the cooldown records its usable rows clear (#53), before any slot is held."""
         self._release()
         probed, self.probed = getattr(self, "probed", None), None   # the probe the chain was just ordered by, if any
+        if probed is None:
+            probed = availability.lookup(self.cfg)
         availability.refresh(self.cfg, probed)
+        self.rows = availability.rows_of(probed)
         self.slot_why = None
         if self.cfg is not None and self.role not in NO_SLOT_ROLES:
             if slots.needed(self.cfg):
@@ -761,9 +769,12 @@ class Pending:
         while self.chain:
             argv = self.chain.pop(0)
             self.popped += 1
-            rec = cooldown.blocking(argv, time.time())
+            rec = self._block(argv, time.time())
             if rec is not None:
-                if rec.get("state") == "needs_login":
+                if rec.get("probe"):
+                    self.tried.append({"command": command_name(argv, True), "model": model_of(argv),
+                                       "outcome": UNUSABLE_OUTCOME, "until": rec["until"]})
+                elif rec.get("state") == "needs_login":
                     self.tried.append({"command": command_name(argv, True), "model": model_of(argv),
                                        "outcome": rec["state"].replace("_", " ")})
                 else:
@@ -1056,9 +1067,16 @@ class Pending:
         return {"until": now + retry, "text": rec.get("text") or "", "command": cooldown.login_key(argv),
                 "state": "needs_login"}, argv
 
+    def _block(self, argv, now):
+        """The record that keeps `argv` from starting at `now`: its cooldown record, else the block
+        of a "usable": false probe row of the last chain start (availability.row_block), else None."""
+        return cooldown.blocking(argv, now) or availability.row_block(
+            self.rows, argv, now, getattr(self.cfg, "quota_retry_seconds", None) or 1800)
+
     def _all_parked(self, argvs, now):
-        """[(argv, record)] when every one of `argvs` is parked at `now`, else None."""
-        recs = [(argv, cooldown.blocking(argv, now)) for argv in argvs]
+        """[(argv, record)] when every one of `argvs` is parked at `now` (a record or a probe row),
+        else None."""
+        recs = [(argv, self._block(argv, now)) for argv in argvs]
         if not recs or any(rec is None for _, rec in recs):
             return None
         return recs
@@ -1091,7 +1109,9 @@ class Pending:
         began = time.time()
         poll = getattr(self.cfg, "poll_seconds", None) or 10
         while True:
-            availability.refresh(self.cfg)   # #53: a probe may say a parked command is usable again
+            probed = availability.lookup(self.cfg)   # #53: a probe may say a parked command is usable again
+            availability.refresh(self.cfg, probed)
+            self.rows = availability.rows_of(probed)
             now = time.time()
             if now >= until or self._all_parked(argvs, now) is None:
                 break
