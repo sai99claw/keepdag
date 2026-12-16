@@ -64,7 +64,8 @@ class LegacyEnv(LoopCase):
 
     def test_a_missing_result_json_names_the_old_variable_the_adapter_reads(self):
         env = dict(self.env, KEEPDAG_HOME=HOME)
-        env.pop("KEEPDAG_TEST_OUT", None)
+        for name in ("KEEPDAG_TEST_OUT", "KEEPDAG_ROOT", "KEEPDAG_CODE_ROOT"):
+            env.pop(name, None)
         res = subprocess.run(["python3", IFACE, "run", "x"], cwd=self.proj, env=env, capture_output=True,
                              text=True, timeout=120)
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
@@ -76,7 +77,8 @@ class LegacyEnv(LoopCase):
         with open(os.path.join(self.proj, "scripts", "adapter-run.py"), "w") as fh:
             fh.write("pass\n")
         env = dict(self.env, KEEPDAG_HOME=HOME)
-        env.pop("KEEPDAG_TEST_OUT", None)
+        for name in ("KEEPDAG_TEST_OUT", "KEEPDAG_ROOT", "KEEPDAG_CODE_ROOT"):
+            env.pop(name, None)
         res = subprocess.run(["python3", IFACE, "run", "x"], cwd=self.proj, env=env, capture_output=True,
                              text=True, timeout=120)
         self.assertIn("result.json missing", res.stderr)
