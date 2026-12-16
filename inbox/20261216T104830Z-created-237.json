@@ -1,0 +1,8 @@
+{
+  "kind": "created",
+  "ref": "237",
+  "text": "opened #237 Availability probe clears a quota record only when it measured that exact model after the hit; a usable:false command row skips that member",
+  "at": "2026-12-16T10:48:30Z",
+  "acked": false,
+  "request_id": "r-20261216T103929Z-236"
+}
