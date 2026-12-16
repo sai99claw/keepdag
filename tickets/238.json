@@ -1,0 +1,226 @@
+{
+  "title": "Main-session questions are inbox pages that block nothing and close only by an answer; every page ack records who answered what (issue #92)",
+  "objective": "A question the main session asks with `actl tickets ask` is an unread decision page that shows on the board's 要你判 tab and stays counted as waiting until someone answers it (accept or change), and every page answer, by any command, is stored on the page row with the real name of who gave it.",
+  "outline": "devloop/core/pool.py: (a) new `ack_in(tx, page, by, action=\"ack\", why=\"\")` beside `close_pages`, the one ack function (moved from tickets.ack_in, merged with ticket_creator._ack_in): page None or missing -> None; an unread row with a blank `by` -> raise osx.OSFailure naming `--by`; an unread row -> acked, acked_at, acked_by=by, answer={\"action\": action, \"why\": why or \"\", \"by\": by}, tx.write; when that row has asked_by == MAIN, also `page_in(tx, \"decision\", \"answer\", text, audience=MAIN, answers=page, asked_ref=row ref, ask_question, ask_default, answer, subject_finished=pages.subject_finished(tx.data, {\"ref\": row ref}))` (a copy without asked_by, so the exemption below does not hide a finished subject); an already acked row is returned unchanged with no answer page. (b) `close_pages`: skip rows with asked_by == MAIN.\n\ndevloop/core/pages.py: `subject_finished` returns False for a row with asked_by \"main\" (this also keeps it in pool._due_reminders, board_data.metrics / waiting_cards, board_render's inbox list and core/runnable.warnings); `answered` returns None for such a row; `command` appends \" --by main\" to every command; module docstring names the ask page rule.\n\ndevloop/tickets.py: delete the local `ack_in` and import it from core.pool (keep the name tickets.ack_in). New subcommand `ask` (`--question`, `--default` required; `--ref` optional) and `cmd_ask`: ref = --ref when it matches [0-9]+ or g[0-9]+, else \"ask\" (free text kept in `about`; the page name then stays inside the board's form pattern [0-9A-Za-z_,.-]); one `pool.report(\"decision\", ref, text, asked_by=\"main\", ask_question=Q, ask_default=D[, about=...])`; text first line `main session asks: Q`, then the default; print the page name last. Do not store the question under the keys question/options/recommendation: page_in's pages.fit() would add the subject's default options (revise/retry/cancel for a ticket). `cmd_ack`: new `--answer TEXT`; each page through ack_in with action accept/change (ask page) or ack (other page); `--all` skips asked_by main pages; refusals of item 8; keep the existing 'page acknowledged' subject event. `cmd_wait`: skip rows with asked_by \"main\". main(): for ack, ready, cancel, rerun, release, approve refuse a missing or blank `--by` (exit 2, stderr names --by) before any pool write; approve loses its `--by` default \"user\". `_set`: event text \"set %s by %s\" % (state, by); ack_in(..., \"ready\"|\"cancel\", why). cmd_ready_group (4 ack sites) \"ready\" + why; cmd_cancel_group \"cancel\" + why; cmd_rerun_group \"rerun\" + why (drop `who = by or \"user\"`); cmd_release \"release\", \"\"; cmd_approve \"approve\", reason. Usage docstring: add ask, show --by.\n\ndevloop/ticket_creator.py: delete `_ack_in`; import ack_in from core.pool; `ack(pool, page, by, ident, names, action, why)` and `_report_and_ack(..., why)` pass action/why through; `decide` passes the decision and text[:2000]; the request paths (`_open_tickets` sites, `rejected`, `opener_too_large`) ack with action \"request\" and the request text[:2000]; main(): `--page` with a missing or blank `--by` -> exit 2 naming --by before Config/pool/opener. The `main-session` default for `--from main` without --page stays.\n\ndevloop/ticket_issuer.py: `APPROVAL_ENDS` / `approval_pending`: any event starting with \"set ready by \" ends an approval read from history (the old literal still matches).\n\ndevloop/board.py do_POST, `request` with a page: by = self.user or \"user\" (D-093 item 3, as the act path does) so the job always carries --by.\n\nbin/actl: add `ask` to the tickets subcommand list in the help text.\n\ndevloop/README.md: add the `ask` row; update the ack (accept/change, --answer, --all skips ask pages), ready, cancel, rerun, release, approve and ticket_creator --page rows (--by required, `answer` recorded); in Contracts update 'Pages close with their subject' (the --page page records answer; by required; ask pages are never closed this way), 'Pages close when their subject moved on' and 'Finished subjects' (ask pages excluded), and add a bullet 'Questions from the main session (#92)' (ask page fields, the answer page with audience main and ref answer, wait skips the ask page).",
+  "test_plan": "Verifier: one new class `T92Acceptance(LoopCase)` appended at the end of tests_devloop/test_pages.py, after `ClusterDPageLifecycle`, with cases for items 1-13, 15 and the first sentence of item 14 (assert the submitted job's argv the way test_board_server.py's existing POST request-with-page case reads it). The second sentence of item 14 already holds today (the board's retry goes through ticket_creator with --by): that is the implementer's test. Drive the CLI through LoopCase.run_py as T50Acceptance does; item 4 runs the controller as T123Acceptance.test_item9_dispatch_supersedes_the_ticket_pages does; items 3 and 7 start `tickets.py wait` as a subprocess before the write, as T78Acceptance.test_wait_prints_the_same_lines does, with a short --timeout. Expected values come from this ticket (field names, action names, the `main session asks: ` prefix, the ref rule, ` --by main`), never from the code under test. Mutations the verifier should see turn red (not measured): drop the asked_by check in close_pages (item 4), in subject_finished (item 5), in answered (item 6), in cmd_wait (item 3); let ack --all ack ask pages (item 9); give ack_in a default by (item 11).\nImplementer: unit tests for every acceptance line in a new file tests_devloop/test_ask_pages.py (not in test_pages.py); update the existing tests in updates_tests (mostly adding `--by NAME` to calls of ack/ready/cancel/rerun/release/approve and to ticket_creator calls with --page, inside each file's own helper where one exists; test_pages.py's command-string cases get ` --by main`; cases that asserted the by-less ack or the old acked_by default now assert the refusal of item 11) and say so in the hand-in. Run with run_tests.py only test_ask_pages, the verifier's test_pages.T92Acceptance, the base set and every test case you edited, by id (ids are module.Class or module.Class.test relative to the unittest roots, e.g. test_pages.T50Acceptance; measured: 21 such cases took 32 s), never the full suite.",
+  "notes": "Group: a new group of its own (new-g1), as the request asks; it touches tickets.py, ticket_creator.py and core/pool.py, which g38-g40 (#235 #236 #237) do not change as their main subject, and a single group keeps the large test update in one regression.\n\nhard_block: no added line (code, tests, comments, README) may contain the patterns os.kill, killpg, pkill or the word kill followed by a space and a dash; do not touch the decisions or vision documents under docs/. Nothing here needs to stop a process.\n\nVerified while opening (read in the code on main 817f4e1f): (1) controller/dispatch.py and controller/landing.py call close_pages(tx, ticket or group, \"superseded\"), which acks every unread decision page with that ref, so without the close_pages exemption an ask page about ticket N closes the moment N is dispatched. (2) pool._stamp_subjects stamps subject_waits on every decision page about a ticket or group, so pages.answered (the controller's close_answered sweep) would close an ask page once its subject moves on. (3) core/runnable.warnings lists an unread page about a finished subject with the fix `actl tickets ack`, and board_data.metrics / waiting_cards / board_render's inbox drop such pages: all read pages.subject_finished, so one exemption there covers them. (4) ticket_issuer.APPROVAL_ENDS matches the literal history text set ready by main, so the new by-named text needs the prefix match. (5) board.py's POST request with a page passes --by only when self.user is set (key-only viewers have none). (6) A helper sweep found about 118 existing cases in 25 files that call ack/ready/cancel/rerun/release/approve, or ticket_creator with --page, without --by; they are listed in updates_tests. (7) Measured: run_tests.py ran 21 of them (test_pages.T50Acceptance, test_release.T9Acceptance, test_groups.T25Acceptance) in 32 s, green on main.\n\nDesign choices and why: (a) --by is required on the six tickets.py commands always, not only with --page: the request lists them and asks for the real by in the 'set ... by' history, which ready N / cancel N write without a page. (b) The ask page's ref is the --ref only when it is a ticket id or group id; free text goes in `about` with ref `ask`, so the page name stays within the board's form pattern and its 知道了 button works. (c) The answer page has ref `answer`, not the ask page's subject, so close_pages(superseded), the doctor warning and the landed-subject filters never hide it from the main session. (d) The ask page does not use the question/options/recommendation keys: page_in's pages.fit() would add the subject's default options (revise/retry/cancel for a ticket) and an '(options repaired ...)' line. (e) `ack --all` skips ask pages: only an answer that names the page closes it. (f) The board's 知道了 on an ask page is accept; a change from the board is not part of this ticket (the owner answers in chat and the main session runs ack --answer). (g) pages.command gets ` --by main` because its strings are promised runnable; prose hints elsewhere (page texts, doctor fix lines, board copy) that show commands without --by are left as they are; the refusal message names --by.\n\nOut of scope: close_pages side closures, the moved-on sweep, envpages and login-ok record no `answer` (they are closures, not answers); handoff, login-ok and dag commands keep their --by defaults; the main session's own contract file is the main session's to update (its examples `actl tickets ready N` and `approve` will need --by).",
+  "acceptance": [
+    "1. `tickets.py ask --question Q` without `--default` exits 2 with stderr containing `--default`; `ask` with an empty or whitespace-only `--question` or `--default` exits 2; in each case the pool's inbox, tickets, groups and dag are unchanged (no new pool commit).",
+    "2. `tickets.py ask --question Q --default D --ref 7` exits 0 and prints the new page's name as its last stdout line; that inbox row has kind `decision`, ref `7`, acked false, `asked_by` \"main\", `ask_question` Q, `ask_default` D, and a text whose first line is `main session asks: Q` and which contains D. `--ref g3` gives ref `g3`. A `--ref` that is neither all digits nor `g` followed by digits (e.g. `login flow`) gives ref `ask` and the key `about` with that text; no `--ref` gives ref `ask` and no `about` key. The ask writes no ticket, group or dag row.",
+    "3. A `tickets.py wait --timeout 3` and a `tickets.py wait --kind decision --timeout 3`, each started before an `ask` whose page is the only new page, both exit 1.",
+    "4. With an ask page P whose ref is a ready ticket N, the controller (fake agents) starts, merges and lands N; afterwards P is still acked false with no `acked_by` and no `answer` key, and the JSON of every ticket and group row in the pool does not contain P's name.",
+    "5. After N has landed, P still counts as waiting for the user: `core.pages.subject_finished(snap, row_of_P)` is False; `board_data.metrics(snap)['waiting']` starts with `1 頁` when P is the only unread page; `board_data.user_waiting_cards(snap, now)` has a card whose `page` is P; `core.runnable.warnings(snap)` has no finding whose key is `page:` + P; `core.pool.close_pages(tx, N, 'x')` inside a pool update leaves P unread.",
+    "6. An ask page whose ref is a stuck ticket (so its row is stamped `subject_waits` [\"stuck\"]) and an ordinary decision page about the same ticket written right after it: when the ticket is moved to ready by a direct pool write that appends one history event, `Pool.close_answered()` acks the ordinary page as `moved on` and leaves the ask page unread.",
+    "7. `tickets.py ack P --by alice` on ask page P sets P's acked true, `acked_by` \"alice\" and `answer` {\"action\": \"accept\", \"why\": \"\", \"by\": \"alice\"}, and in the same pool write (one new pool commit) writes exactly one new page A: kind `decision`, ref `answer`, acked false, `audience` \"main\", `answers` P, `asked_ref` equal to P's ref, `ask_question` and `ask_default` equal to P's, `answer` equal to P's `answer`, and `subject_finished` a bool that is True when P's ref ticket was landed or cancelled at the ack and False otherwise; A's text contains the question and the default. A `tickets.py wait` and a `tickets.py wait --kind decision`, each started before the ack, exit 0 and print A's name and not P's.",
+    "8. `tickets.py ack P --by alice --answer \"use B\"` on ask page P stores `answer` {\"action\": \"change\", \"why\": \"use B\", \"by\": \"alice\"} and writes exactly one answer page as in item 7 whose `answer` is that and whose text contains `use B`. Each of these exits 2 and writes nothing: `--answer` with an empty or whitespace-only text; `--answer` on a page whose row has no `asked_by` \"main\"; `--answer` together with `--all`.",
+    "9. `tickets.py ack --all --by alice` acks every other unread page and leaves every page whose row has `asked_by` \"main\" unread, and writes no answer page.",
+    "10. Each command that acks a page stores `answer` {\"action\", \"why\", \"by\"} on that page with `acked_by` equal to its `by`: `ack P --by b` on a page without `asked_by`: action `ack`, why \"\"; `ready N --page P --by b --why w` and `ready gN --page P --by main --why w`: action `ready`, why w; `cancel N --page P --by b --why w` and `cancel gN --page P --by b --why w`: action `cancel`, why w; `rerun gN --page P --by b --why w`: action `rerun`, why w; `release gN --page P --by b`: action `release`, why \"\"; `approve N --page P --reason r --by b`: action `approve`, why r; `ticket_creator.py --revise N --from user --decision retry|cancel --reason r --page P --by b`: action = the decision, why r; `ticket_creator.py --request R --page P --by b` on an opener page (ref request): action `request`, why = R cut to its first 2000 characters.",
+    "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+    "12. `tickets.ack_in` is `core.pool.ack_in` (the same object), and the module `ticket_creator` has no attribute `_ack_in`.",
+    "13. `tickets.py ready 5 --by alice --why w` appends the ticket history event `set ready by alice` with detail `by` \"alice\", and `tickets.py cancel 6 --by bob --why w` appends `set cancelled by bob`. `ticket_issuer.approval_pending(t)` is False for a ticket with an `approval` dict, no `approval_pending` key and history [`hard_block approved`, `set ready by alice`].",
+    "14. A board POST `request` with a `page` from a viewer authorized by the key only (no trusted user) starts a ticket_creator job whose argv contains `--by` followed by `user`. A board POST act `retry` on a stuck ticket N by trusted user u@x leaves N's history with an event whose `by` is u@x and no event text containing `by main`.",
+    "15. Every string `core.pages.command(action, ref, page, note)` returns ends with ` --by main`, so each option command `tickets.py inbox` prints runs as printed."
+  ],
+  "needs_verifier": true,
+  "verify": "tests",
+  "complexity": "complex",
+  "token_estimate": 12000000,
+  "token_basis": "Recorded cost of landed tickets (tickets usage): 6.2M tokens per ticket on average incl. cache reads, 10-18M for wide multi-file ones (#118, #188, #228). This one changes 7 source files (tickets.py, ticket_creator.py, core/pool.py, core/pages.py, ticket_issuer.py, board.py, bin/actl) plus README rows and contracts, adds a new test file with about 40 unit cases, updates about 118 existing test cases in 25 files (mostly mechanical --by additions), and the verifier writes about 25 cases including one controller loop run; running all edited and new cases takes about 4-5 minutes per pass (measured 1.5 s per case).",
+  "updates_tests": [
+    {
+      "path": "tests_devloop/test_pages.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "acking commands run without --by (T50Acceptance item4/item5/item7 and test_item1_3_retry_and_cancel_record_a_user_answer, T123Acceptance item2/item3/item5/item6/item11, PageQuestionPieces.test_release_by_and_page, T78Acceptance.test_release_failed_with_page_acks_as_answer and test_refused_release_leaves_the_page_unread, PagesCloseUnit.test_ack_inbox_wait_and_refusals_unchanged, ClusterDPageLifecycle.test_a_web_ack_of_a_main_page_is_refused); a --page page acked as \"answer\"; `ack p3` without --by leaves no acked_by"
+    },
+    {
+      "path": "tests_devloop/test_pages.py",
+      "acceptance": "15. Every string `core.pages.command(action, ref, page, note)` returns ends with ` --by main`, so each option command `tickets.py inbox` prints runs as printed.",
+      "old": "option commands without --by, e.g. `actl tickets ack p3`, `actl tickets release g3 --page p3`, `actl new --revise 7 --from user --decision retry --page p2` (PageQuestionPieces.test_command_strings and test_inbox_prints_options_and_old_pages_unchanged, T165Acceptance.test_c1_pages_action_command_and_lines, T78Acceptance.test_command_strings, test_inbox_prints_question_options_commands_and_recommendation, test_wait_prints_the_same_lines)"
+    },
+    {
+      "path": "tests_devloop/test_approve.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "test_b2_approve_without_by_is_user: approve without --by records by \"user\""
+    },
+    {
+      "path": "tests_devloop/test_groups.py",
+      "acceptance": "13. `tickets.py ready 5 --by alice --why w` appends the ticket history event `set ready by alice` with detail `by` \"alice\", and `tickets.py cancel 6 --by bob --why w` appends `set cancelled by bob`. `ticket_issuer.approval_pending(t)` is False for a ticket with an `approval` dict, no `approval_pending` key and history [`hard_block approved`, `set ready by alice`].",
+      "old": "T86Acceptance.test_item1_tickets_ready_removes_the_ticket_from_its_closed_group runs `ready 2` without --by and expects the event `set ready by main`; T34Acceptance, T13Acceptance, CancelGroupUnit, T25Acceptance, T86Acceptance item4, CancelPausedPrGroup run ready/cancel without --by"
+    },
+    {
+      "path": "tests_devloop/test_board_server.py",
+      "acceptance": "14. A board POST `request` with a `page` from a viewer authorized by the key only (no trusted user) starts a ticket_creator job whose argv contains `--by` followed by `user`. A board POST act `retry` on a stuck ticket N by trusted user u@x leaves N's history with an event whose `by` is u@x and no event text containing `by main`.",
+      "old": "test_post_request_with_page_validates_redirects_and_acks (key-only POST request with a page, job without --by); WebInput.test_retry_and_cancel_need_no_agent, test_an_unusable_opener_answer_leaves_the_page_unread, test_a_revise_decision_goes_through_the_opener_and_the_ticket_is_ready_again run ticket_creator --page without --by"
+    },
+    {
+      "path": "tests_devloop/test_opener.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "OpenerGroupChoice.test_request_page_acks_on_outcome_and_refuses_bad_page runs `ticket_creator.py --request ... --page P` without --by (its bad-page refusals must pass --by so they still test the page check) and calls open_tickets(page=...) without by"
+    },
+    {
+      "path": "tests_devloop/test_issuer.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "ready/cancel/approve without --by: T27Acceptance, ApproveHardBlock, ApprovalPendingFlag.approve helper, ParkedMarkCleared, BlockedWorkerKeepsCases"
+    },
+    {
+      "path": "tests_devloop/test_release.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "`release g1` without --by (T9Acceptance, ReleaseRerun, T21Acceptance, T106Acceptance, T210Acceptance, T209Acceptance, T142Acceptance)"
+    },
+    {
+      "path": "tests_devloop/test_release_pause.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "`release` without --by"
+    },
+    {
+      "path": "tests_devloop/test_release_resume.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "`release` without --by"
+    },
+    {
+      "path": "tests_devloop/test_release_resume_stage.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "`release` without --by"
+    },
+    {
+      "path": "tests_devloop/test_machine.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "T144Acceptance runs `tickets.py release g1` (Popen helper near line 1460) without --by"
+    },
+    {
+      "path": "tests_devloop/test_live.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "T65Acceptance item5 runs `release g1` through `popen` without --by"
+    },
+    {
+      "path": "tests_devloop/test_chain.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "T122Acceptance runs cancel/ready/rerun without --by"
+    },
+    {
+      "path": "tests_devloop/test_controller.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "T80Acceptance.test_w6_w7_release_failed_pages (release) and PausedGroupPieces.test_rerun_refuses_without_writing (rerun) without --by"
+    },
+    {
+      "path": "tests_devloop/test_fixer_contract.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "BlockedTestsPage, Issue87Loop, ReadyGroupMainSessionChange run `ready g1` without --by"
+    },
+    {
+      "path": "tests_devloop/test_fixer_lifecycle.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "BranchMovedPastTheRound.ready helper runs `ready g1` without --by"
+    },
+    {
+      "path": "tests_devloop/test_group_members.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "T134Acceptance runs `ready` without --by"
+    },
+    {
+      "path": "tests_devloop/test_left_group_page.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "T195Acceptance.test_cancel_closes_the_page runs cancel without --by"
+    },
+    {
+      "path": "tests_devloop/test_manual_verify.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "ManualLanding runs ready/cancel with --page and without --by"
+    },
+    {
+      "path": "tests_devloop/test_merger.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "MergerLoop and RulingLoop run `ready g1` without --by"
+    },
+    {
+      "path": "tests_devloop/test_phase.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "PhaseLoop.test_explore_does_not_land_a_group_whose_fix_round_waits runs ready without --by"
+    },
+    {
+      "path": "tests_devloop/test_prompt_size.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "MergerChain and EveryRole.test_fixer run rerun without --by"
+    },
+    {
+      "path": "tests_devloop/test_ready_regroup.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "ReadyRegroup.test_tickets_ready_gets_a_group_and_starts runs ready without --by"
+    },
+    {
+      "path": "tests_devloop/test_regression_fixer.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "T52Acceptance (ruled_flow helper and the via-web cases), T81Acceptance.test_item2_rejected_web_note_page_carries_one_ack, T73Acceptance.test_3_after_the_rerun_the_fixer_runs_before_any_regression run ready/rerun without --by"
+    },
+    {
+      "path": "tests_devloop/test_state_audit.py",
+      "acceptance": "11. Without `--by`, or with an empty or whitespace-only `--by`, each of these exits 2 with stderr containing `--by` and changes nothing (no new pool commit, no opener run): `tickets.py ack P`, `tickets.py ack --all`, `ready N`, `ready gN`, `cancel N`, `cancel gN`, `rerun gN`, `release gN`, `approve N --page P --reason r`, `ticket_creator.py --revise N --from user --decision retry --page P` and `ticket_creator.py --request R --page P`. `core.pool.ack_in(tx, P, '')` on an unread page raises `osx.OSFailure` whose text contains `--by`. After the flows of items 4 to 10, no inbox row has `acked_by` equal to \"answer\".",
+      "old": "F1CancelFrozen, F2SaveFailsAfterIntegrate and the cancel/ready refusal loop near line 186 run cancel/ready without --by (the loop checks the last stderr line, which must stay the frozen-ticket refusal: pass --by)"
+    }
+  ],
+  "updates_tests_declined": [
+    {
+      "path": "tests_devloop/test_board_decide.py",
+      "why": "its only \"answer\" is an unknown board action name in an act_problem case (line ~1204), unrelated to acked_by; its approve command check is an assertIn of a prefix that still matches with ` --by main` appended; act_command always passes --by"
+    }
+  ],
+  "vision": "VISION 看板與統計: 「我可以從看板知道 … 哪些事等我決定」, metric 「等我處理的事積了多少」: today it reads 0 while the main session's questions wait in chat; after this every open question is one counted page on 要你判 until it is answered (the metric shows the true number instead of 0 for these).",
+  "removes": "The \"answer\" default for acked_by in tickets.ack_in and ticket_creator._ack_in; the duplicate ticket_creator._ack_in (one ack function, core.pool.ack_in); the hard-coded \"set ... by main\" history text; approve's --by default \"user\". It adds no gate: the ask page is shown, never waited on.",
+  "id": "238",
+  "state": "ready",
+  "round": 0,
+  "created": "2026-12-16T11:11:22Z",
+  "request": "GitHub issue #92. The board's 要你判 tab is empty while the main session keeps asking the user things in chat, because nothing but devloop code can write an inbox page, and because an answer given for the user leaves no readable trace. Fix both in the page row itself, with no new page kind and no second store. The owner's rule for these questions: a question never blocks anything; it is only shown; if the owner does not answer, the work goes on with the suggestion; an answer that comes later and differs is handled as a change.\n(1) Add `actl tickets ask --question TEXT --default TEXT [--ref <ticket id | group id | free text>]` (`devloop/tickets.py`). `--default` is required: it is the suggestion the work proceeds on. It writes an ordinary unacked `decision` page through the existing `page_in`, with `asked_by: \"main\"`, the question and the default. No group, ticket or controller step ever waits for such a page: do not add `--before`, `--by <time>`, or any hold, and nothing applies or expires the page by time.\n(2) Who closes it: only an answer. The page stays unacked, and stays listed as waiting for the user, until it is answered, also after the ticket or group it refers to has landed or been cancelled: the rule that hides a page whose subject is finished (`core.pages.subject_finished`) and the sweep that closes answered pages do not apply to a page with `asked_by: \"main\"`. There are two answers: \"accept\" (the default stands) and \"change\" with a text. `actl tickets ack PAGE --by NAME` is \"accept\"; `actl tickets ack PAGE --by NAME --answer TEXT` is \"change\". The main session uses the same command with `--by main` when the owner answered in chat.\n(3) Every ack of any page records the answer on the page row: `answer: {\"action\", \"why\", \"by\"}` (for an ask page: action `accept` or `change`, why = the text). `by` is required on every command that acks a page (`ack`, `ready`, `cancel`, `rerun`, `release`, `approve`, and the opener's `--revise ... --page` path in `devloop/ticket_creator.py`); a call without it is refused with a message naming `--by`. Delete the `\"answer\"` default in `tickets.ack_in` and `ticket_creator._ack_in`, make the two one function, and replace the fixed history text `\"set ... by main\"` with the real `by`. The board keeps passing the trusted user's name.\n(4) When a page with `asked_by: \"main\"` is answered, the same transaction writes one page with `audience: \"main\"` that carries the question, the default, the answer and whether the subject was already finished, so a running `actl tickets wait` in the main session returns with it. `actl tickets wait` does not return for the ask page itself (the main session wrote it).\nAcceptance:\n1. `ask` without `--default` is refused. With it, an unacked decision page exists whose row has `asked_by: \"main\"`, the question and the default; a running `tickets wait --kind decision` does not return for it.\n2. A ready ticket named by `--ref` starts, merges and lands with the page still unacked; no group or ticket state mentions the page.\n3. After that ticket has landed the page is still unacked and still counted as waiting for the user.\n4. `ack P --by alice` stores `answer: {action: \"accept\", by: \"alice\"}`; `ack P --by alice --answer \"use B\"` stores action `change` and the text. Each writes exactly one `audience: \"main\"` page carrying question, default and answer, and a running `tickets wait` returns with it.\n5. `tickets ready gN --page P --by main --why ...` stores `answer: {action: \"ready\", why, by: \"main\"}` on P.\n6. Any page-acking command without `--by` exits non-zero and changes nothing; after the test flows no row has `acked_by == \"answer\"`.\n7. A ticket's history line for a state set from the board names the user, not \"main\".\nFor the ticket's `vision`: VISION \"看板 ... 哪些事等我決定\" and metric \"等我處理的事積了多少\" (today it reads 0 while things wait). For `removes`: the `\"answer\"` default, the duplicate `_ack_in`, and the hard-coded \"by main\" history text.\nThis ticket may run in the iterate phase (a",
+  "feedback": [],
+  "cases": null,
+  "request_id": "r-20261216T105431Z-13417",
+  "history": [
+    {
+      "at": "2026-12-16T11:11:22Z",
+      "event": "opened"
+    }
+  ],
+  "cost": [
+    {
+      "role": "creator",
+      "model": "opus",
+      "effort": "xhigh",
+      "command": "claude",
+      "round": null,
+      "seconds": 999.1,
+      "at": "2026-12-16T11:11:13Z",
+      "outcome": "tickets",
+      "run_dir": "/Users/franksai/ai_workspace/claude_workspace/agent-control-devloop/runs/creator/2026-12-16T105431Z-a1",
+      "input_tokens": 172,
+      "output_tokens": 99329,
+      "cache_read_tokens": 9083138,
+      "cache_write_tokens": 289941,
+      "usd": 5.291104700000001,
+      "session_id": "b775219f-b895-4758-a778-55ba88e4981f",
+      "subagent_input_tokens": 56,
+      "subagent_output_tokens": 18658,
+      "subagent_cache_read_tokens": 1505389,
+      "subagent_cache_write_tokens": 90016,
+      "turns": 59,
+      "peak_context_tokens": 215559,
+      "top_tool_results": [
+        {
+          "tool": "Read",
+          "bytes": 16821
+        },
+        {
+          "tool": "Read",
+          "bytes": 16821
+        },
+        {
+          "tool": "Bash",
+          "bytes": 13323
+        }
+      ],
+      "split_over": [
+        "238"
+      ]
+    }
+  ],
+  "group": "g41"
+}
