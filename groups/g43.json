@@ -1,0 +1,17 @@
+{
+  "id": "g43",
+  "branch": "int/g43",
+  "state": "open",
+  "members": [
+    "240"
+  ],
+  "fix_round": 0,
+  "job": null,
+  "created": "2026-12-16T12:01:41Z",
+  "history": [
+    {
+      "at": "2026-12-16T12:01:41Z",
+      "event": "opened by the opener for #240"
+    }
+  ]
+}
