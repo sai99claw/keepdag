@@ -15,11 +15,13 @@
 - 問使用者之前，先看這個問題是不是在掩蓋問題：是不是因為某件事壞了、卡住、或主線自己做錯，卻用「要不要 X / 選 A 還是 B」
   把它包起來。是的話先把問題本身講清楚(實測到什麼、推論原因是什麼、主線做錯了什麼),能自己修的先修;真的要使用者取捨才問,
   而且問題裡寫出那個問題(D-106)。
+  要問使用者的事用 `actl tickets ask --question "…" --default "…" [--ref N|gN]` 放進票池(看板「要你判」看得到,不只留在對話裡):
+  它不擋任何東西，使用者沒回就照 `--default` 做下去;做完後才回、而且回答不同，`ack --answer` 會自動變成 revise 或新需求(#92,D-152)。
 - `actl run`(`--forever` 一直看著)把票做到落地:worker 與驗證者 → 整合分支 → regression → 紅了 auto_fixer 修 → 綠了
   main 前進並發版。**不輪詢**:跑完的事變成頁,要等就在背景跑 `actl tickets wait --kind decision,env,idle,landed`(有新頁才結束並印出那頁;`--timeout S` 到時 exit 1),不寫輪詢迴圈;`actl tickets inbox` 讀全部未讀。
 - 頁的種類:`created`、`landed`、`decision`(要你決定)、`env`(環境壞了,修好再跑)、`idle`(沒有 `--forever` 的 run 停下時還有事沒做完,逐項寫它在等什麼)、`phase`(專案階段換了)。回答 decision:
-  `actl new --revise N --from user --decision revise|retry|cancel --reason "…"`,或 `actl tickets ready N` / `cancel N --why …`。
-  hard_block 停下的票另可用 `actl tickets approve N --page P --reason "…"` 核准:只核准頁上列的那個改動(指紋),之後改動變了要重新核准;票核准後若沒有開著的群組,controller 會連帶開一個只有它的組(D-122 #2);只有組序會成環、開組被拒時才要 `actl dag move`;收件匣只印八行,完整命中清單在 `actl tickets show N` 的 `stuck.hard_block`;看板沒有核准按鈕(D-103)。
+  `actl new --revise N --from user --decision revise|retry|cancel --reason "…"`,或 `actl tickets ready N --by main-session` / `cancel N --why … --by main-session`(回覆頁的指令一律帶 `--by`,#92)。
+  hard_block 停下的票另可用 `actl tickets approve N --page P --reason "…" --by main-session` 核准:只核准頁上列的那個改動(指紋),之後改動變了要重新核准;票核准後若沒有開著的群組,controller 會連帶開一個只有它的組(D-122 #2);只有組序會成環、開組被拒時才要 `actl dag move`;收件匣只印八行,完整命中清單在 `actl tickets show N` 的 `stuck.hard_block`;看板沒有核准按鈕(D-103)。
 - 主線可以讀票後用 `actl dag` 重排(只動依賴與群組,不動票的內容,D-096):「先跑 X 再跑 Y」就是 `actl dag dep Y --add X --reason "…"`;
   把票移到別的群組是 `actl dag move N --to gK|new --reason "…"`。
   把整組排到另一組後面是 `actl dag after gA --add gB --reason "…"`(票已合入的組也可以)。
