@@ -1,0 +1,7 @@
+{
+  "layer": "project",
+  "name": "project",
+  "text": "Many tests_devloop fixtures write `state: merged` tickets straight into the pool with no branch, branch_base or sha; any ticket that makes landing or PR-ready read git evidence for merged tickets must list those fixtures (static sweep: ~19 entries in 11 files at 817f4e1f) in updates_tests.",
+  "source": "request (opener)",
+  "at": "2026-12-16T10:28:05Z"
+}

@@ -1,0 +1,7 @@
+{
+  "layer": "project",
+  "name": "project",
+  "text": "Test ids for run_tests.py here are bare module names (`test_controller`), not dotted package paths (`tests_devloop.test_controller` fails to import).",
+  "source": "request (opener)",
+  "at": "2026-12-16T10:28:05Z"
+}
