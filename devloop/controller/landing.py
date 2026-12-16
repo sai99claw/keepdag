@@ -6,7 +6,7 @@ import os
 import sys
 import time
 
-from core import agents, cases, osx, pages, release, release_pause
+from core import agents, cases, merged, osx, pages, release, release_pause
 from core import dag as dagmod
 from core.gitx import Git
 from core.pool import close_pages, event, page_in, set_group_state
@@ -32,8 +32,48 @@ def only_no_reverify(files, entries):
     return all(under_paths(f, entries) for f in files)
 
 
+def merged_members(tickets, g):
+    """The tickets (dicts) of group `g`'s members in state merged whose group is still g."""
+    return [tickets[i] for i in g.get("members") or []
+            if (tickets.get(i) or {}).get("state") == "merged" and tickets[i].get("group") == g["id"]]
+
+
+def missing_event(branch, sha, lost):
+    return "merged code missing from %s at %s: %s" % (branch, sha[:12], ", ".join("#%s" % i for i, _ in lost))
+
+
 class LandingMixin:
     """Controller step 2, landing; mixed into ticket_controller.Controller."""
+
+    def code_missing(self, g, sha):
+        """#93: True, with the group stuck and one decision page, when the code of a merged member
+        is not in `sha` (core.merged.missing). Every later landing step only adds commits on top
+        of `sha`, so each merged_sha checked here is an ancestor of the landed sha."""
+        gid = g["id"]
+        snap = self.pool.snapshot()
+        lost = merged.missing(self.repo, merged_members(snap.tickets, g), sha)
+        if not lost:
+            return False
+        self.set_group(gid, "stuck", missing_event(g["branch"], sha, lost),
+                       page=lambda tx: self.missing_page(tx, gid, g["branch"], sha, lost))
+        return True
+
+    def missing_page(self, tx, gid, branch, sha, lost):
+        """The decision page of a group whose merged code is not in `branch` at `sha` (#93): at PR
+        ready (close_open) and in land(), in the same pool commit as the stuck write."""
+        main = self.cfg.main_branch
+        text = "\n".join(["group %s: the code of %d merged ticket(s) is not in %s at %s; nothing is verified "
+                          "or landed and %s did not move" % (gid, len(lost), branch, sha[:12], main)]
+                         + merged.missing_lines(lost)
+                         + ["Bring each listed commit back into %s (git merge <sha> on that branch), then "
+                            "actl tickets ready %s verifies it again; or cancel the group." % (branch, gid)])
+        page_in(tx, "decision", gid, text, **pages.ask(
+            "%s: merged code of %s is missing from %s: bring it back, or cancel the group?"
+            % (gid, ", ".join("#%s" % i for i, _ in lost), branch),
+            [pages.option("ack", "nothing runs: bring the listed commits back into %s, then actl tickets "
+                                 "ready %s verifies it again" % (branch, gid)),
+             pages.option("group-cancel", self.cancel_consequence(gid), note="")],
+            "bring them back when the tickets should ship; the board shows them merged until then"))
 
     def land(self, g):
         if self.restart_to is not None:
@@ -47,13 +87,15 @@ class LandingMixin:
         if self.repo.sha(g["branch"]) != sha:
             self.set_group(gid, "pr", "branch moved after verification: verify again")
             return
+        if self.code_missing(g, sha):
+            return
         if not self.repo.is_ancestor(old, sha):
-            merged = self.merge_no_reverify(g, sha, old)
-            if merged == LOST:
+            got = self.merge_no_reverify(g, sha, old)
+            if got == LOST:
                 self.set_group(gid, "pr", "branch moved after verification: verify again")
                 return
-            if merged:
-                sha = merged
+            if got:
+                sha = got
                 old = self.repo.sha(main)
                 if not self.repo.is_ancestor(old, sha):
                     return                      # main moved again; the next tick looks again

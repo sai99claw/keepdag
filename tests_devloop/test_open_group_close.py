@@ -66,7 +66,7 @@ class T193Acceptance(LoopCase):
     def shape(self):
         """The g27 shape: #3 waits on landed #1 while main conflicts with int/g2; #4 waits on #3."""
         self.add(1, state="landed", group="g1")
-        self.add(2, state="merged", group="g2", target="int/g2")
+        self.add(2, state="merged", group="g2", target="int/g2", merged_sha=git(self.proj, "rev-parse", "main"))
         self.add(3, deps=[1], group="g2")
         self.add(4, deps=[2, 3], group="g2")
         self.group("g1", ["1"], state="landed", created="2026-11-20T00:00:00Z")

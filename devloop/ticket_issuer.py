@@ -643,6 +643,7 @@ class Issuer:
             r = t["round"]
             self._free = None
             self._red = None
+            self._integrated = None
             self._round_no, self._gates, self._unfinished, self._carried = r, {}, None, {}
             self._round_tested, self._round_runs = 0.0, 0
             self._gate_units = None
@@ -651,7 +652,8 @@ class Issuer:
             if feedback is None:
                 carried = getattr(self, "_carried", None)
                 units = getattr(self, "_gate_units", None)
-                self.save(lambda x: self._merged(x, costs, units=units,
+                integrated = getattr(self, "_integrated", None)
+                self.save(lambda x: self._merged(x, costs, units=units, sha=integrated,
                                                  **({"carried": carried} if carried else {})),
                           "merged into %s" % self.target)
                 self.round_costs = []
@@ -662,11 +664,13 @@ class Issuer:
             t = self.ticket()
         raise Stuck("rounds", rounds_text(t))
 
-    def _merged(self, t, costs, units=None, **detail):
+    def _merged(self, t, costs, units=None, sha=None, **detail):
         """The merged write. `units` (#74): the unit test ids this round's pre-merge gate selected
         (run_cases), kept as the ticket's `unit_ids` so a later merge of main into its group runs
-        them again (core.mergegate); None (a recovered merge) leaves the field as it is."""
-        merged.record(t, self.target, costs, **detail)
+        them again (core.mergegate); None (a recovered merge) leaves the field as it is. `sha`
+        (#93): the head integrate() moved the target to; a recovered merge records the t/<N> head
+        in_target found in the target."""
+        merged.record(t, self.target, costs, sha=sha or self.repo.sha("refs/heads/" + self.branch), **detail)
         if units is not None:
             t["unit_ids"] = list(units)
 
@@ -1215,7 +1219,9 @@ class Issuer:
                 if failed:
                     return "after taking in %s: %s" % (self.target, failed)
             self.owned(self.ticket())
-            if self.repo.move_ref(self.target, g.sha("HEAD"), old):
+            head = g.sha("HEAD")
+            if self.repo.move_ref(self.target, head, old):
+                self._integrated = head
                 return None
             time.sleep(1)
         return "%s kept moving while merging; try again" % self.target

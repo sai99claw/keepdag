@@ -286,7 +286,8 @@ class MergeBeforeStart(Dispatch):
 
     def moved(self, state="ready"):
         """g2 (#2) is the chain's head; int/g2 was made from main, then main moved. Returns main's sha."""
-        self.add(2, group="g2", state=state)
+        self.add(2, group="g2", state=state,
+                 **({"merged_sha": git(self.proj, "rev-parse", "main")} if state == "merged" else {}))
         self.group("g2", ["2"])
         git(self.proj, "branch", "int/g2", "main")
         with open(os.path.join(self.proj, "moved.txt"), "w") as fh:
@@ -406,7 +407,8 @@ class MergeBeforeStartLoop(LoopCase):
         self.config(aggressive_parallel=False)
 
     def test_main_is_merged_before_the_first_ticket_starts(self):
-        self.add(3, group="g2", state="merged", target="int/g2", cases={"run": ["case_3"]})
+        self.add(3, group="g2", state="merged", target="int/g2", cases={"run": ["case_3"]},
+                 merged_sha=git(self.proj, "rev-parse", "int/g2"))
         self.add(2, group="g2")
         g = {"id": "g2", "branch": "int/g2", "state": "open", "members": ["3", "2"], "fix_round": 0,
              "job": None, "created": "2026-11-21T00:00:00Z", "history": []}

@@ -819,7 +819,7 @@ class T123Acceptance(LoopCase):
     def verified_g1(self):
         sha = git(self.proj, "rev-parse", "main")
         git(self.proj, "branch", "int/g1", sha)
-        self.add(1, state="merged", group="g1")
+        self.add(1, state="merged", group="g1", merged_sha=sha)
         self.pool.update(lambda tx: tx.put_group({
             "id": "g1", "state": "verified", "verified_sha": sha, "branch": "int/g1", "members": ["1"],
             "job": None, "fix_round": 0}), "test: g1 verified")
@@ -1763,7 +1763,7 @@ class PagesCloseUnit(LoopCase):
     def land_case(self):
         sha = git(self.proj, "rev-parse", "HEAD")
         git(self.proj, "branch", "int/g1", sha)
-        self.add(1, state="merged", group="g1", target="int/g1")
+        self.add(1, state="merged", group="g1", target="int/g1", merged_sha=sha)
         self.group("g1", ["1"], state="verified", verified_sha=sha)
         self.page("pg", "g1")
         self.page("pt", "1")

@@ -9,10 +9,13 @@ from .gitx import Git
 from .pool import FROZEN_STATES, event, frozen_refusal
 
 
-def record(t, target, costs=(), **detail):
+def record(t, target, costs=(), sha=None, **detail):
     """The merged write on ticket `t`: the issuer's normal one (Issuer._merged) and the recovered
-    one after a stop; `detail` goes on the 'merged' event."""
+    one after a stop; `detail` goes on the 'merged' event. `sha` (#93): the head the target was
+    moved to (the recovered write: t/<N>'s head found in the target), kept as `merged_sha`."""
     t["state"], t["run"], t["feedback"] = "merged", None, []
+    if sha:
+        t["merged_sha"] = sha
     t.pop("handoff", None)
     t.setdefault("cost", []).extend(costs)
     if "approval_pending" in t:
@@ -35,6 +38,58 @@ def in_target(repo, t):
     if repo.is_ancestor(head, base):
         return False
     return repo.is_ancestor(head, tip)
+
+
+def missing(repo, tickets, sha):
+    """#93: the tickets (dicts, in the order given) whose code is not in commit `sha`, as
+    (id, merged_sha): merged_sha not an ancestor of (or equal to) `sha` (an unknown sha counts as
+    missing), or (id, None) for a ticket merged before merged_sha was recorded whose t/<N> is not
+    in its target (in_target; callers pass the target's head as `sha`). [] when all are present."""
+    lost = []
+    for t in tickets:
+        got = t.get("merged_sha")
+        if got:
+            if not repo.is_ancestor(got, sha):
+                lost.append((t.get("id"), got))
+        elif not in_target(repo, t):
+            lost.append((t.get("id"), None))
+    return lost
+
+
+def missing_lines(lost):
+    """One page line per (id, merged_sha) of missing()."""
+    return ["#%s merged_sha %s" % (i, s[:12]) if s else
+            "#%s merged_sha none (merged before merged_sha was recorded; t/%s is not in its target)" % (i, i)
+            for i, s in lost]
+
+
+def landed_losses(repo, tickets, main_sha):
+    """#93, for actl doctor: over the `landed` tickets of `tickets` (dicts), (lost, uncheckable,
+    checked): lost = [(id, sha12, "merged_sha" | "t/<id>")] whose merged_sha, else t/<N>'s head, is
+    not reachable from `main_sha`; uncheckable = ids with neither; checked = how many were checked.
+    main's history and the t/ branches are read once each, not once per ticket."""
+    landed = [t for t in tickets if t.get("state") == "landed"]
+    if not landed:
+        return [], [], 0
+    reach = set(repo.out("rev-list", main_sha).split())
+    heads = {}
+    for line in repo.out("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/t/").splitlines():
+        ref, _, obj = line.partition(" ")
+        heads[ref[len("refs/heads/"):]] = obj
+    lost, uncheckable, checked = [], [], 0
+    for t in landed:
+        ident = t.get("id")
+        sha, where = t.get("merged_sha"), "merged_sha"
+        if not sha:
+            where = "t/%s" % ident
+            sha = heads.get(where)
+        if not sha:
+            uncheckable.append(ident)
+            continue
+        checked += 1
+        if sha not in reach:
+            lost.append((ident, sha[:12], where))
+    return lost, uncheckable, checked
 
 
 def refusal(root, ident, t, to_state):

@@ -199,7 +199,7 @@ class T191Acceptance(LoopCase):
             "release": "held", "release_held": {"pause": 1, "at": "2026-11-28T10:00:00Z"}, "job": None,
             "fix_round": 0, "created": "2026-11-28T09:00:00Z"}), "test: g0 held")
         git(self.proj, "branch", "int/g1", sha)
-        self.add(1, state="merged", group="g1")
+        self.add(1, state="merged", group="g1", merged_sha=sha)
         self.pool.update(lambda tx: tx.put_group({
             "id": "g1", "state": "verified", "verified_sha": sha, "branch": "int/g1", "members": ["1"],
             "job": None, "fix_round": 0}), "test: g1 verified")

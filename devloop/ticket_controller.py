@@ -364,7 +364,8 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
             t = tx.ticket(ident)
             if t.get("state") == "running" and merged.in_target(self.repo, t):
                 t.pop("waiting", None)
-                merged.record(t, t.get("target"), found="t/%s already in %s; the issuer ended without "
+                merged.record(t, t.get("target"), sha=self.repo.sha("refs/heads/t/%s" % ident),
+                              found="t/%s already in %s; the issuer ended without "
                               "its merged write" % (ident, t.get("target")))
                 tx.put_ticket(t)
                 return

@@ -185,6 +185,15 @@ one, `actl doctor: no findings` when there is none, and exits 1 when any row is 
   with no open group: `actl dag move` or `actl tickets cancel`; a running ticket or group job whose
   process is gone: the controller's next tick takes it back). With no violation one
   `info: runnable: ...` row.
+- Whether the landed tickets' code is in main (#93, `core/merged.py` `landed_losses`, main's history
+  read once): each landed ticket's `merged_sha`, else its `refs/heads/t/<N>` head, must be reachable
+  from main. Any miss is one `warning: landed tickets whose code is not in <main>: #Y (merged_sha
+  <sha12>), #V (t/V <sha12>)` row (never shortened) with the fix `each listed sha holds code that never
+  reached <main>: bring it back with a new ticket (actl new --request "...")`; none is
+  `info: landed tickets in <main>: <n> checked`. Either ends with `; not checkable (no merged_sha, no
+  t/<N>): #W, ...` (the first 12, then `and N more`) when a landed ticket has neither. It is a warning,
+  not an error: an error means the project cannot run (D-146), and lost code is not repaired in place
+  but by a new ticket. No row when the pool cannot be read or no ticket is landed.
 - When `devloop.availability` is set (#53), doctor runs the probe once, uncached:
   `info: devloop.availability (<command>): <n> row(s), <k> usable`, or
   `warning: devloop.availability (<command>) failed: <why>; dispatch goes on with the stored cooldown records`.
@@ -1020,6 +1029,8 @@ between the two (SIGTERM: its own release; gone without an outcome: the controll
 the orphaned ticket), the ticket is not put back to ready while its code sits in the target: if
 t/<N>'s head moved past the target sha its round started on (`branch_base`) and is contained in
 the target, the same write records `merged` instead (one `merged` event with `found` saying so).
+Every merged write records `merged_sha` (#93): the head the target was moved to (in the recovered
+write, the t/<N> head found in the target). The PR-ready and landing checks below read it.
 
 A running ticket is handed off with `tickets.py handoff N`: the command writes a `handoff` request
 into the ticket and its issuer acts on it at a check point - right after a round starts (its
@@ -2733,7 +2744,8 @@ The release runs in a checkout of the landing commit and should leave its tracke
   change again. The pool is the only state; logs under `<worktrees>/runs/` are only logs.
 - **A state change and its page are one commit** (`core.pool.page_in`): a ticket or group that
   becomes stuck (issuer stuck, branch missing, main kept moving or conflicting without a fixer, red
-  after the last fix round or without a fixer, not landed without a regression, the manual check), a
+  after the last fix round or without a fixer, not landed without a regression, the manual check, a
+  merged member's code missing from the branch), a
   group paused for its environment, a ready ticket leaving a closed open group, a landing held by the
   phase, and a release's outcome (ok, failed, lost) write their page in the same pool write, so no
   crash leaves the state without the page that tells of it. `devloop.notify` runs after that commit.
@@ -2799,6 +2811,18 @@ The release runs in a checkout of the landing commit and should leave its tracke
   user's) is refused when it would make the ticket fail a check a new ticket passes (U9; a check
   the ticket already failed before the revision is not held against it): `REVISE FAILED`, nothing
   written.
+- **A group lands only with its members' code** (#93): when an open group goes to pr (`close_open`)
+  and again in `land()` before main moves, every merged member's `merged_sha` must be an ancestor of
+  (or equal to) the branch head, there the sha being landed (`core/merged.py` `missing`; an unknown
+  sha counts as missing). A ticket merged before `merged_sha` existed is checked by `in_target`
+  (t/<N>'s head moved past its round's `branch_base` and is in the group's branch); one without that
+  evidence blocks the group too. A miss makes the group stuck, with the event `merged code missing
+  from <branch> at <sha12>: #B, ...` and one decision page with a line per ticket (`#<N> merged_sha
+  <sha12>`, or `#<N> merged_sha none (...)`): main does not move and no ticket is written landed.
+  Bring the commits back into the branch and `actl tickets ready gK` checks it again, or cancel the
+  group. The check runs before any merge with main and the release record, so every merged_sha of a
+  landed ticket is an ancestor of its landed_sha; explore's landing without a regression goes
+  through the same `land()`.
 - **Thrown-out cases** (`cases_wrong`): the opener drops t/<N>-cases (kept under
   `refs/devloop/dropped/t<N>-cases-thrown-<n>`) only while it holds the ticket's issuer lock, so no
   issuer starts between the revision and the drop (F-03). A user answer takes the lock before its
