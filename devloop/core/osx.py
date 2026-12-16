@@ -157,12 +157,15 @@ def _close(stdin):
         stdin.close()
 
 
-def wait(proc, timeout):
-    """Wait for a spawned child; on timeout kill its tree. Returns (rc, timed_out). Anything else
-    that ends the wait (a signal's exception, KeyboardInterrupt) kills the tree too and is raised."""
+def wait(proc, timeout, on_timeout=None):
+    """Wait for a spawned child; on timeout kill its tree (on_timeout() is called first, while the
+    tree still runs). Returns (rc, timed_out). Anything else that ends the wait (a signal's
+    exception, KeyboardInterrupt) kills the tree too and is raised."""
     try:
         return proc.wait(timeout=timeout), False
     except subprocess.TimeoutExpired:
+        if on_timeout is not None:
+            on_timeout()
         kill_tree(proc.pid)
         try:
             proc.wait(timeout=10)
@@ -291,6 +294,37 @@ def group_members(pgid):
     if res.returncode != 0:
         return None
     return _ps_members(res.stdout, pgid)
+
+
+def _etime_seconds(text):
+    """Seconds of a ps etime field ([[dd-]hh:]mm:ss); None when it does not read as one."""
+    days, _, rest = text.rpartition("-")
+    parts = rest.split(":")
+    if not (days == "" or days.isdigit()) or not 2 <= len(parts) <= 3 or not all(p.isdigit() for p in parts):
+        return None
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + int(part)
+    return seconds + int(days or 0) * 86400
+
+
+def group_processes(pgid):
+    """(pid, seconds running, command line) of the processes of group `pgid` that are not zombies,
+    oldest first; None when they cannot be listed."""
+    try:
+        # subprocess directly, not run(): run's own timeout path calls kill_tree
+        res = subprocess.run([_bin("ps", "/bin/ps"), "-ww", "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat=",
+                              "-o", "etime=", "-o", "command="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    found = []
+    for line in res.stdout.splitlines():
+        cols = line.split(None, 4)
+        if len(cols) == 5 and cols[1] == str(pgid) and not cols[2].startswith("Z") and cols[0].isdigit():
+            found.append((int(cols[0]), _etime_seconds(cols[3]) or 0, cols[4].strip()))
+    return sorted(found, key=lambda f: (-f[1], f[0]))
 
 
 def processes_named(name):

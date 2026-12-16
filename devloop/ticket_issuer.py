@@ -2198,7 +2198,8 @@ class Issuer:
                          wait_check=self.check_handoff,
                          handoff_after=(self.cfg.handoff_wait_minutes * 60
                                         if self.cfg.handoff_wait_minutes is not None else None),
-                         limit_name=self.issuer_left_name() if left < self.cfg.agent_timeout_seconds else None)
+                         limit_name=self.issuer_left_name() if left < self.cfg.agent_timeout_seconds else None,
+                         outer=lambda: (self.left(), self.issuer_left_name()))
         self.pending.append(p)
         self.started_agents.append(p)
         if isinstance(getattr(p, "too_large", None), dict):     # D-147: known before any command started
