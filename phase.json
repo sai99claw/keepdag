@@ -1,0 +1,15 @@
+{
+  "phase": "explore",
+  "at": "2026-12-16T09:18:29Z",
+  "by": "main-session",
+  "reason": "owner (2026-12-16): fix issues #93 #92 #91 #90 #47 #48 through KeepDAG's own loop in explore; one full regression at the end on a cloud VM",
+  "history": [
+    {
+      "at": "2026-12-16T09:18:29Z",
+      "from": "iterate",
+      "to": "explore",
+      "by": "main-session",
+      "reason": "owner (2026-12-16): fix issues #93 #92 #91 #90 #47 #48 through KeepDAG's own loop in explore; one full regression at the end on a cloud VM"
+    }
+  ]
+}
