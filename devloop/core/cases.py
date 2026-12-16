@@ -70,6 +70,19 @@ def grant_covers(grant, unit):
     return unit[1] == name if CASE_RE.search(name) else unit[1] is None
 
 
+def entry_covers(ref, path):
+    """Issue #91: True when `ref`, the "path" of an `updates_tests` or `updates_tests_declined`
+    entry or of a fixer's `test_updates` entry, covers file `path` (repo-relative, `/`-separated,
+    as git lists it). A ref ending in `/` names a folder and covers every file under it at any
+    depth, not a sibling that only shares the prefix ("demo/expected/" is not
+    "demo/expected-old/"); any other ref names one file (a ::id is cut, grant_ref)."""
+    ref = grant_ref(ref)[0]
+    if ref.endswith("/"):
+        folder = ref.rstrip("/")
+        return bool(folder) and folder != "." and path.startswith(folder + "/")
+    return bool(ref) and ref == path
+
+
 def grant_text(grant):
     """The one sentence every page, prompt and event uses for what a grant lets the fixer rewrite."""
     path, name = grant_ref(grant)

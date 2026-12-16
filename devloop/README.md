@@ -936,7 +936,7 @@ the tickets' tests (#74), and is never the fixer's. The fixer changes no accepta
 tests that passed before pass again, in code, and hands in `decision` when it thinks a test is
 wrong. One kind of test change is allowed (#58): an old test asserting a behaviour that an
 acceptance item of a ticket of the group (merged into int/gK) explicitly redefines, when that
-ticket lists the file in `updates_tests`, or when the `done` hand-in declares it in
+ticket lists the file, or a folder holding it, in `updates_tests`, or when the `done` hand-in declares it in
 `test_updates` (`[{"path", "ticket", "acceptance", "old"}]`: the ticket must be a member, the
 acceptance item one of its own, as written or by its 1-based number). Never allowed this way, declared or
 not: a change outside the acceptance cases of a file carrying any ticket's case mark (only a person's grant, below, covers it). Never allowed whatever grants it: a deleted test file, an added skip or disabled test
@@ -2023,7 +2023,12 @@ Platform notes:
   format, a name or a count, after grepping the tests for the old value. The worker sees it in
   its ticket and updates those tests with its change without listing them in `tests_changed`; a
   fixer of the group may update them too (#58, the fix round check above). `actl tickets show N`
-  prints it with the rest of the ticket.
+  prints it with the rest of the ticket. An entry whose path ends in `/` names a folder and covers
+  every file under it at any depth, not a sibling sharing the prefix (#91): files one command
+  regenerates (golden snapshots) are one such entry, which may carry `"command"`, the command that
+  regenerates them (non-empty text when present, shape-checked; devloop never runs it: the worker sees
+  it in its ticket and runs it instead of editing the files by hand). `core.cases.entry_covers` is the
+  one rule for what an entry covers, in the opener's old-value check and in the fixer's grant.
 - Old values: when a new ticket's acceptance changes a quoted literal (`x`, "x", “x”, 「x」,
   『x』) from an old value (the words around it say so: "instead of", "rather than", "replaces",
   "no longer", "removes", "(was …)", "`a` to `b`", "`a` -> `b`", "`a` is replaced/removed",
@@ -2032,9 +2037,11 @@ Platform notes:
   `ticket_creator.check_new` runs `git grep -lF` for the value in the project's tracked tree and
   keeps the test files (`is_test_path` with the project's test roots). Each must be in the ticket's
   `updates_tests` or in `updates_tests_declined` (`[{"path": test file, "why": why it keeps
-  passing}]`, both non-empty; it grants nothing); otherwise the hand-in is refused like any invalid
+  passing}]`, both non-empty; it grants nothing), by name or under a folder entry there (a path
+  ending in `/`, in either list); otherwise the hand-in is refused like any invalid
   one, one sentence per old value naming at most 20 files (the rest counted), and the opener's one
-  retry gets them. A revision is not checked this way.
+  retry gets them. A revision is not checked this way. No size check of the ticket exists at
+  creation: the prompt size check at agent start (`devloop.prompt_max_bytes`) stays the only one.
 - The worker runs the verifier's cases, its own unit tests and the base set (`devloop.base_tests`,
   default `tests.unittest.base`) before handing in; the full suite is the regression's.
 - Before merging, the issuer runs, in one test slot, the verifier's cases and then the worker's unit

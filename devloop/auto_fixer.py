@@ -29,7 +29,8 @@ regression afterwards). Two kinds of red:
     ticket is frozen and cannot be revised. It only makes tests that passed before and fail now
     pass again, in code: it changes no acceptance case (D-110) and no test, except an old test
     that asserts a behaviour a member ticket's acceptance item redefines (issue #58, audit_round):
-    a test file listed in a member's `updates_tests`, or one the fixer's hand-in names in
+    a test file listed in a member's `updates_tests` (a folder entry there, a path ending in `/`,
+    grants every file under it, core.cases.entry_covers), or one the fixer's hand-in names in
     `test_updates` with that member and acceptance item - never a file carrying a case mark,
     never a deletion, a skip or a removed test; each such change is a group event and a line on
     the pages that follow (core.cases.fixer_edits_line). A fixer that thinks any other test is
@@ -1023,12 +1024,6 @@ SKIP_RE = re.compile(r"@(unittest\.)?skip|\.skipTest\(|unittest\.skip|pytest\.(m
 TEST_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+test", re.M)
 
 
-def _file_path(entry):
-    """The file part of a test reference: "path" or "path::id", `/`-separated, no leading ./."""
-    path = str(entry or "").split("::", 1)[0].strip().replace("\\", "/")
-    return path[2:] if path.startswith("./") else path
-
-
 def acceptance_item(ticket, ref):
     """The item of the ticket's acceptance list that `ref` names - its text as written (whitespace
     aside) or its 1-based number - or None."""
@@ -1042,17 +1037,19 @@ def acceptance_item(ticket, ref):
 
 def edit_grant(path, members, declared):
     """Issue #58: why the fixer may change test file `path`, as {"path", "ticket", "acceptance",
-    "by"}, or None. A member (a ticket merged into this group) that lists the file in its
-    `updates_tests` grants it ("updates_tests"); else a `test_updates` entry of the hand-in naming
-    the file, a member and an item of that member's acceptance list ("declared")."""
+    "by"}, or None. A member (a ticket merged into this group) that lists the file, or a folder
+    holding it (a path ending in `/`, core.cases.entry_covers), in its `updates_tests` grants it
+    ("updates_tests"); else a `test_updates` entry of the hand-in naming the file (or a folder
+    holding it), a member and an item of that member's acceptance list ("declared"). The grant
+    names the file itself."""
     for m in members or []:
         for entry in m.get("updates_tests") or []:
-            if isinstance(entry, dict) and _file_path(entry.get("path")) == path:
+            if isinstance(entry, dict) and casediff.entry_covers(entry.get("path"), path):
                 return {"path": path, "ticket": str(m.get("id")), "acceptance": str(entry.get("acceptance") or ""),
                         "by": "updates_tests"}
     by_id = {str(m.get("id")): m for m in members or []}
     for entry in declared if isinstance(declared, list) else []:
-        if not isinstance(entry, dict) or _file_path(entry.get("path")) != path:
+        if not isinstance(entry, dict) or not casediff.entry_covers(entry.get("path"), path):
             continue
         m = by_id.get(str(entry.get("ticket") or "").lstrip("#").strip())
         item = acceptance_item(m, entry.get("acceptance")) if m else None

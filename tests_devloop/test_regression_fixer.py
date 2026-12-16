@@ -1253,6 +1253,62 @@ class RedefinedTestUpdatesUnits(GitIsolatedCase):
         self.assertEqual(cases.fixer_edits_line({}), "")
 
 
+class FolderEntryGrantUnits(GitIsolatedCase):
+    """Issue #91: a member's updates_tests entry whose path ends in `/` grants the fixer every file
+    under that folder, and no file of a sibling folder sharing its prefix."""
+
+    MEMBERS = [{"id": "1", "acceptance": ["labels are sorted by name"],
+                "updates_tests": [{"path": "tests/golden/", "acceptance": "labels are sorted by name",
+                                   "command": "make golden"}]}]
+
+    def setUp(self):
+        super().setUp()
+        import auto_fixer
+        from core.gitx import Git
+        self.fixer = auto_fixer
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        git(self.tmp, "init", "-q", "-b", "main")
+        for path in ("tests/golden/a.txt", "tests/golden/sub/b.txt", "tests/golden-old/a.txt"):
+            self.write(path, "b, a\n")
+        self.g = Git(self.tmp)
+        self.start = self.commit()
+        git(self.tmp, "checkout", "-q", "-b", "int/g1")
+
+    def write(self, path, text):
+        full = os.path.join(self.tmp, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as fh:
+            fh.write(text)
+
+    def commit(self):
+        git(self.tmp, "add", "-A")
+        git(self.tmp, "commit", "-q", "-m", "c")
+        return git(self.tmp, "rev-parse", "HEAD")
+
+    def grant(self, path):
+        return {"path": path, "ticket": "1", "acceptance": "labels are sorted by name", "by": "updates_tests"}
+
+    def test_3_a_folder_entry_grants_the_files_under_it_only(self):
+        self.write("tests/golden/a.txt", "a, b\n")
+        self.write("tests/golden/sub/b.txt", "a, b\n")
+        self.commit()
+        refused, allowed = self.fixer.audit_round(self.g, self.start, "main", None, self.MEMBERS, None)
+        self.assertEqual(refused, [])
+        self.assertEqual(sorted(allowed, key=lambda a: a["path"]),
+                         [self.grant("tests/golden/a.txt"), self.grant("tests/golden/sub/b.txt")])
+        git(self.tmp, "reset", "-q", "--hard", self.start)
+        self.write("tests/golden-old/a.txt", "a, b\n")
+        self.commit()
+        refused, allowed = self.fixer.audit_round(self.g, self.start, "main", None, self.MEMBERS, None)
+        self.assertEqual(allowed, [])
+        self.assertEqual(len(refused), 1, refused)
+        self.assertTrue(refused[0].startswith("tests/golden-old/a.txt: test file changed"), refused)
+        self.assertEqual(self.fixer.edit_grant("tests/golden/a.txt", self.MEMBERS, None),
+                         self.grant("tests/golden/a.txt"))
+        self.assertIsNone(self.fixer.edit_grant("tests/golden-old/a.txt", self.MEMBERS, None))
+
+
 class FixRoundResolutionShapes(GitIsolatedCase):
     """The fix-round audit (auto_fixer.audit_round over core.cases.RoundChange) on real repos and
     real merges, one row per way a round can change a test file or resolve a merge of main. Each
