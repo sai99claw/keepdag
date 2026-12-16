@@ -30,7 +30,7 @@
   "vision": "VISION 「看板與統計」: 「我可以從看板知道:每張票在哪一步、誰在做、誰被什麼卡住」 — 進行中 no longer shows 結束了,沒有交件 for a verifier that is in fact moving to its next command or waiting for quota. Metric 「每張落地票的 token 與時間」: a round whose verifier dies at once on a quota error ends about one verifier run sooner, because its next command runs beside the worker instead of after the whole worker run (up to devloop.agent_timeout_seconds, 3600 s). Inferred, not measured.",
   "removes": "The serial collection order of a round's two agents (`for p in [work, ver]: p.finish(...)` in Issuer._round): the worker no longer decides when the verifier is collected. No gate, rule or step is added.",
   "id": "240",
-  "state": "ready",
+  "state": "cancelled",
   "round": 0,
   "created": "2026-12-16T12:01:41Z",
   "request": "GitHub issue #92, the misleading 進行中 row. In `devloop/ticket_issuer.py` `_round`, the worker and the verifier are started together but collected in list order (`for p in [work, ver]: p.finish(...)`). A verifier that dies in seconds (for example on a quota error) is not collected until the worker ends, perhaps an hour later: its chain does not rotate, its live record says `running` for a dead process, and the board prints 結束了,沒有交件. Collect whichever of the two ends first, and let its normal `finish` handling (rotation to the next command, cost row, live record) happen while the other still runs. Keep every rule of the round as it is: a revision arriving mid-round still stops both (`revised_mid_round`), an abnormally large prompt still goes stuck, costs and lessons are recorded once per agent, and the round's result is the same as today when both end normally.\nAcceptance:\n1. Worker and verifier started; the verifier's first command exits at once with a quota error while the worker runs 10 s: the verifier's next command starts before the worker ends.\n2. In that case no live record with a dead process and no result remains after one `poll_seconds`.\n3. Both end normally: the round's outcome, cost rows and events equal today's.\n4. A revision mid-round stops both agents as today.\nFor `vision`: \"看板 … 誰在做、誰被什麼卡住\" and metric \"token and time per landed ticket\" (a dead verifier costs the whole worker run before it is retried). For `removes`: the serial collection order.\nThis ticket may run in the iterate phase (a verifier also writes acceptance cases and the group runs a regression) or in the explore phase (no verifier, no regression per group). In both, the worker writes its own unit tests under `tests_devloop/` for every acceptance line above and runs only those tests plus the test modules of the files it changed; it does not run the full suite. Do not skip, delete or loosen an existing test; if an existing test asserts behaviour this request changes, update it to the new behaviour and say so in the hand-in. Update the matching section of `devloop/README.md` in the same ticket.\nStop or signal processes only through the existing helpers in `devloop/core/osx.py`; a diff line containing `os.kill`, `killpg`, `pkill` or `kill -` hits this project's hard_block and stops the ticket.\nOpen one ticket for this request unless the text says otherwise, and put it in a new group of its own.\n",
@@ -41,6 +41,12 @@
     {
       "at": "2026-12-16T12:01:41Z",
       "event": "opened"
+    },
+    {
+      "at": "2026-12-16T12:49:01Z",
+      "event": "cancelled with group g43",
+      "by": "main-session",
+      "why": "owner 2026-12-16: 「這邊的所有工作 改成由claude 自主運作 不要keepdag」; done directly by Claude Code, this ticket's text is the spec"
     }
   ],
   "cost": [
