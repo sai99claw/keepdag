@@ -306,8 +306,9 @@ class DispatchMixin:
     def held(t, cfg_now, now):
         """A ready ticket whose 'parked' mark names a role every command of which `cfg_now` gives
         is blocked in the cooldown file at `now` (after devloop.availability dropped what its usable
-        rows clear, core/availability.py): [(argv, record)] in chain order. None when it is
-        not held (no mark, no config, or a role with no usable chain)."""
+        rows clear, core/availability.py) or by a "usable": false command row of the probe
+        (availability.row_block): [(argv, record)] in chain order. None when it is not held (no
+        mark, no config, or a role with no usable chain)."""
         mark = t.get("parked")
         role = mark.get("role") if isinstance(mark, dict) else None
         if t.get("state") != "ready" or not isinstance(role, str) or cfg_now is None:
@@ -316,8 +317,12 @@ class DispatchMixin:
             argvs = cfg_now.agent_chain(role)
         except osx.OSFailure:
             return None
-        availability.refresh(cfg_now)   # #53: a usable probe row frees a held ticket's chain (cached)
-        recs = [(argv, cooldown.blocking(argv, now)) for argv in argvs]
+        probed = availability.lookup(cfg_now)   # #53: a usable probe row frees a held ticket's chain (cached)
+        availability.refresh(cfg_now, probed)
+        rows = availability.rows_of(probed)
+        retry = getattr(cfg_now, "quota_retry_seconds", None) or 1800
+        recs = [(argv, cooldown.blocking(argv, now) or availability.row_block(rows, argv, now, retry))
+                for argv in argvs]
         return None if any(rec is None for _, rec in recs) else recs
 
     def chains_now(self, snap):

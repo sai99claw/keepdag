@@ -32,6 +32,11 @@ def stamp(at):
     return time.strftime(FMT, time.gmtime(at))
 
 
+def iso(at, fmt="%Y-%m-%dT%H:%M:%S+00:00"):
+    """A probe row's measured_at / resets_at for epoch `at` (#90: ISO 8601 with an offset)."""
+    return time.strftime(fmt, time.gmtime(at))
+
+
 class Units(LoopCase):
     def test_member_of(self):
         self.assertEqual(agents.member_of(CREDIT), MEMBER)
@@ -318,7 +323,8 @@ class Wrapper(LoopCase):
         hand = self.go([w, "large"])                          # no probe: the stale record parks it
         self.assertIsNotNone(hand.cooling)
         self.assertEqual(self.runs(w), 0)
-        probe = self.probe([{"command": "rotate.sh m", "usable": True, "resets_at": None},
+        probe = self.probe([{"command": "rotate.sh m", "usable": True, "resets_at": None,
+                             "measured_at": iso(time.time())},
                             {"command": "other.sh m", "usable": False, "resets_at": "2026-12-04T08:36:00Z"}])
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -346,6 +352,13 @@ class Wrapper(LoopCase):
         probe = self.probe([{"member": "agy:office:helium", "usable": True}])
         with contextlib.redirect_stderr(io.StringIO()):
             hand = self.go([w, "large"], name="run3", availability=probe)
+        self.assertIsNotNone(hand.cooling)                 # #90: a member row clears no quota record
+        self.assertIn("tiers.sh m", self.records())
+        self.assertEqual(self.runs(w), 1)
+        measured = iso(cooldown.epoch(rec["since"]) + 1)      # measured after the hit
+        probe = self.probe([{"command": "tiers.sh m", "usable": True, "measured_at": measured}], name="p2")
+        with contextlib.redirect_stderr(io.StringIO()):
+            hand = self.go([w, "large"], name="run4", availability=probe)
         self.assertEqual(hand.kind, "done")
         self.assertNotIn("tiers.sh m", self.records())
 
@@ -358,8 +371,9 @@ class Wrapper(LoopCase):
         self.config(availability=self.probe([{"account": "claude/a1", "usable": True}]))
         with contextlib.redirect_stderr(io.StringIO()):
             gone = availability.refresh(Config(self.proj))
-        self.assertEqual([k for k, _ in gone], ["claude/a1 opus"])
-        self.assertEqual(sorted(self.records()), ["claude/a1", "claude/a1 sonnet", "claude/a2 opus"])
+        self.assertEqual([k for k, _ in gone], [])           # #90: an account row clears no quota record
+        self.assertEqual(sorted(self.records()), ["claude/a1", "claude/a1 opus", "claude/a1 sonnet",
+                                                  "claude/a2 opus"])
         self.config(availability=self.probe([{"account": "claude/a1", "usable": True, "state": "ok"}], name="p2"))
         with contextlib.redirect_stderr(io.StringIO()):
             gone = availability.refresh(Config(self.proj))
@@ -368,7 +382,8 @@ class Wrapper(LoopCase):
     def test_53_a_cached_result_already_applied_skips_the_cooldown_lock_until_the_file_changes(self):
         from core import availability
         self.park("claude/a2 opus")
-        self.config(availability=self.probe([{"account": "claude/a1", "usable": True}]))
+        self.config(availability=self.probe([{"command": "claude/a1 opus", "usable": True,
+                                              "measured_at": iso(time.time())}]))
         cfg = Config(self.proj)
         with mock.patch.object(cooldown, "drop", wraps=cooldown.drop) as drop, \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -399,7 +414,7 @@ class Wrapper(LoopCase):
 
     def test_53_one_probe_serves_a_burst_of_dispatches(self):
         w = self.exe("rotate.sh", ["echo '{\"kind\": \"done\"}' > \"$DEVLOOP_RESULT\""])
-        probe = self.probe([{"command": "rotate.sh m", "usable": True}])
+        probe = self.probe([{"command": "rotate.sh m", "usable": True, "measured_at": iso(time.time())}])
         with contextlib.redirect_stderr(io.StringIO()):
             for n in (1, 2):
                 self.park("rotate.sh m", since=stamp(time.time() - 3 * 86400))
@@ -450,7 +465,292 @@ class Wrapper(LoopCase):
         self.assertEqual(len(DispatchMixin.held(ticket, Config(self.proj), time.time())), 1)
         self.config(availability=self.probe([{"command": "rotate.sh m", "usable": True}]))
         with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(len(DispatchMixin.held(ticket, Config(self.proj), time.time())), 1)   # #90
+        self.config(availability=self.probe([{"command": "rotate.sh m", "usable": True,
+                                              "measured_at": iso(time.time())}], name="p2"))
+        with contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(DispatchMixin.held(ticket, Config(self.proj), time.time()))
+
+    # ---------------------------------------------------------------- #90 measured probe rows
+
+    OPUS = "agy/office claude-opus-5-5"
+
+    def quota_at(self, t, **fields):
+        rec = {"state": "quota", "since": stamp(t), "until": stamp(t + 4 * 86400)}
+        rec.update(fields)
+        return rec
+
+    def test_90_a_command_row_measured_after_the_hit_clears_its_quota_record(self):
+        from core import availability
+        t = int(time.time()) - 86400
+        rec = self.quota_at(t)
+        for measured in (iso(t + 300), iso(t + 300, "%Y-%m-%dT%H:%M:%SZ"),
+                         time.strftime("%Y-%m-%dT%H:%M:%S+08:00", time.gmtime(t + 300 + 8 * 3600))):
+            row = {"command": self.OPUS, "usable": True, "measured_at": measured}
+            for at in (t - 600, t + 600, None):
+                with self.subTest(measured=measured, at=at):
+                    self.assertTrue(availability.matches(row, self.OPUS, rec, at))
+        self.park(self.OPUS, since=stamp(t), until=stamp(t + 4 * 86400))
+        self.config(availability=self.probe([{"command": self.OPUS, "usable": True, "measured_at": iso(t + 300)}]),
+                    availability_ttl_seconds=0)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            gone = availability.refresh(Config(self.proj))
+        self.assertEqual([k for k, _ in gone], [self.OPUS])
+        self.assertNotIn(self.OPUS, self.records())
+        self.assertIn("availability: command %s is usable: dropped the quota record of %s (until %s)"
+                      % (self.OPUS, self.OPUS, stamp(t + 4 * 86400)), err.getvalue())
+
+    def test_90_a_command_row_not_measured_after_the_hit_keeps_its_quota_record(self):
+        from core import availability
+        t = int(time.time()) - 86400
+        rec = self.quota_at(t)
+        missing = object()
+        for measured in (iso(t - 60), iso(t), None, missing, "2026-12-16T10:44:29", "soon", t + 300):
+            row = {"command": self.OPUS, "usable": True}
+            if measured is not missing:
+                row["measured_at"] = measured
+            with self.subTest(measured=measured):
+                self.assertFalse(availability.matches(row, self.OPUS, rec, t + 600))
+        good = {"command": self.OPUS, "usable": True, "measured_at": iso(t + 300)}
+        for since in (None, "yesterday"):
+            with self.subTest(since=since):
+                self.assertFalse(availability.matches(good, self.OPUS, dict(rec, since=since), t + 600))
+        self.park(self.OPUS, since=stamp(t))
+        self.config(availability=self.probe([{"command": self.OPUS, "usable": True, "measured_at": iso(t - 60)}]),
+                    availability_ttl_seconds=0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(availability.refresh(Config(self.proj)), [])
+        self.assertIn(self.OPUS, self.records())
+
+    def test_90_account_rows_and_other_models_clear_no_quota_record(self):
+        from core import accounts, availability
+        t = int(time.time()) - 86400
+        self.park(self.OPUS, since=stamp(t))
+        argv = [os.path.join(accounts.adapters_dir(), "agy"), "--account", "agy/office", "--model", "claude-opus-5-5"]
+        for n, account in enumerate(({"account": "agy/office", "usable": True},
+                                     {"account": "agy/office", "usable": True, "measured_at": iso(t + 300)},
+                                     {"account": "agy/office", "usable": True, "state": "ok"})):
+            self.config(availability=self.probe([account, {"command": "agy/office gemini-4-hydrogen", "usable": True,
+                                                            "measured_at": iso(t + 300)}], name="p%d" % n),
+                        availability_ttl_seconds=0)
+            cfg = Config(self.proj)
+            with contextlib.redirect_stderr(io.StringIO()):
+                for _ in (1, 2):
+                    self.assertEqual(availability.refresh(cfg), [])
+            self.assertEqual(self.runs(os.path.join(self.tmp, "bin", "p%d" % n)), 2)
+            self.assertIn(self.OPUS, self.records())
+            self.assertEqual(cooldown.blocking(argv, time.time()), self.records()[self.OPUS])
+
+    def test_90_member_rows_clear_no_quota_record(self):
+        from core import availability
+        w = self.exe("tiers.sh", ["echo '{\"kind\": \"done\"}' > \"$DEVLOOP_RESULT\""])
+        self.park("tiers.sh m", members=["agy:office:helium"])
+        self.park("agy:office:helium")
+        self.park("other.sh m", member="agy:office:helium")
+        measured = iso(time.time())
+        for n, row in enumerate(({"member": "agy:office:helium", "usable": True, "measured_at": measured},
+                                 {"member": "agy:office:helium", "usable": True},
+                                 {"member": "agy:office:helium", "usable": True, "measured_at": measured,
+                                  "state": "ok"})):
+            with self.subTest(row=row):
+                probe = self.probe([row], name="p%d" % n)
+                self.config(availability=probe, availability_ttl_seconds=0)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(availability.refresh(Config(self.proj)), [])
+                    hand = self.go([w, "large"], name="run%d" % n, availability=probe, availability_ttl_seconds=0)
+                self.assertIsNotNone(hand.cooling)
+                self.assertEqual(sorted(self.records()), ["agy:office:helium", "other.sh m", "tiers.sh m"])
+        self.assertEqual(self.runs(w), 0)
+
+    def test_90_no_credit_and_login_records_keep_the_state_ok_rule(self):
+        from core import availability
+        rec = {"state": "needs_login", "since": stamp(time.time() - 60)}
+        ok = {"account": "agy/office", "usable": True, "state": "ok"}
+        self.assertTrue(availability.matches(ok, "agy/office", rec, time.time()))
+        self.assertFalse(availability.matches({"account": "agy/office", "usable": True}, "agy/office", rec,
+                                              time.time()))
+        self.assertFalse(availability.matches(ok, "agy/office", dict(rec, since=stamp(time.time() + 60)),
+                                              time.time()))                  # written after the probe ran
+        self.assertTrue(availability.matches(ok, "agy/office gemini", dict(rec, state="no_credit"), time.time()))
+        self.assertTrue(availability.matches({"member": "agy:office:helium", "usable": True, "state": "ok"},
+                                             "x", dict(rec, members=["agy:office:helium"]), time.time()))
+        self.park("agy/office", state="needs_login", until=None, since=stamp(time.time() - 60))
+        self.config(availability=self.probe([{"account": "agy/office", "usable": True}]), availability_ttl_seconds=0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(availability.refresh(Config(self.proj)), [])
+            self.config(availability=self.probe([ok], name="p2"))
+            self.assertEqual([k for k, _ in availability.refresh(Config(self.proj))], ["agy/office"])
+
+    def test_90_row_block_and_iso_epoch(self):
+        from core import availability
+        now = 1781000000.25
+        argv = ["/x/a", "--model", "m"]
+        self.assertIsNone(availability.row_block(None, argv, now, 900))
+        self.assertIsNone(availability.row_block([], argv, now, 900))
+        for row in ({"command": "a m", "usable": True}, {"command": "a", "usable": False},
+                    {"command": "a m x", "usable": False}, {"account": "a m", "usable": False},
+                    {"member": "a m", "usable": False}):
+            with self.subTest(row=row):
+                self.assertIsNone(availability.row_block([row], argv, now, 900))
+        want = {"state": "quota", "since": None, "text": "devloop.availability: command a m is not usable",
+                "probe": True}
+        got = availability.row_block([{"command": "a m", "usable": False}], argv, now, 900)
+        self.assertEqual(got, dict(want, until=stamp(1781000901)))
+        got = availability.row_block([{"command": "a m", "usable": False, "resets_at": iso(now + 600)}], argv, now, 900)
+        self.assertEqual(got, dict(want, until=stamp(1781000600)))
+        for reset in (iso(now - 600), "2026-12-16T10:44:29", "soon", None):
+            got = availability.row_block([{"command": "a m", "usable": False, "resets_at": reset}], argv, now, 900)
+            self.assertEqual(got["until"], stamp(1781000901))
+        e = availability.iso_epoch("2026-12-16T10:39:29Z")
+        self.assertEqual(e, availability.iso_epoch("2026-12-16T18:39:29+08:00"))
+        self.assertEqual(e, availability.iso_epoch("2026-12-16T10:39:29+00:00"))
+        self.assertEqual(e + 10 * 3600, availability.iso_epoch("2026-12-16T10:39:29-10:00"))
+        self.assertEqual(e + 0.5, availability.iso_epoch("2026-12-16T10:39:29.500+00:00"))
+        self.assertIsInstance(e, float)
+        for bad in ("2026-12-16T10:39:29", "soon", "", None, True, 1781000000, 1.5):
+            with self.subTest(bad=bad):
+                self.assertIsNone(availability.iso_epoch(bad))
+
+    def test_90_an_unusable_command_row_skips_that_member_for_this_start(self):
+        a = self.exe("a", ["echo '{\"kind\": \"done\", \"by\": \"a\"}' > \"$DEVLOOP_RESULT\""])
+        b = self.exe("b", ["echo '{\"kind\": \"done\", \"by\": \"b\"}' > \"$DEVLOOP_RESULT\""])
+        probe = self.probe([{"command": "a m", "usable": False}])
+        self.chain("worker", [a], [b], availability=probe, availability_ttl_seconds=0)
+        hand = agents.start(Config(self.proj), "worker", "go", self.proj, os.path.join(self.tmp, "run"), 30).finish()
+        self.assertEqual((self.runs(a), self.runs(b)), (0, 1))
+        self.assertEqual(hand.kind, "done")
+        self.assertEqual(hand.result["by"], "b")
+        fell = hand.cost["fell_back_from"]
+        self.assertEqual(len(fell), 1)
+        self.assertEqual(fell[0]["outcome"], agents.UNUSABLE_OUTCOME)
+        self.assertEqual(agents.UNUSABLE_OUTCOME, "not usable (probe)")
+        self.assertIn("a", fell[0]["command"])
+        self.assertIsNotNone(cooldown.epoch(fell[0]["until"]))
+        self.assertEqual(self.records(), {})
+        self.probe([])                                     # the next probe no longer names a
+        hand = agents.start(Config(self.proj), "worker", "go", self.proj, os.path.join(self.tmp, "run2"), 30).finish()
+        self.assertEqual(hand.result["by"], "a")
+        self.assertEqual((self.runs(a), self.runs(b)), (1, 1))
+
+    def test_90_other_unusable_rows_skip_nothing(self):
+        a = self.exe("a", ["echo '{\"kind\": \"done\"}' > \"$DEVLOOP_RESULT\""])
+        for n, row in enumerate(({"account": "a", "usable": False}, {"member": "a m", "usable": False},
+                                 {"command": "a", "usable": False}, {"command": "a m x", "usable": False})):
+            with self.subTest(row=row):
+                hand = self.go([a], name="run%d" % n, availability=self.probe([row], name="p%d" % n))
+                self.assertEqual(hand.kind, "done")
+                self.assertEqual(self.runs(a), n + 1)
+
+    def wait_on(self, chain, **devloop):
+        """Start `chain` with an on_quota hook in a thread: (calls, out, thread)."""
+        self.chain("worker", *chain, poll_seconds=1, availability_ttl_seconds=0, quota_retry_seconds=900, **devloop)
+        calls, out = [], {}
+
+        def hook(phase, row=None, until=None, text=None):
+            calls.append((phase, row, until, text))
+
+        def go():
+            try:
+                out["hand"] = agents.start(Config(self.proj), "worker", "go", self.proj,
+                                           os.path.join(self.tmp, "run"), 30, on_quota=hook).finish()
+            except Exception as exc:
+                out["error"] = exc
+        out["began"] = time.time()
+        th = threading.Thread(target=go, daemon=True)
+        th.start()
+        deadline = time.time() + 10
+        while not calls and time.time() < deadline and th.is_alive():
+            time.sleep(0.05)
+        self.assertNotIn("error", out)
+        self.assertTrue(calls, "no wait was handed to on_quota")
+        return calls, out, th
+
+    def ended(self, calls, out, th):
+        th.join(10)
+        self.assertFalse(th.is_alive())
+        self.assertNotIn("error", out)
+        self.assertIn("over", [c[0] for c in calls])
+        return out["hand"]
+
+    def test_90_every_member_blocked_by_rows_waits_until_a_row_goes(self):
+        a = self.exe("a", ["echo '{\"kind\": \"done\", \"by\": \"a\"}' > \"$DEVLOOP_RESULT\""])
+        b = self.exe("b", ["echo '{\"kind\": \"done\", \"by\": \"b\"}' > \"$DEVLOOP_RESULT\""])
+        reset = int(time.time()) + 600
+        for case, rows in (("reset", [{"command": "a m", "usable": False, "resets_at": iso(reset)},
+                                      {"command": "b m", "usable": False}]),
+                           ("retry", [{"command": "a m", "usable": False}, {"command": "b m", "usable": False}])):
+            with self.subTest(case=case):
+                probe = self.probe(rows, name="p-" + case)
+                calls, out, th = self.wait_on([[a], [b]], availability=probe)
+                phase, row, until, text = calls[0]
+                self.assertEqual((phase, row), ("wait", None))
+                if case == "reset":
+                    self.assertEqual(until, reset)
+                else:
+                    self.assertAlmostEqual(until, out["began"] + 900, delta=5)
+                self.assertIn("a m", text)
+                self.assertEqual((self.runs(a), self.runs(b)), (0, 0))
+                self.probe(rows[1:], name="p-" + case)     # a's row is gone
+                hand = self.ended(calls, out, th)
+                self.assertEqual(hand.result["by"], "a")
+                self.assertEqual((self.runs(a), self.runs(b)), (1, 0))
+                os.unlink(a + ".count")
+        # a row for a and a cooling record for b: the record going ends the wait
+        self.park("b m", until=stamp(time.time() + 3600))
+        probe = self.probe([{"command": "a m", "usable": False}], name="p-mixed")
+        calls, out, th = self.wait_on([[a], [b]], availability=probe)
+        self.assertEqual(calls[0][0], "wait")
+        cooldown.drop(lambda k, v: k == "b m")
+        hand = self.ended(calls, out, th)
+        self.assertEqual(hand.result["by"], "b")
+        self.assertEqual((self.runs(a), self.runs(b)), (0, 1))
+
+    def test_90_every_member_blocked_by_a_row_without_a_wait_or_with_a_handoff(self):
+        a = self.exe("a", ["echo '{\"kind\": \"done\"}' > \"$DEVLOOP_RESULT\""])
+        reset = int(time.time()) + 7200
+        probe = self.probe([{"command": "a m", "usable": False, "resets_at": iso(reset)}])
+        hand = self.go([a], availability=probe)
+        self.assertEqual((hand.cooling["command"], hand.cooling["state"], hand.cooling["until"]), ("a m", "quota", reset))
+        self.assertEqual(self.runs(a), 0)
+        with self.assertRaises(agents.LongWait) as caught:
+            agents.start(Config(self.proj), "worker", "go", self.proj, os.path.join(self.tmp, "run2"), 30,
+                         on_quota=lambda *x, **k: None, handoff_after=60).finish()
+        self.assertEqual(caught.exception.until, reset)
+        self.assertEqual(caught.exception.parked, [{"command": "a m", "state": "quota", "until": stamp(reset)}])
+        self.assertEqual(self.runs(a), 0)
+        self.assertEqual(self.records(), {})
+
+    def test_90_the_controller_holds_a_ticket_while_a_row_blocks_its_chain(self):
+        from controller.dispatch import DispatchMixin
+        a = self.exe("a", ["echo '{\"kind\": \"done\"}' > \"$DEVLOOP_RESULT\""])
+        self.chain("worker", [a], availability=self.probe([{"command": "a m", "usable": False}]),
+                   availability_ttl_seconds=0)
+        ticket = {"state": "ready", "parked": {"role": "worker"}}
+        held = DispatchMixin.held(ticket, Config(self.proj), time.time())
+        self.assertEqual(len(held), 1)
+        self.assertIs(held[0][1]["probe"], True)
+        self.assertEqual(held[0][1]["state"], "quota")
+        self.probe([])
+        self.assertIsNone(DispatchMixin.held(ticket, Config(self.proj), time.time()))
+        self.assertEqual(self.records(), {})
+
+    def test_90_a_failed_probe_drops_nothing_and_skips_nothing(self):
+        from core import availability
+        a = self.exe("a", ["echo '{\"kind\": \"done\"}' > \"$DEVLOOP_RESULT\""])
+        self.park("other.sh m")
+        failing = [self.probe([{"command": "a m", "usable": False},
+                               {"command": "other.sh m", "usable": True, "measured_at": iso(time.time())}],
+                              name="fails", code=3),
+                   self.probe("not json", name="garbage"),
+                   self.probe([{"command": "a m", "usable": False}], name="slow", extra="sleep 5")]
+        with mock.patch.object(availability, "PROBE_TIMEOUT", 1):
+            for n, probe in enumerate(failing):
+                with self.subTest(probe=probe), contextlib.redirect_stderr(io.StringIO()):
+                    hand = self.go([a], name="run%d" % n, availability=probe)
+                    self.assertEqual(hand.kind, "done")
+                    self.assertEqual(self.runs(a), n + 1)
+                    self.assertEqual(self.records()["other.sh m"]["state"], "quota")
 
     # ---------------------------------------------------------------- #60 probe scores order an entry
 
