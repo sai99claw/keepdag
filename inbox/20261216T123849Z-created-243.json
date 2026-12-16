@@ -1,0 +1,8 @@
+{
+  "kind": "created",
+  "ref": "243",
+  "text": "opened #243 Stable phase runs agents sandboxed when devloop.sandbox is unset; a missing sandbox program holds agent starts with one env page",
+  "at": "2026-12-16T12:38:49Z",
+  "acked": false,
+  "request_id": "r-20261216T122910Z-64605"
+}
