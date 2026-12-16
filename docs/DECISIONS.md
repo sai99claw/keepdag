@@ -835,3 +835,9 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 4. #89 等平靜:`devloop.max_load_per_cpu` 預設 null(使用者「預設關閉」);KeepDAG 自己設 1.5(使用者「開，1.5」)。`core/host.pressure()`/`wait_calm()` 是唯一的判斷，controller 記憶體閘也用它。設了門檻的專案:regression、release、未巢狀的 testiface 測試起跑前先等平靜(使用者「留著」);regression 有壓力時第二眼先等平靜、不受 RERUN_AT_MOST 限制，到期仍不平靜判 env 不判紅;release rc 1 仍照 D-122 #3 先開修正票(使用者「維持先開票，只多等平靜」),重跑排在 `release_queued.calm_until`,controller 不阻塞，之後的 tick 平靜或到期才跑。
 5. #89 發版接續：每次發版追加一列到 `<worktrees>/runs/release/<gid>.attempts.jsonl`(在 DEVLOOP_RELEASE_DIR 外);同 sha 上次失敗且沒部署時給指令 `DEVLOOP_RELEASE_RESUME`、`DEVLOOP_RELEASE_DONE`,跳不跳由專案發版指令決定(README「Resuming」)。
 - 流程裁示：平行的 agent 只跑相關測試;全套由主線一次跑一個分支，合了再 rebase 下一個。
+
+## D-152(2026-12-16)剩下的 issue 走 KeepDAG 自己的 devloop,explore 階段，最後一次回歸測試放雲端虛擬機
+使用者原話:「都排下去做 都處理下去 用keepdag 的最初階work flow」;階段選「explore」;#48 選「全都排 讓fable排 全做完再跑regression 我希望regression 你可以丟給你的雲端虛擬機跑」。
+1. 範圍:#93 #92 #91 #90 #47 #48 全部開票，由 Fable 規劃根因、拆票與群組順序(plan5.md),主線照它 `actl new` 與 `actl dag chain --set`。
+2. 階段:2026-12-16 phase iterate -> explore (actl phase set): owner (2026-12-16): fix issues #93 #92 #91 #90 #47 #48 through KeepDAG's own loop in explore; one full regression at the end on a cloud VM。explore 不寫驗收案例、各組不跑回歸、不發版;做完後主線在雲端虛擬機跑一次全套，紅了再開票修。
+3. 修復票池(D-146,實測):本機沒有 `pools/agent-control`,從 origin `pool/keepdag` clone 回來;裡面 g34–g37 停在 11-29(int 分支已不在),其工作已在 D-107 第 2、3 點直接合進 main。g36、g37 用 `actl tickets cancel`,g34、g35(pr,無指令可取消)用 devloop 自己的 `core.pool` 狀態函式標成 cancelled,事件寫明原因。g36/g37 的取消理由誤寫成 D-110,應為 D-107。之後 `actl doctor` 無 error。
