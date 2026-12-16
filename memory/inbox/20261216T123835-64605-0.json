@@ -1,0 +1,7 @@
+{
+  "layer": "project",
+  "name": "project",
+  "text": "tests.unittest.map in board/config.json lists test modules by name for devloop/* and tests_devloop/*; a new test module is not selected for changed files, so tickets should place cases in existing modules.",
+  "source": "request (opener)",
+  "at": "2026-12-16T12:38:33Z"
+}

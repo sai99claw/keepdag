@@ -1,0 +1,7 @@
+{
+  "layer": "role",
+  "name": "creator",
+  "text": "When a ticket adds a controller-wide hold, mirror an existing hold (memory short, D-146 runnable) gate by gate: dispatch, merge step, fixer start, keeper, the busy count and the exit of a run without --forever; a hold that leaves the busy count alone makes a run without --forever spin.",
+  "source": "request (opener)",
+  "at": "2026-12-16T12:38:33Z"
+}
