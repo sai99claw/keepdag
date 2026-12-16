@@ -1,0 +1,8 @@
+{
+  "kind": "created",
+  "ref": "235",
+  "text": "opened #235 A group lands only when every merged ticket's merged_sha is in the landed sha; doctor lists landed tickets whose code is not in main",
+  "at": "2026-12-16T10:28:22Z",
+  "acked": false,
+  "request_id": "r-20261216T101445Z-61242"
+}
