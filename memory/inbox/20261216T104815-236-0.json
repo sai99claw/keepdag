@@ -1,0 +1,7 @@
+{
+  "layer": "project",
+  "name": "project",
+  "text": "run_tests.py takes unittest ids relative to the test roots (module.Class.test, e.g. test_no_credit.Wrapper.test_53_x); path-style ids (tests_devloop/x.py::C::t) all fail with ImportError, so write module-style ids into tickets.",
+  "source": "request (opener)",
+  "at": "2026-12-16T10:48:13Z"
+}
