@@ -56,7 +56,7 @@
   "vision": "VISION 看板與統計: 「看板讀流程本來就會留下的東西,不要求 agent 為了看板多做動作」 (the board reads only #238's page fields; no agent does anything for it); metric 「等我處理的事積了多少」: the number becomes one source equal to the 要你判 cards (measured on main: a page about a stuck ticket reads 2 against 1 card, a stuck group without a page reads 0 against 1 card), a main-session question is answered with one press, and up to 20 answers given for the owner are visible without reading the decisions log.",
   "removes": "The second waiting count in board_data.metrics() (its own unread-page + stuck-ticket count; it now reads len(user_waiting_cards)), and the hand-copied list of answers given for the user in DECISIONS (the board's 代你答的 list shows them from the pool's `answer` fields).",
   "id": "241",
-  "state": "ready",
+  "state": "cancelled",
   "round": 0,
   "created": "2026-12-16T12:14:09Z",
   "request": "GitHub issue #92, board side; needs the page row's `answer` and `asked_by` fields added by the previous change to `actl tickets`. In `devloop/board_data.py` and `devloop/board_render.py`: (1) add a list 代你答的 that shows the recent decision pages whose `answer.by` is not the user (question or page text, the answer's action, why, by whom, when), newest first, capped at 20; (2) a page asked by the main session renders on 要你判 as a card with its question, its default, a line saying that work proceeds on the default without waiting (and, once its ticket or group has landed, that the work was done on the default), and two controls: 照建議 (runs `actl tickets ack PAGE --by NAME`) and 改成 with a text field (runs `actl tickets ack PAGE --by NAME --answer=TEXT`); it has no other buttons and stays listed after its subject has finished; (3) `metrics()` stops computing its own \"waits for the user\" figure and uses `len(user_waiting_cards(...))`, the same value as the title and the badge. The board reads only what the pool already holds; no agent does anything extra for it.\nAcceptance:\n1. A page written by `actl tickets ask` shows on 要你判 with question, default and the two controls; the title shows `(1)`; the metric equals the number of cards. It is still shown after the ticket it refers to has landed, with the line that the work was done on the default.\n2. A page answered with `--by main` shows under 代你答的 with its why, and not under 要你判.\n3. A page answered by the user shows under neither.\n4. `metrics()` and the title can no longer disagree: one function is the only source (assert by a pool where the old two computations differed, e.g. an unacked page whose subject is finished).\n5. Pressing 照建議 stores an `accept` answer; submitting 改成 with a text stores a `change` answer with that text; after either the card is gone.\nFor `vision`: \"看板讀流程本來就會留下的東西\" and metric \"等我處理的事積了多少\". For `removes`: the second waiting count in `metrics()`, and the hand-copied list of answers given for the user in DECISIONS.\nThis ticket may run in the iterate phase (a verifier also writes acceptance cases and the group runs a regression) or in the explore phase (no verifier, no regression per group). In both, the worker writes its own unit tests under `tests_devloop/` for every acceptance line above and runs only those tests plus the test modules of the files it changed; it does not run the full suite. Do not skip, delete or loosen an existing test; if an existing test asserts behaviour this request changes, update it to the new behaviour and say so in the hand-in. Update the matching section of `devloop/README.md` in the same ticket.\nStop or signal processes only through the existing helpers in `devloop/core/osx.py`; a diff line containing `os.kill`, `killpg`, `pkill` or `kill -` hits this project's hard_block and stops the ticket.\nOpen one ticket for this request unless the text says otherwise, and put it in a new group of its own.\n",
@@ -67,6 +67,12 @@
     {
       "at": "2026-12-16T12:14:09Z",
       "event": "opened"
+    },
+    {
+      "at": "2026-12-16T12:49:11Z",
+      "event": "cancelled with group g44",
+      "by": "main-session",
+      "why": "owner 2026-12-16: 「這邊的所有工作 改成由claude 自主運作 不要keepdag」; done directly by Claude Code, this ticket's text is the spec"
     }
   ],
   "cost": [

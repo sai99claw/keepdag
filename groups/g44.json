@@ -1,7 +1,7 @@
 {
   "id": "g44",
   "branch": "int/g44",
-  "state": "open",
+  "state": "cancelled",
   "members": [
     "241"
   ],
@@ -12,6 +12,12 @@
     {
       "at": "2026-12-16T12:14:09Z",
       "event": "opened by the opener for #241"
+    },
+    {
+      "at": "2026-12-16T12:49:11Z",
+      "event": "cancelled by the user",
+      "by": "main-session",
+      "why": "owner 2026-12-16: 「這邊的所有工作 改成由claude 自主運作 不要keepdag」; done directly by Claude Code, this ticket's text is the spec"
     }
   ]
 }
