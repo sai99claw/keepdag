@@ -1,0 +1,7 @@
+{
+  "layer": "role",
+  "name": "creator",
+  "text": "When a ticket turns a blocking collection into an interleaved one, list every wait inside the collected call (the process, quota sleep, parked wait, login re-probe, slot wait) and decide for each whether it may hold back the other agents. Making only the process wait non-blocking just moves the bug onto the other agent.",
+  "source": "request (opener)",
+  "at": "2026-12-16T12:01:31Z"
+}

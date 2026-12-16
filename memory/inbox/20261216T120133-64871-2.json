@@ -1,0 +1,7 @@
+{
+  "layer": "project",
+  "name": "project",
+  "text": "run_tests.py ids for this project are unittest names without the folder (test_issuer, test_issuer.ReviseHandIn). A path such as tests_devloop/test_issuer.py or tests_devloop.test_issuer fails to import and runs nothing.",
+  "source": "request (opener)",
+  "at": "2026-12-16T12:01:31Z"
+}

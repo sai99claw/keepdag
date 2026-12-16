@@ -1,0 +1,7 @@
+{
+  "layer": "project",
+  "name": "project",
+  "text": "osx.alive (and so inflight.status) can tell an unreaped zombie is dead only in the zombie's own parent: from any other process it reads as alive. Only the slot watcher (slots.Slot.release_when_done) reaps an agent before its starter collects it, so a case that expects an exited agent's live record to read `ended` must set devloop.machine_slots.",
+  "source": "request (opener)",
+  "at": "2026-12-16T12:01:31Z"
+}
