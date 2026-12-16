@@ -45,11 +45,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import chain, dagedit, memory, merged  # noqa: E402
 from core import dag as dagmod  # noqa: E402
-from core import accounts, cooldown, inflight, osx, pages, release  # noqa: E402
+from core import accounts, cooldown, inflight, lateanswer, osx, pages, release  # noqa: E402
 from core import cases as casediff  # noqa: E402
 from core.gitx import Git, GitError  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
-from core.pool import ack_in, close_pages, event, set_group_state, shown_state  # noqa: E402
+from core.pool import ack_in, answer_page_in, close_pages, event, set_group_state, shown_state  # noqa: E402
 
 
 def regression_line(cfg, g):
@@ -433,11 +433,14 @@ def cmd_wait(pool, args, poll):
             return 0
 
 
-def cmd_ack(pool, args):
+def cmd_ack(pool, args, cfg):
     """Mark a page (or --all) read, recording the answer on it (core.pool.ack_in). A question of the
     main session (asked_by main, #92) is answered accept, or change with `--answer TEXT`; `--all`
     leaves those unread. From the board (--via web) a page for the main session (audience main,
-    F-15) is refused: the main session alone acks it."""
+    F-15) is refused: the main session alone acks it. A change answer reaches the work by itself
+    (#242, core.lateanswer): after the ack's write ticket_creator revises the asked ticket or opens
+    a request, and one later write puts the answer page, naming what was opened; a subject that
+    names nothing gets its answer page in the ack's write."""
     by = args.by
     web = getattr(args, "via", None) == "web"
     answer = getattr(args, "answer", None)
@@ -446,8 +449,11 @@ def cmd_ack(pool, args):
     if answer is not None and not answer.strip():
         raise osx.OSFailure("--answer is blank; give the changed answer, or leave --answer out to accept")
 
+    late = {}
+
     def change(tx):
         n = 0
+        late.clear()
         row = tx.data.inbox.get(args.page) if args.page else None
         if answer is not None and row is not None and row.get("asked_by") != pages.MAIN:
             raise osx.OSFailure("page %s is not a question of the main session; --answer only answers one "
@@ -462,8 +468,18 @@ def cmd_ack(pool, args):
                         continue
                     raise osx.OSFailure("page %s is for the main session: it acks it there (actl tickets ack %s), "
                                         "not the board" % (name, name))
-                ack_in(tx, name, by, ("change" if answer is not None else "accept") if asked else "ack",
-                       answer or "")
+                if asked and answer is not None:
+                    how = lateanswer.route(tx.data, str(row.get("ref")))
+                    acked = ack_in(tx, name, by, "change", answer, answer_page=False)
+                    if how == "none":
+                        fu = lateanswer.none(acked)
+                        late["line"] = lateanswer.line(fu)
+                        late["page"] = answer_page_in(tx, name, fu, late["line"])
+                    else:
+                        late.update(route=how, row=dict(acked))
+                else:
+                    ack_in(tx, name, by, ("change" if answer is not None else "accept") if asked else "ack",
+                           answer or "")
                 n += 1
                 ref = str(row.get("ref") or "")
                 if not args.all:
@@ -473,6 +489,14 @@ def cmd_ack(pool, args):
                         (tx.put_ticket if ref in tx.data.tickets else tx.put_group)(subject)
         return n
     print("acked %d" % pool.update(change, "inbox: ack"))
+    if "route" in late:
+        fu = lateanswer.follow_up(cfg, pool, args.page, late["row"], late["route"], by, getattr(args, "via", None))
+        late["line"] = lateanswer.line(fu)
+        late["page"] = pool.update(lambda tx: answer_page_in(tx, args.page, fu, late["line"]),
+                                   "inbox: answer to %s" % args.page)
+    if "line" in late:
+        print(late["line"])
+        print(late["page"])
     return 0
 
 
@@ -919,8 +943,8 @@ def main(argv=None):
             return cmd_handoff(pool, args)
         if args.cmd == "wait":
             return cmd_wait(pool, args, cfg.poll_seconds)
-        return {"list": lambda p, a: cmd_list(p, a, cfg), "show": cmd_show, "inbox": cmd_inbox, "ack": cmd_ack,
-                "ask": cmd_ask, "lessons": cmd_lessons,
+        return {"list": lambda p, a: cmd_list(p, a, cfg), "show": cmd_show, "inbox": cmd_inbox,
+                "ack": lambda p, a: cmd_ack(p, a, cfg), "ask": cmd_ask, "lessons": cmd_lessons,
                 "usage": cmd_usage,
                 "ready": lambda p, a: _set(p, a.id, "ready", a.why, a.by, a.page),
                 "cancel": lambda p, a: _set(p, a.id, "cancelled", a.why, a.by, a.page)}[args.cmd](pool, args)
