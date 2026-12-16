@@ -72,7 +72,9 @@ revise.
 
 The tests the ticket lists in `updates_tests` assert an old behaviour its acceptance item
 redefines: update each to the new behaviour along with your change (they count as declared;
-leave them out of `tests_changed`), never looser than that item.
+leave them out of `tests_changed`), never looser than that item. An entry whose path ends in `/`
+names every test file under that folder; when it carries a `command`, run that command to
+regenerate those files instead of editing them by hand.
 
 ## Hand-in
 

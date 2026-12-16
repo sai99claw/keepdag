@@ -49,6 +49,10 @@ which trade-off the user prefers). Hand in a question; the main session asks the
   "tests/test_x.py::TestY::test_z", "acceptance": "the acceptance item, copied as written, that
   redefines it", "old": "the old value it asserts"}]`. The worker updates those tests with the
   change, and a fixer may update them if one is missed. Leave it out when nothing asserts the old value.
+  Files that one command regenerates (golden snapshots, generated expectations) are one entry naming
+  their folder, a path ending in `/` that covers every test file under it, with that command in
+  "command": `{"path": "demo/expected/", "acceptance": "...", "old": "...", "command": "make
+  snapshots"}`, never one entry per file. `updates_tests_declined` takes a folder path the same way.
   This is checked: when an acceptance item changes a quoted value from an old one (`` `a` `` to
   `` `b` ``, `b` instead of `a`, replaces / removes / no longer `a`, 「a」改成「b」, 不再出現「a」, and
   every "old" above), devloop greps the project's test files for the old value, and every file

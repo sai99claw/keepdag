@@ -272,6 +272,37 @@ class TestUnitGrantUnits(GitIsolatedCase):
         self.assertIn("the whole file", cases.grant_text("tests/test_suite.py"))
 
 
+class EntryCoversUnits(unittest.TestCase):
+    """Issue #91: core.cases.entry_covers is the one rule for what an updates_tests,
+    updates_tests_declined or test_updates entry covers; a path ending in `/` names a folder."""
+
+    ROWS = [(("demo/expected/", "demo/expected/case_00.txt"), True),
+            (("demo/expected/", "demo/expected/sub/a.json"), True),
+            (("./demo/expected/", "demo/expected/case_00.txt"), True),
+            (("tests/test_x.py", "tests/test_x.py"), True),
+            (("./tests/test_x.py::TestY::test_z", "tests/test_x.py"), True),
+            (("demo/expected/", "demo/expected-old/case_00.txt"), False),
+            (("demo/expected/", "demo/other/a.txt"), False),
+            (("demo/expected/", "demo/expected"), False),
+            (("demo/expected", "demo/expected/case_00.txt"), False),
+            (("/", "demo/expected/case_00.txt"), False),
+            (("./", "tests/test_x.py"), False),
+            (("", "tests/test_x.py"), False),
+            ((None, "tests/test_x.py"), False)]
+
+    def test_2_the_table(self):
+        from core import cases
+        for (ref, path), want in self.ROWS:
+            with self.subTest(ref=ref, path=path):
+                self.assertIs(cases.entry_covers(ref, path), want)
+
+    def test_6_one_rule_one_place(self):
+        import auto_fixer
+        import ticket_creator
+        self.assertFalse(hasattr(ticket_creator, "_test_file"))
+        self.assertFalse(hasattr(auto_fixer, "_file_path"))
+
+
 class CaseGrantLoop(LoopCase):
     """Q1 (A.0) end to end: the fixer rewrites landed #7's case under member #1's acceptance item;
     the round is kept, the event names it and the landed page lists it."""

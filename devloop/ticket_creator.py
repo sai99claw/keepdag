@@ -18,7 +18,8 @@ Opening: the creator prompt devloop/prompts/creator.md (its role card first), th
 ticket devloop/prompts/ticket.example.json and the live part of the DAG go to the opener agent. Its hand-in is
 validated here (fields, DAG references, no cycles, the soft cap devloop.max_tickets_per_request:
 more tickets need a "split_reason", shown on the created page, #73, and every test file holding an
-old value the acceptance changes listed in updates_tests or updates_tests_declined) and written to the pool in one
+old value the acceptance changes listed in updates_tests or updates_tests_declined, or under a folder entry
+there, a path ending in "/") and written to the pool in one
 push; one retry with the validation errors if it is wrong. Every ticket and opener page of one
 request records the same request_id. Anything that touches direction, business logic or
 user experience the request does not settle comes back as a question for the main session.
@@ -249,10 +250,13 @@ def _hard_block_problems(t, where, cfg):
 
 def updates_tests_problems(value, where):
     """Problems with a ticket's `updates_tests` (issue #58), as sentences: a list of objects, each
-    with a non-empty "path" (a test file, or path::test id) and "acceptance" (the item of this
-    ticket that redefines the behaviour the test asserts); "old" (the old value) is optional."""
-    shape = ("%s: \"updates_tests\" must be a list of {\"path\": test file or path::id, \"acceptance\": "
-             "the acceptance item that redefines the behaviour, \"old\": the old value it asserts}" % where)
+    with a non-empty "path" (a test file, path::test id, or a folder ending in "/" that covers every
+    test file under it, issue #91) and "acceptance" (the item of this ticket that redefines the
+    behaviour the test asserts); "old" (the old value) and "command" (the command that regenerates
+    a folder's files) are optional."""
+    shape = ("%s: \"updates_tests\" must be a list of {\"path\": test file, path::id, or a folder ending in "
+             "\"/\", \"acceptance\": the acceptance item that redefines the behaviour, \"old\": the old value it "
+             "asserts, \"command\": the command that regenerates the folder's files}" % where)
     if not isinstance(value, list):
         return [shape]
     out = []
@@ -265,14 +269,18 @@ def updates_tests_problems(value, where):
                 out.append("%s: \"updates_tests\"[%d] needs a non-empty \"%s\"" % (where, k, f))
         if "old" in item and not isinstance(item.get("old"), str):
             out.append("%s: \"updates_tests\"[%d]: \"old\" must be text" % (where, k))
+        if "command" in item and (not isinstance(item.get("command"), str) or not item.get("command").strip()):
+            out.append("%s: \"updates_tests\"[%d]: \"command\" must be the command that regenerates the "
+                       "folder's files" % (where, k))
     return out
 
 
 def declined_problems(value, where):
     """Problems with a ticket's `updates_tests_declined`: a list of objects, each with a non-empty
-    "path" (a test file that contains an old value the acceptance changes) and "why" (why that
-    test keeps passing unchanged)."""
-    shape = ("%s: \"updates_tests_declined\" must be a list of {\"path\": test file, \"why\": why it keeps "
+    "path" (a test file that contains an old value the acceptance changes, or a folder ending in "/"
+    that covers every test file under it) and "why" (why that test keeps passing unchanged)."""
+    shape = ("%s: \"updates_tests_declined\" must be a list of {\"path\": test file or a folder ending in "
+             "\"/\", \"why\": why it keeps "
              "passing with the change}" % where)
     if not isinstance(value, list):
         return [shape]
@@ -341,22 +349,18 @@ def old_values(t):
     return [v for v in out if len(v.strip()) >= 3 and re.search(r"\w", v) and not (v in seen or seen.add(v))]
 
 
-def _test_file(path):
-    path = str(path).split("::")[0].strip().replace("\\", "/")
-    return path[2:] if path.startswith("./") else path
-
-
 def old_value_problems(t, where, cfg):
     """Every test file (core.cases.is_test_path with the project's test roots) of the project's
     tracked tree that contains an old value the ticket changes (old_values; git grep -F) must be
-    in its "updates_tests" or "updates_tests_declined": one sentence per old value naming the files
-    that are in neither (at most OLD_VALUE_FILES, the rest counted)."""
+    in its "updates_tests" or "updates_tests_declined", by name or under a folder entry (a path
+    ending in "/", core.cases.entry_covers): one sentence per old value naming the files that are
+    in neither (at most OLD_VALUE_FILES, the rest counted)."""
     root = getattr(cfg, "root", None)
     values = old_values(t)
     if not root or not values:
         return []
-    named = {_test_file(e.get("path")) for f in ("updates_tests", "updates_tests_declined")
-             for e in (t.get(f) if isinstance(t.get(f), list) else []) if isinstance(e, dict) and e.get("path")}
+    named = [e.get("path") for f in ("updates_tests", "updates_tests_declined")
+             for e in (t.get(f) if isinstance(t.get(f), list) else []) if isinstance(e, dict) and e.get("path")]
     roots = casesmod.test_roots(cfg)
     repo = Git(root)
     out = []
@@ -365,7 +369,8 @@ def old_value_problems(t, where, cfg):
         if not res.ok:
             continue
         missing = sorted(p for p in res.out.split("\0")
-                         if p and casesmod.is_test_path(p, roots) and p not in named)
+                         if p and casesmod.is_test_path(p, roots)
+                         and not any(casesmod.entry_covers(ref, p) for ref in named))
         if not missing:
             continue
         more = len(missing) - OLD_VALUE_FILES

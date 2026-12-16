@@ -53,7 +53,8 @@ acceptance case (a verifier's case carries its ticket's case mark, `case_mark` a
 `T<id>Acceptance`) and no test, except two kinds. First, an old test that asserts a behaviour (an
 order, a format, a name, a count) that an acceptance item of a ticket above explicitly redefines.
 Update such a test to exactly what that item says, when
-- its file is in that ticket's `updates_tests` (nothing more to declare), or
+- its file is in that ticket's `updates_tests`, or under a folder entry there (a path ending in
+  `/`) (nothing more to declare), or
 - you declare it in your hand-in: `"test_updates": [{{"path": "<test file>", "ticket": "<id of a
   ticket above>", "acceptance": "<that ticket's acceptance item, copied as written>", "old": "<the
   old value the test asserted>"}}]`, one entry per file.
