@@ -611,8 +611,10 @@ def cmd_release(pool, cfg, args):
             gid, ", #".join(g.get("members") or []), sha[:12], rel_log), cfg, gid, sha))
         print("group %s released" % gid)
         return 0
-    pool.report("decision", gid, release.with_checkout("group %s (%s): the re-run release failed - not retried, not "
-                "rolled back (release log: %s):\n%s" % (gid, sha[:12], rel_log, release.failure_text(rel_log, text)),
+    stage = release.staged_failure(text)
+    pool.report("decision", gid, release.with_checkout("group %s (%s): the re-run release %s (release log: %s):\n%s" % (
+                gid, sha[:12], "failed - not retried, not rolled back" if stage is None
+                else "stopped at stage %s - not retried" % stage, rel_log, release.failure_text(rel_log, text)),
                 cfg, gid, sha),
                 **pages.ask(
                     "%s is in %s (%s) but its release failed: leave it for now, or run the release again?" % (
