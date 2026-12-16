@@ -402,7 +402,7 @@ class BlockedTestsPage(LoopCase):
 
     def test_answering_the_page_grants_its_tests(self):
         name, _row = self.page("decision_blocked_tests")
-        res = self.run_py("tickets.py", "ready", "g1", "--page", name, "--why", "go")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--page", name, "--why", "go")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         g = self.snap().groups["g1"]
         self.assertEqual([(a["path"], a.get("case")) for a in g.get("allow_tests") or []],
@@ -444,7 +444,7 @@ class Issue87Loop(LoopCase):
         self.assertEqual(row.get("allow_tests"), [self.REF], row)
         text = cases.grant_text(self.REF)
         self.assertIn(text, row["text"])
-        res = self.run_py("tickets.py", "ready", "g1", "--page", name, "--why", "grant the page's test")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--page", name, "--why", "grant the page's test")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         g = self.snap().groups["g1"]
         self.assertTrue([h for h in g["history"] if text in h["event"]], g["history"])
@@ -487,7 +487,7 @@ class ReadyGroupMainSessionChange(LoopCase):
         git(tree, "add", "-A")
         git(tree, "commit", "-q", "-m", "main session fix")
         new = git(tree, "rev-parse", "HEAD")
-        res = self.run_py("tickets.py", "ready", "g1", "--why", "fixed by hand")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--why", "fixed by hand")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         text = "main session changed int/g1: %s..%s" % (old[:12], new[:12])
         self.assertIn(text, res.stdout)
@@ -495,13 +495,13 @@ class ReadyGroupMainSessionChange(LoopCase):
         self.assertEqual(len(ev), 1)
 
     def test_no_change_no_event(self):
-        res = self.run_py("tickets.py", "ready", "g1", "--why", "again")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--why", "again")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertFalse([h for h in self.snap().groups["g1"]["history"]
                           if h["event"].startswith("main session changed")])
 
     def test_allow_test_is_stored_on_the_group(self):
-        res = self.run_py("tickets.py", "ready", "g1", "--allow-test", "cases/test_case_7.py::T7Acceptance",
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--allow-test", "cases/test_case_7.py::T7Acceptance",
                           "--allow-test", "tests/test_suite.py", "--why", "they assert what #1 redefined")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         g = self.snap().groups["g1"]
@@ -512,7 +512,7 @@ class ReadyGroupMainSessionChange(LoopCase):
     def test_a_grant_that_names_nothing_on_the_branch_is_refused(self):
         for ref in ("nosuch.py", "tests/test_suite.py::T99Acceptance"):
             with self.subTest(ref):
-                res = self.run_py("tickets.py", "ready", "g1", "--allow-test", ref, "--why", "x")
+                res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--allow-test", ref, "--why", "x")
                 self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
                 g = self.snap().groups["g1"]
                 self.assertFalse(g.get("allow_tests"), g)

@@ -41,7 +41,7 @@ class F1CancelFrozen(LoopCase):
             with self.subTest(group=gstate):
                 self.setUp()
                 self.merged_in(gstate)
-                res = self.run_py("tickets.py", "cancel", "1", "--why", "no longer needed")
+                res = self.run_py("tickets.py", "cancel", "--by", "user", "1", "--why", "no longer needed")
                 self.assertEqual(res.returncode, 2, (res.stdout, res.stderr))
                 self.assertIn("actl tickets cancel g1", res.stderr)
                 self.assertEqual(self.state(1), "merged")
@@ -49,7 +49,7 @@ class F1CancelFrozen(LoopCase):
     def test_cancel_of_a_landed_ticket_is_refused(self):
         self.add(1)
         put(self.pool, dict(self.snap().ticket("1"), state="landed"))
-        res = self.run_py("tickets.py", "cancel", "1", "--why", "x")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "1", "--why", "x")
         self.assertEqual(res.returncode, 2, (res.stdout, res.stderr))
         self.assertIn("feature complete", res.stderr)
         self.assertEqual(self.state(1), "landed")
@@ -64,7 +64,7 @@ class F1CancelFrozen(LoopCase):
 
     def test_cancelling_the_stuck_group_still_cancels_its_merged_ticket(self):
         self.merged_in("stuck")
-        res = self.run_py("tickets.py", "cancel", "g1", "--why", "x")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "g1", "--why", "x")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.state(1), "cancelled")
 
@@ -183,8 +183,8 @@ class F2SaveFailsAfterIntegrate(LoopCase):
         self.stuck_in_target()
         cancel = pool_mod.frozen_cancel_reason("1", "merged", "g1")
         ready = pool_mod.frozen_reason("1", "merged")
-        for args, line in ((("tickets.py", "cancel", "1", "--why", "x"), "tickets: " + cancel),
-                           (("tickets.py", "ready", "1", "--why", "x"), "tickets: " + ready),
+        for args, line in ((("tickets.py", "cancel", "--by", "user", "1", "--why", "x"), "tickets: " + cancel),
+                           (("tickets.py", "ready", "--by", "user", "1", "--why", "x"), "tickets: " + ready),
                            (("ticket_creator.py", "--revise", "1", "--from", "user", "--decision", "cancel",
                              "--reason", "x"), "ticket_creator: " + cancel),
                            (("ticket_creator.py", "--revise", "1", "--from", "user", "--decision", "retry",
@@ -207,7 +207,7 @@ class F2SaveFailsAfterIntegrate(LoopCase):
     def test_a_stuck_ticket_whose_code_is_not_in_the_target_can_still_be_cancelled(self):
         self.stuck_in_target()
         git(self.proj, "update-ref", "refs/heads/int/g1", self.snap().ticket("1")["branch_base"]["t/1"])
-        res = self.run_py("tickets.py", "cancel", "1", "--why", "x")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "1", "--why", "x")
         self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
         self.assertEqual(self.state(1), "cancelled")
 

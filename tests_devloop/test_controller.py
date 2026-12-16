@@ -207,7 +207,7 @@ class T51Acceptance(LoopCase):
         ev = self.events(snap.groups["g1"], "environment fixed: verify again")
         self.assertEqual([(e.get("by"), e.get("why")) for e in ev], [("a@x.com", "fixed")])
         self.assertEqual((snap.inbox[p1].get("acked"), snap.inbox[p1].get("acked_by")), (True, "a@x.com"))
-        res = subprocess.run([os.path.join(HOME, "bin", "actl"), "tickets", "rerun", "g2", "--page", p2],
+        res = subprocess.run([os.path.join(HOME, "bin", "actl"), "tickets", "rerun", "g2", "--page", p2, "--by", "user"],
                              cwd=self.proj, env=self.env, capture_output=True, text=True, timeout=120)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         snap = self.snap()
@@ -385,7 +385,7 @@ class PausedGroupPieces(LoopCase):
     def test_rerun_through_actl_accepts_an_unpaused_pr_group(self):
         self.put("g1")
         page = self.pool.report("env", "g1", "t")
-        res = subprocess.run([os.path.join(HOME, "bin", "actl"), "tickets", "rerun", "g1", "--page", page],
+        res = subprocess.run([os.path.join(HOME, "bin", "actl"), "tickets", "rerun", "g1", "--page", page, "--by", "user"],
                              cwd=self.proj, env=self.env, capture_output=True, text=True, timeout=60)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(len(res.stdout.strip().splitlines()), 1)
@@ -401,7 +401,7 @@ class PausedGroupPieces(LoopCase):
         page = self.pool.report("env", "g1", "t")
         before = git(self.pool_path, "rev-parse", "HEAD")
         for ident in ("g1", "g2", "g7", "3"):
-            res = self.run_py("tickets.py", "rerun", ident, "--page", page)
+            res = self.run_py("tickets.py", "rerun", "--by", "user", ident, "--page", page)
             self.assertEqual(res.returncode, 2, ident)
             self.assertEqual(len(res.stderr.strip().splitlines()), 1, res.stderr)
         self.assertIn("g<N>", res.stderr)
@@ -850,7 +850,7 @@ class T80Acceptance(LoopCase):
         sha12 = g["landed_sha"][:12]
         name, row = self.one(("decision",), "g1")
         # W7: the re-run through tickets.py release fails the same way and writes a new page
-        res = self.run_py("tickets.py", "release", "g1")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1")
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         name7, row7 = self.one(("decision",), "g1", names=(name,))
         for label, page in (("W6", row), ("W7", row7)):

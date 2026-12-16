@@ -300,7 +300,7 @@ class T52Acceptance(LoopCase):
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.snap().groups["g1"]["state"], "stuck")
-        res = self.run_py("tickets.py", "ready", "g1", *ready_args)
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", *ready_args)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -309,7 +309,7 @@ class T52Acceptance(LoopCase):
 
     def test_item1_via_web_is_stored_on_the_note(self):
         self.stuck_group("g1", 7)
-        res = self.run_py("tickets.py", "ready", "g1", "--note", "x", "--via", "web")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--note", "x", "--via", "web")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         last = self.snap().groups["g1"]["notes"][-1]
         self.assertEqual(set(last), {"text", "by", "at", "via"}, last)
@@ -318,14 +318,14 @@ class T52Acceptance(LoopCase):
         # no --via, and --via main: no via key
         for gid, ident, extra in (("g2", 8, ()), ("g3", 9, ("--via", "main"))):
             self.stuck_group(gid, ident)
-            res = self.run_py("tickets.py", "ready", gid, "--note", "y", *extra)
+            res = self.run_py("tickets.py", "ready", "--by", "user", gid, "--note", "y", *extra)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             last = self.snap().groups[gid]["notes"][-1]
             self.assertEqual(set(last), {"text", "by", "at"}, last)
         # --via takes only main or web
         self.stuck_group("g4", 10)
         before = self.snap().groups["g4"]
-        res = self.run_py("tickets.py", "ready", "g4", "--note", "z", "--via", "other")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g4", "--note", "z", "--via", "other")
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
         self.assertEqual(self.snap().groups["g4"], before)
 
@@ -337,7 +337,7 @@ class T52Acceptance(LoopCase):
         self.assertNotIn("\x07", prompt)
 
     def test_item2_note_without_via_is_not_wrapped(self):
-        res = self.run_py("tickets.py", "ready", "--help")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "--help")
         self.assertIn("--via", res.stdout, "the ready subcommand has no --via")
         prompt = self.ruled_flow("--note", "keep the newer output")
         self.assertIn(self.HEADER, prompt.splitlines())
@@ -363,13 +363,13 @@ class T52Acceptance(LoopCase):
         self.add(1)
         self.plan(worker={"1": ["red"]}, fixer={"g1": ["decision", "rejected", "fix"]})
         self.controller()
-        res = self.run_py("tickets.py", "ready", "g1", "--note", "bad web note", "--via", "web", "--why", "recheck")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--note", "bad web note", "--via", "web", "--why", "recheck")
         self.assertEqual(res.returncode, 0, res.stderr)
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)
         notes = self.snap().groups["g1"]["notes"]
         self.assertTrue(notes[-1].get("rejected"), notes)
-        res = self.run_py("tickets.py", "ready", "g1", "--why", "try again without note")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--why", "try again without note")
         self.assertEqual(res.returncode, 0, res.stderr)
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -385,11 +385,11 @@ class T52Acceptance(LoopCase):
         self.add(1)
         self.plan(worker={"1": ["red"]}, fixer={"g1": ["decision", "decision", "rejected"]})
         self.controller()
-        res = self.run_py("tickets.py", "ready", "g1", "--note", "earlier web note", "--via", "web", "--why", "web")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--note", "earlier web note", "--via", "web", "--why", "web")
         self.assertEqual(res.returncode, 0, res.stderr)
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)
-        res = self.run_py("tickets.py", "ready", "g1", "--note", "cli ruling", "--why", "cli")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--note", "cli ruling", "--why", "cli")
         self.assertEqual(res.returncode, 0, res.stderr)
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -1651,7 +1651,7 @@ class T81Acceptance(LoopCase):
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.snap().groups["g1"]["state"], "stuck")
-        res = self.run_py("tickets.py", "ready", "g1", "--note", "print the key", "--via", "web")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--note", "print the key", "--via", "web")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -3925,7 +3925,7 @@ class T73Acceptance(LoopCase):
         before = len(self.full_runs())
         os.unlink(self.blocker)
         rerun_at = time.time()
-        res = self.run_py("tickets.py", "rerun", "g1")
+        res = self.run_py("tickets.py", "rerun", "--by", "user", "g1")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

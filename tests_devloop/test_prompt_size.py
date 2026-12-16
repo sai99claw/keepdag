@@ -462,7 +462,7 @@ class MergerChain(LoopCase):
         self.assertTrue(any("not attempted (attempt 1)" in (h.get("event") or "") for h in g["history"]))
         # the main session raises the limit and reruns: the same round runs and lands
         self.config(prompt_limits={"agy": None})
-        res = self.run_py("tickets.py", "rerun", "g1", "--why", "limit raised")
+        res = self.run_py("tickets.py", "rerun", "--by", "user", "g1", "--why", "limit raised")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -570,7 +570,7 @@ class EveryRole(LoopCase):
         self.assertIn("fix round 1 of g1: the prompt is too large", res.stderr, "stopped there: no regression")
         # the main session raises the limit and reruns: the same round 1 runs the fixer and lands
         self.config(prompt_limits={"agy": None})
-        res = self.run_py("tickets.py", "rerun", "g1", "--why", "limit raised")
+        res = self.run_py("tickets.py", "rerun", "--by", "user", "g1", "--why", "limit raised")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)

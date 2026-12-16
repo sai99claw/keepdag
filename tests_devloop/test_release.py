@@ -97,7 +97,7 @@ class T9Acceptance(LoopCase):
         trees = self.worktrees()
         history = len(self.snap().groups["g1"].get("history") or [])
         open(self.flag, "w").close()
-        res = self.run_py("tickets.py", "release", "g1")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         lines = self.out_lines()
         self.assertEqual(len(lines), 3, "the release ran exactly once: %r" % lines)
@@ -119,7 +119,7 @@ class T9Acceptance(LoopCase):
         decisions = len(self.pages("decision"))
         history = len(self.snap().groups["g1"].get("history") or [])
         time.sleep(1.1)  # page names are unique to the second
-        res = self.run_py("tickets.py", "release", "g1")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1")
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         grp = self.snap().groups["g1"]
         self.assertEqual(grp["release"], "failed")
@@ -135,18 +135,18 @@ class T9Acceptance(LoopCase):
     def test_an_ok_release_is_refused_unless_again(self):
         self.land_failed()
         open(self.flag, "w").close()
-        res = self.run_py("tickets.py", "release", "g1")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(self.snap().groups["g1"]["release"], "ok")
         before, inbox = self.out_lines(), len(self.snap().inbox)
         self.assertEqual(len(before), 3)
-        res = self.run_py("tickets.py", "release", "g1")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1")
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
         self.assertEqual(len(res.stderr.strip().splitlines()), 1, res.stderr)
         self.assertEqual(self.out_lines(), before, "a refused release ran")
         self.assertEqual(len(self.snap().inbox), inbox, "a refused release left a page")
         time.sleep(1.1)
-        res = self.run_py("tickets.py", "release", "g1", "--again")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1", "--again")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(len(self.out_lines()), 6, "--again ran the release once more")
         self.assertEqual(self.snap().groups["g1"]["release"], "ok")
@@ -168,13 +168,13 @@ class ReleaseRerun(LoopCase):
     def test_unknown_or_unlanded_group_is_refused_and_nothing_runs(self):
         out = os.path.join(self.tmp, "out")
         self.config(release="echo ran >> %s" % out)
-        res = self.run_py("tickets.py", "release", "g9")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g9")
         self.assertEqual(res.returncode, 2, res.stderr)
         self.assertEqual(len(res.stderr.strip().splitlines()), 1, res.stderr)
         self.assertIn("g9", res.stderr)
         self.pool.update(lambda tx: tx.put_group({"id": "g2", "state": "pr", "members": ["1"],
                                                   "branch": "int/g2"}), "test: open group")
-        res = self.run_py("tickets.py", "release", "g2")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g2")
         self.assertEqual(res.returncode, 2, res.stderr)
         self.assertEqual(len(res.stderr.strip().splitlines()), 1, res.stderr)
         self.assertIn("g2", res.stderr)
@@ -188,7 +188,7 @@ class ReleaseRerun(LoopCase):
         with self.assertRaises(osx.OSFailure) as ctx:
             Config(self.proj).require_release()
         pages = len(self.snap().inbox)
-        res = self.run_py("tickets.py", "release", "g1")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1")
         self.assertEqual(res.returncode, 2, res.stderr)
         self.assertIn(str(ctx.exception), res.stderr)
         self.assertEqual(len(self.snap().inbox), pages)
@@ -198,7 +198,7 @@ class ReleaseRerun(LoopCase):
         out = os.path.join(self.tmp, "out")
         self.config(release="sleep 5; echo done >> %s" % out, release_timeout_seconds=1)
         before = len(self.decisions())
-        res = self.run_py("tickets.py", "release", "g1", timeout=60)
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1", timeout=60)
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertEqual(self.snap().groups["g1"]["release"], "failed")
         new = self.decisions()
@@ -211,7 +211,7 @@ class ReleaseRerun(LoopCase):
     def test_actl_tickets_release_runs_it_too(self):
         self.land_failed()
         self.config(release="true")
-        res = subprocess.run([os.path.join(HOME, "bin", "actl"), "tickets", "release", "g1"], cwd=self.proj,
+        res = subprocess.run([os.path.join(HOME, "bin", "actl"), "tickets", "release", "g1", "--by", "user"], cwd=self.proj,
                              env=self.env, capture_output=True, text=True, timeout=120)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(self.snap().groups["g1"]["release"], "ok")
@@ -732,7 +732,7 @@ class T21Acceptance(LoopCase):
         left = self.wt("runs", "release", "g1", "left.txt")
         self.assertTrue(os.path.isfile(left), "the first run's file was not kept")
         open(flag, "w").close()
-        res = self.run_py("tickets.py", "release", "g1")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(self.snap().groups["g1"]["release"], "ok")
         text = self.log_text()
@@ -800,7 +800,7 @@ class T106Acceptance(LoopCase):
     def test_rerun_page_has_its_header_and_the_same_block(self):
         self.land(self.STAGED)
         before = set(self.snap().inbox)
-        res = self.run_py("tickets.py", "release", "g1")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1")
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         new = [r["text"] for k, r in self.snap().inbox.items()
                if k not in before and r["kind"] == "decision" and r["ref"] == "g1"]
@@ -901,7 +901,7 @@ class T210Acceptance(LoopCase):
         g1 = self._land("echo x >> README.md; exit 7")
         self.assertEqual(g1["release"], "failed")
         before = set(self.snap().inbox)
-        res = self.run_py("tickets.py", "release", "g1")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1")
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         new = [r["text"] for k, r in self.snap().inbox.items()
                if k not in before and r["kind"] == "decision" and r["ref"] == "g1"]
@@ -1241,7 +1241,7 @@ class T209Acceptance(LoopCase):
         self.assertEqual(first[0]["text"].split("\n")[0], self._deployed_header("g1", g1["landed_sha"], log),
                          first[0]["text"])
         before = set(self.snap().inbox)
-        res = self.run_py("tickets.py", "release", "g1")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1")
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         new = [r["text"] for k, r in self.snap().inbox.items()
                if k not in before and r["kind"] == "decision" and r["ref"] == "g1"]
@@ -1452,7 +1452,7 @@ class T142Acceptance(LoopCase):
         with open(self.group_file(), "rb") as fh:
             before = fh.read()
         try:
-            res = self.run_py("tickets.py", "release", "g1", timeout=10)
+            res = self.run_py("tickets.py", "release", "--by", "user", "g1", timeout=10)
         except subprocess.TimeoutExpired:
             self.fail("tickets.py release g1 did not end within 10 s")
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
@@ -1466,13 +1466,13 @@ class T142Acceptance(LoopCase):
     def test_item8_tickets_release_claims_the_job_so_a_second_run_is_refused_meanwhile(self):
         self.landed_fixture(release="failed")
         self.config(release="sleep 4; touch %s" % self.marker)
-        first = subprocess.Popen(["python3", os.path.join(LOOP, "tickets.py"), "release", "g1"], cwd=self.proj,
+        first = subprocess.Popen(["python3", os.path.join(LOOP, "tickets.py"), "release", "--by", "user", "g1"], cwd=self.proj,
                                  env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: first.poll() is None and first.kill())
         self.wait_for(lambda: (self.snap().groups["g1"].get("job") or {}).get("stamp", {}).get("pid") == first.pid,
                       30, "tickets.py release wrote its claim on g1's job")
         self.assertEqual(self.snap().groups["g1"]["job"]["by"], "tickets release")
-        second = self.run_py("tickets.py", "release", "g1", timeout=30)
+        second = self.run_py("tickets.py", "release", "--by", "user", "g1", timeout=30)
         self.assertEqual(second.returncode, 2, second.stdout + second.stderr)
         self.assertIn("group g1: its release is still running (pid %d" % first.pid, second.stderr)
         out, err = first.communicate(timeout=60)
@@ -1484,7 +1484,7 @@ class T142Acceptance(LoopCase):
     def test_item8_with_a_dead_release_job_tickets_release_runs_and_drops_the_job(self):
         out = self.release_job_out()
         self.landed_fixture(release="failed", job={"kind": "release", "stamp": self.dead_stamp(), "out": out})
-        res = self.run_py("tickets.py", "release", "g1", timeout=60)
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1", timeout=60)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertTrue(os.path.exists(self.marker), "the release command did not run")
         g = self.snap().groups["g1"]

@@ -305,7 +305,7 @@ class BranchMovedPastTheRound(FixerCase):
         return self.commit_on_branch("impl_1.txt", "fixed\n", "fix by the main session")
 
     def ready(self, *extra):
-        return self.run_py("tickets.py", "ready", "g1", *extra)
+        return self.run_py("tickets.py", "ready", "--by", "user", "g1", *extra)
 
     # ------------------------------------------------------------ tickets ready gN
 

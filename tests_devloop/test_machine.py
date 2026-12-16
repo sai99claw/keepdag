@@ -1457,7 +1457,7 @@ class T144Acceptance(LoopCase):
     def popen_release(self):
         out = open(os.path.join(self.tmp, "release-%d.out" % (time.time() * 1000)), "w+")
         self.addCleanup(out.close)
-        proc = subprocess.Popen(["python3", os.path.join(LOOP, "tickets.py"), "release", "g1"],
+        proc = subprocess.Popen(["python3", os.path.join(LOOP, "tickets.py"), "release", "--by", "user", "g1"],
                                 cwd=self.proj, env=self.env, stdout=out, stderr=subprocess.STDOUT, text=True)
 
         def reap():
@@ -1501,7 +1501,7 @@ class T144Acceptance(LoopCase):
         start = os.path.join(self.tmp, "start.txt")
         self.config(release="python3 -c 'import time; print(repr(time.time()))' > %s" % start)
         child, released_at = self.hold_machine(4)
-        res = self.run_py("tickets.py", "release", "g1", timeout=120)
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1", timeout=120)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertTrue(os.path.exists(start), "the release command never ran")
         with open(start) as fh:
@@ -1539,7 +1539,7 @@ class T144Acceptance(LoopCase):
         marker = os.path.join(self.tmp, "release-ran")
         self.config(release="touch %s" % marker)
         self.hold_machine(10)
-        res = self.run_py("tickets.py", "release", "g1", timeout=60)
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1", timeout=60)
         self.assertFalse(os.path.exists(marker), "the release command ran while the machine was held")
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertEqual(self.group().get("release"), "failed")
@@ -1591,7 +1591,7 @@ class T144Acceptance(LoopCase):
         self.landed_group()
         seen = os.path.join(self.tmp, "machine-seen.txt")
         self.config(release='printf %%s "$DEVLOOP_MACHINE" > %s' % seen)
-        res = self.run_py("tickets.py", "release", "g1", timeout=60)
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1", timeout=60)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         with open(seen) as fh:
             self.assertEqual(fh.read(), os.path.join(self.slot_dir, "exclusive"))
@@ -1601,7 +1601,7 @@ class T144Acceptance(LoopCase):
         self.landed_group()
         seen = os.path.join(self.tmp, "slot-seen.txt")
         self.config(release='printf %%s "$DEVLOOP_SLOT" > %s' % seen)
-        res = self.run_py("tickets.py", "release", "g1", timeout=60)
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1", timeout=60)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         with open(seen) as fh:
             self.assertEqual(fh.read(), os.path.join(self.slot_dir, "slot-0"))

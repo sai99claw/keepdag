@@ -438,7 +438,7 @@ def serve(cfg, pool, host, port, key):
                     argv = ["--request-file", "{input}", "--via", "web"]
                     if page:
                         argv.extend(["--page", page])
-                        one_job(page, lambda: submit(cfg, "回答並交代", argv, text, by=self.user,
+                        one_job(page, lambda: submit(cfg, "回答並交代", argv, text, by=self.user or "user",
                                                      act=("request", page, "request")))
                         sent, where = act_draft("request", page), "./?tab=decide&sent="
                     else:
