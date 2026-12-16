@@ -1,0 +1,7 @@
+{
+  "layer": "project",
+  "name": "project",
+  "text": "Running the whole module test_fixer_contract through run_tests.py comes back unmeasured: it imports MergerLoop from test_merger at module level, so its ids include test_merger.MergerLoop.* that were not asked. Name its classes in tickets instead of the module.",
+  "source": "request (opener)",
+  "at": "2026-12-16T11:24:22Z"
+}
