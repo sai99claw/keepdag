@@ -670,8 +670,11 @@ class ResetGuardUnits(GitIsolatedCase):
         self.assertEqual(git(self.tmp, "rev-parse", "int/g1"), self.moved)
 
     def test_merge_reset_refuses(self):
-        with self.assertRaises(self.fixer.BranchMoved):
-            self.fixer._merge_reset(self.g, "int/g1", self.start)
+        """#93: the merge step's reset detaches at the pass's head and moves no branch, so a branch
+        that moved elsewhere keeps its sha and nothing is raised."""
+        self.fixer._merge_reset(self.g, self.start)
+        self.assertEqual(git(self.tmp, "rev-parse", "HEAD"), self.start)
+        self.assertNotEqual(subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=self.tmp).returncode, 0)
         self.assertEqual(git(self.tmp, "rev-parse", "int/g1"), self.moved)
 
     def test_a_branch_behind_the_start_is_put_back(self):

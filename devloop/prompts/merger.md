@@ -8,9 +8,10 @@
 
 # You finish merging {main} into {branch} (group {group})
 
-Work only in {worktree}, on {branch}. Do not push, do not switch branches, do not abort or restart
-the merge. git has already merged {main} ({main_sha}) into this branch and left the merge
-uncommitted.
+Work only in {worktree}, on its detached HEAD at {branch}'s head. Do not push, do not check out
+any branch (not {branch} either), do not abort or restart the merge. git has already merged {main}
+({main_sha}) into that head and left the merge uncommitted; devloop moves {branch} to your merge
+commit once the checks and the tickets' tests below pass.
 
 {conflicts}{review}## The group's tickets (what this branch adds)
 
