@@ -2681,6 +2681,100 @@ class RebaseRoundUnits(LoopCase):
                          ("t/1", "int/g1", self.target, 2))
 
 
+class T90LoopAcceptance(LoopCase):
+    """#90: what a worker run that ended in an error left uncommitted becomes the round-start commit."""
+
+    def setUp(self):
+        super().setUp()
+        for k in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            self.env.pop(k, None)
+
+    def test_1_new_and_edited_files_of_an_errored_run_are_one_devloop_commit(self):
+        self.add(1, needs_verifier=False)
+        self.plan(worker={"1": ["wip_error", "ok"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stderr[-2000:])
+        self.assertEqual(self.state(1), "landed")
+        subject = "devloop: uncommitted changes in t/1 at the start of round 2"
+        log = git(self.proj, "log", "--format=%H|%an|%s", "main").splitlines()
+        hits = [ln.split("|", 1)[0] for ln in log if ln.split("|", 1)[1] == "devloop|" + subject]
+        self.assertEqual(len(hits), 1, log)
+        self.assertEqual(sorted(git(self.proj, "show", "--name-only", "--format=", hits[0]).split()),
+                         ["README.md", "error-wip.txt"])
+
+
+class T90Acceptance(LoopCase):
+    """#90: rebase_round saves the worktree and the verifier's clone with wip_commit."""
+
+    def setUp(self):
+        super().setUp()
+        for name in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            del self.env[name]
+        from core.config import Config
+        self.sides = 0
+        self.target = self.side("int/g1", "main", "README.md", "group\n", "group work")
+        self.cfg = Config(self.proj)
+
+    side = RebaseRoundUnits.side
+    issuer = RebaseRoundUnits.issuer
+
+    def ticket_tree(self, ignore=False):
+        if ignore:
+            self.side("t/1", "int/g1", ".gitignore", "*.log\n", "work 1")
+        else:
+            self.side("t/1", "int/g1", "keep.txt", "k\n", "work 1")
+        self.side("t/1", None, "mine.txt", "m\n", "work 2")
+        issuer = self.issuer()
+        os.makedirs(self.cfg.worktree_root, exist_ok=True)
+        git(self.proj, "worktree", "add", "-q", issuer.wt, "t/1")
+        return issuer
+
+    def write(self, root, files):
+        for name, text in files.items():
+            full = os.path.join(root, name)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w") as fh:
+                fh.write(text)
+
+    def test_2_an_edit_and_a_new_file_are_one_devloop_commit(self):
+        issuer = self.ticket_tree()
+        self.write(issuer.wt, {"mine.txt": "local\n", "new.txt": "new\n"})
+        issuer.rebase_round(self.snap().ticket("1"), 2)
+        subject = "devloop: uncommitted changes in t/1 at the start of round 2"
+        log = git(self.proj, "log", "--format=%an <%ae>|%cn <%ce>|%s", "int/g1..t/1").splitlines()
+        self.assertEqual(log[0], "devloop <devloop@localhost>|devloop <devloop@localhost>|" + subject)
+        self.assertEqual(sum(1 for ln in log if ln.endswith("|" + subject)), 1, log)
+        self.assertEqual(sorted(git(self.proj, "show", "--name-only", "--format=", "t/1").split()),
+                         ["mine.txt", "new.txt"])
+        self.assertEqual(git(issuer.wt, "status", "--porcelain"), "")
+
+    def test_5_an_ignored_file_is_left_out(self):
+        issuer = self.ticket_tree(ignore=True)
+        self.write(issuer.wt, {"mine.txt": "local\n", "new.txt": "new\n", "noise.log": "noise\n"})
+        issuer.rebase_round(self.snap().ticket("1"), 2)
+        self.assertEqual(sorted(git(self.proj, "show", "--name-only", "--format=", "t/1").split()),
+                         ["mine.txt", "new.txt"])
+        self.assertTrue(os.path.exists(os.path.join(issuer.wt, "noise.log")))
+        self.assertIn("!! noise.log", git(issuer.wt, "status", "--porcelain", "--ignored").splitlines())
+
+    def test_3_the_verifier_clone_is_saved_the_same_way(self):
+        from core import worktrees
+        from core.gitx import Git
+        self.side("t/1-cases", "int/g1", "cases/c.txt", "case\n", "cases 1")
+        self.side("t/1", "t/1-cases", "mine.txt", "m\n", "work 1")
+        issuer = self.issuer(cases={"branch": "t/1-cases", "run": ["c"]})
+        os.makedirs(self.cfg.worktree_root, exist_ok=True)
+        worktrees.cases_clone(self.cfg, Git(self.proj), issuer.cwt, "t/1-cases")
+        self.write(issuer.cwt, {"cases/c.txt": "changed\n", "cases/new_case.txt": "new\n"})
+        issuer.rebase_round(self.snap().ticket("1"), 2)
+        subject = "devloop: uncommitted changes in t/1-cases at the start of round 2"
+        log = git(self.proj, "log", "--format=%H|%an|%s", "int/g1..t/1-cases").splitlines()
+        hits = [ln.split("|", 1)[0] for ln in log if ln.split("|", 1)[1] == "devloop|" + subject]
+        self.assertEqual(len(hits), 1, log)
+        self.assertEqual(sorted(git(self.proj, "show", "--name-only", "--format=", hits[0]).split()),
+                         ["cases/c.txt", "cases/new_case.txt"])
+
+
 class T20Acceptance(LoopCase):
     """Ticket #20: a ticket that needs a verifier merges only on cases written after its latest
     cases_wrong revision; never with an empty case list."""
@@ -3700,8 +3794,9 @@ class RebaseConflictUnits(LoopCase):
             fh.write("untracked\n")
         _, conflicts = issuer.rebase_round(self.snap().ticket("1"), 1)
         self.assertEqual(len(conflicts), 1, conflicts)
-        self.assertIn("would be overwritten", conflicts[0])
+        self.assertIn("CONFLICT (add/add): Merge conflict in g.txt", conflicts[0])
         self.assertEqual(git(self.proj, "rev-parse", "t/1"), self.target)
+        self.assertEqual(git(self.proj, "show", "refs/devloop/before-rebase/t1-r1:g.txt"), "untracked")
 
     def test_a_failure_that_is_no_conflict_puts_the_branches_back_and_is_an_env_stop(self):
         import ticket_issuer
@@ -3724,6 +3819,102 @@ class RebaseConflictUnits(LoopCase):
         self.assertEqual(self.events("rebase conflict"), [])
         self.assertEqual(git(self.proj, "for-each-ref", "refs/devloop/before-rebase/"), "")
         self.assertNotIn("branch_base", self.snap().ticket("1"))
+
+
+class RebaseRoundSaveUnits(LoopCase):
+    """#90: rebase_round saves everything uncommitted with wip_commit, and nothing when clean."""
+
+    def setUp(self):
+        super().setUp()
+        for name in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            del self.env[name]
+        from core.config import Config
+        self.sides = 0
+        self.target = self.side("int/g1", "main", "README.md", "group\n", "group work")
+        self.cfg = Config(self.proj)
+
+    side = RebaseRoundUnits.side
+    issuer = RebaseRoundUnits.issuer
+    events = RebaseRoundUnits.events
+    SUBJECT = "devloop: uncommitted changes in t/1 at the start of round 3"
+
+    def tree(self):
+        self.side("t/1", "int/g1", ".gitignore", "*.log\n", "work 1")
+        head = self.side("t/1", None, "mine.txt", "m\n", "work 2")
+        issuer = self.issuer()
+        os.makedirs(self.cfg.worktree_root, exist_ok=True)
+        git(self.proj, "worktree", "add", "-q", issuer.wt, "t/1")
+        return issuer, head
+
+    def write(self, root, name, text):
+        with open(os.path.join(root, name), "w") as fh:
+            fh.write(text)
+
+    def subjects(self):
+        return git(self.proj, "log", "--format=%an|%s", self.target + "..t/1").splitlines()
+
+    def test_a_new_untracked_file_alone_is_saved(self):
+        issuer, head = self.tree()
+        self.write(issuer.wt, "only-new.txt", "n\n")
+        issuer.rebase_round(self.snap().ticket("1"), 3)
+        self.assertEqual(self.subjects()[0], "devloop|" + self.SUBJECT)
+        self.assertEqual(git(self.proj, "show", "--name-only", "--format=", "t/1"), "only-new.txt")
+        self.assertEqual(git(self.proj, "rev-parse", "t/1~1"), head)
+
+    def test_an_edit_and_a_new_file_are_one_commit_and_the_tree_is_clean(self):
+        issuer, _ = self.tree()
+        self.write(issuer.wt, "mine.txt", "local\n")
+        self.write(issuer.wt, "new.txt", "new\n")
+        issuer.rebase_round(self.snap().ticket("1"), 3)
+        self.assertEqual([s for s in self.subjects() if s.endswith(self.SUBJECT)], ["devloop|" + self.SUBJECT])
+        self.assertEqual(sorted(git(self.proj, "show", "--name-only", "--format=", "t/1").split()),
+                         ["mine.txt", "new.txt"])
+        self.assertEqual(git(issuer.wt, "status", "--porcelain"), "")
+
+    def test_the_verifier_clone_saves_a_new_case_file(self):
+        from core import worktrees
+        from core.gitx import Git
+        self.side("t/1-cases", "int/g1", "c.txt", "case\n", "cases 1")
+        self.side("t/1", "t/1-cases", "mine.txt", "m\n", "work 1")
+        issuer = self.issuer(cases={"branch": "t/1-cases", "run": ["c"]})
+        os.makedirs(self.cfg.worktree_root, exist_ok=True)
+        worktrees.cases_clone(self.cfg, Git(self.proj), issuer.cwt, "t/1-cases")
+        self.write(issuer.cwt, "c.txt", "changed\n")
+        self.write(issuer.cwt, "c2.txt", "new\n")
+        issuer.rebase_round(self.snap().ticket("1"), 3)
+        log = git(self.proj, "log", "--format=%an|%s", self.target + "..t/1-cases").splitlines()
+        self.assertEqual(log[0], "devloop|devloop: uncommitted changes in t/1-cases at the start of round 3")
+        self.assertEqual(sorted(git(self.proj, "show", "--name-only", "--format=", "t/1-cases").split()),
+                         ["c.txt", "c2.txt"])
+        self.assertEqual(Git(issuer.cwt).out("status", "--porcelain"), "")
+
+    def test_a_clean_tree_gets_no_commit(self):
+        issuer, head = self.tree()
+        issuer.rebase_round(self.snap().ticket("1"), 3)
+        self.assertEqual(git(self.proj, "rev-parse", "t/1"), head)
+        self.assertNotIn("devloop|" + self.SUBJECT, self.subjects())
+
+    def test_only_an_ignored_file_gets_no_commit(self):
+        issuer, head = self.tree()
+        self.write(issuer.wt, "noise.log", "noise\n")
+        issuer.rebase_round(self.snap().ticket("1"), 3)
+        self.assertEqual(git(self.proj, "rev-parse", "t/1"), head)
+        self.assertTrue(os.path.exists(os.path.join(issuer.wt, "noise.log")))
+
+    def test_an_ignored_file_next_to_real_changes_stays_out(self):
+        issuer, _ = self.tree()
+        self.write(issuer.wt, "mine.txt", "local\n")
+        self.write(issuer.wt, "new.txt", "new\n")
+        self.write(issuer.wt, "noise.log", "noise\n")
+        issuer.rebase_round(self.snap().ticket("1"), 3)
+        self.assertEqual(sorted(git(self.proj, "show", "--name-only", "--format=", "t/1").split()),
+                         ["mine.txt", "new.txt"])
+        self.assertIn("!! noise.log", git(issuer.wt, "status", "--porcelain", "--ignored").splitlines())
+
+    def test_rebase_round_has_no_commit_all_left(self):
+        with open(os.path.join(HOME, "devloop", "ticket_issuer.py")) as fh:
+            src = fh.read()
+        self.assertNotRegex(src, r'"commit",[^)]*"-a"')
 
 
 class Recovery(LoopCase):
