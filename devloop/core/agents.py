@@ -612,6 +612,29 @@ def run(cfg, role, prompt, cwd, run_dir, timeout, extra_env=None, effort=None, r
                  on_quota=on_quota).finish()
 
 
+def next_finished(pendings, watch, interval):
+    """Issue #92: the first of `pendings` whose run has ended, as (pending, Hand) from its step();
+    when several have ended, the one earlier in the list. Between passes watch() is called once:
+    true returns (None, None) and stops nothing; else it waits at most `interval` seconds (on the
+    first pending whose command runs) and looks again. Whatever step() or watch() raises
+    propagates."""
+    while True:
+        for p in pendings:
+            hand = p.step()
+            if hand is not None:
+                return p, hand
+        if watch is not None and watch():
+            return None, None
+        proc = next((p.proc for p in pendings if p.proc is not None and p.wait is None), None)
+        if proc is None:
+            time.sleep(interval)
+            continue
+        try:
+            proc.wait(timeout=interval)
+        except subprocess.TimeoutExpired:
+            pass
+
+
 class Interrupted(Exception):
     """Raised by a script's SIGTERM/SIGINT handler."""
 
@@ -685,6 +708,9 @@ class Pending:
         self.logs = 0            # agent-<n>.log files used so far (they keep counting across quota waits)
         self.tried = []
         self.sleeping = False    # waiting for a quota reset: the row is already with the caller
+        # the quota or parked wait under way: (one_pass, began); one_pass() makes one pass of its
+        # checks and returns True once the wait is over (_wait_step)
+        self.wait = None
         self.hand = None         # set once finish() collected the run; its row is in the Hand
         # issue #79: a login failure was re-probed in this run (once per run); the re-probe's
         # answer when it did not clear the account (named on the login page)
@@ -940,8 +966,45 @@ class Pending:
             self._unlive()
         return self.hand
 
-    def _finish(self, watch=None, interval=None):
+    def step(self):
+        """finish() that never waits on a running command (issue #92): None while the command runs
+        and its time is not up, or while a quota or parked wait is not over (one pass of its checks
+        per call); else the run's Hand, collected as finish() collects it (a command whose time is
+        up is stopped as a timed-out run). The machine-slot wait of the next command's launch()
+        and the login re-probe still block."""
+        try:
+            hand = self._finish(block=False)
+        except BaseException:
+            self.ended = self.ended or time.time()
+            self._unlive()
+            raise
+        if hand is not None:
+            self.hand = hand
+            self.ended = self.ended or time.time()
+            self._unlive()
+        return hand
+
+    def _wait_step(self, block):
+        """Go on with the wait under way (self.wait): one pass of its checks, or (`block`) passes
+        with sleeps of at most devloop.poll_seconds between them until it is over. Over: its length
+        is added to self.waited, the whole chain starts again (_restart) and True is returned."""
+        one_pass, began = self.wait
+        poll = getattr(self.cfg, "poll_seconds", None) or 10
+        while not one_pass():
+            if not block:
+                return False
+            time.sleep(max(0.0, min(poll, self.until - time.time())))
+        self.wait = None
+        self.waited += time.time() - began
+        self._restart()
+        return True
+
+    def _finish(self, watch=None, interval=None, block=True):
         while True:
+            if self.wait is not None:
+                if not self._wait_step(block):
+                    return None
+                continue
             if self.proc is None and self.slot_why:   # no machine slot came free in time (#35)
                 return self._slot_hand()
             if self.proc is None and self.refused_why:   # #82: no command can take the prompt
@@ -965,14 +1028,21 @@ class Pending:
                 self._wait_parked(None, self.parked)
                 continue
             # only the time under a slot counts
-            left = max(1.0, self.timeout - (time.time() - self.started - (self.waited - self.waited_before)))
+            rest = self.timeout - (time.time() - self.started - (self.waited - self.waited_before))
             limit, name = self.timeout, self.limit_name
             if self.outer is not None:
-                rest, outer_name = self.outer()
-                if rest < left:
-                    left = limit = max(1.0, rest)
-                    name = outer_name
-            if watch is None:
+                outer_rest, outer_name = self.outer()
+                if outer_rest < max(1.0, rest):
+                    rest, name = outer_rest, outer_name
+                    limit = max(1.0, rest)
+            left = max(1.0, rest)
+            if not block:
+                rc, timed_out = self.proc.poll(), False
+                if rc is None:
+                    if rest > 0:
+                        return None
+                    rc, timed_out = osx.wait(self.proc, 0.01, self._note_running)
+            elif watch is None:
                 rc, timed_out = osx.wait(self.proc, left, self._note_running)
             else:
                 rc, timed_out = self._wait_watched(left, watch, interval)
@@ -1127,10 +1197,10 @@ class Pending:
         return recs
 
     def _wait_parked(self, row, argvs):
-        """Every command of `argvs` is parked: hand `row` (or None) to the caller and wait with no
-        slot held, re-reading the file every devloop.poll_seconds, until one of them is no longer
-        parked, the horizon passes or board/config.json gives the role another chain; then start the
-        whole chain again."""
+        """Every command of `argvs` is parked: hand `row` (or None) to the caller and set up the
+        wait (self.wait, run by _wait_step) with no slot held: each pass re-reads the file, and the
+        wait is over when one of them is no longer parked, the horizon passes or board/config.json
+        gives the role another chain; then the whole chain starts again."""
         self._release()
         self.proc = None
         now = time.time()
@@ -1151,22 +1221,20 @@ class Pending:
         self.on_quota("wait", row=row, until=until, text=text)
         self.sleeping = True     # from here on the row is the caller's: stop() returns None
         self.until = until
-        began = time.time()
-        poll = getattr(self.cfg, "poll_seconds", None) or 10
-        while True:
+
+        def one_pass():
             probed = availability.lookup(self.cfg)   # #53: a probe may say a parked command is usable again
             availability.refresh(self.cfg, probed)
             self.rows = availability.rows_of(probed)
             now = time.time()
             if now >= until or self._all_parked(argvs, now) is None:
-                break
+                return True
             if self._current_chain(say=False) != self.configured:   # board/config.json changed the chain
-                break
+                return True
             if self.wait_check is not None:
                 self.wait_check()
-            time.sleep(min(poll, until - now))
-        self.waited += time.time() - began
-        self._restart()
+            return False
+        self.wait = (one_pass, time.time())
 
     def _long_wait(self, row, recs, now):
         """Raise LongWait when handoff_after is set and the parked `recs` ([(argv, record)]) have no
@@ -1323,9 +1391,9 @@ class Pending:
 
     def _wait_for_quota(self, parked=None):
         """The last command said quota or login (or every one after it is parked): hand the row to
-        the caller; when every command of the chain is parked, wait as _wait_parked; else sleep
-        until the reset (or the earliest end of a cooling command of the chain) with no slot held,
-        then start the whole chain again with a fresh clock (D-091)."""
+        the caller; when every command of the chain is parked, wait as _wait_parked; else set up the
+        sleep until the reset (or the earliest end of a cooling command of the chain) with no slot
+        held, after which the whole chain starts again with a fresh clock (D-091)."""
         self._release()
         row = self._cost(None, None, False, True, outcome=parked or "quota")
         now = time.time()
@@ -1344,7 +1412,7 @@ class Pending:
         self._long_sleep(row, until, now, parked)
         self._live("quota", osx.stamp(), self.argv, until=until)
         self.on_quota("wait", row=row, until=until, text=_excerpt(text))
-        self._sleep_and_restart(until)
+        self._sleep_until(until)
 
     def _long_sleep(self, row, until, now, parked):
         """The checks of _long_wait for the sleep of _wait_for_quota (`parked`: the outcome that
@@ -1366,33 +1434,31 @@ class Pending:
         self.until = until if parked is None else None
         raise LongWait(row, self.until, listed, self.chain_role or self.role)
 
-    def _sleep_and_restart(self, until):
-        """Sleep until `until` with no slot held, then start the whole chain again with a fresh
-        clock; the sleep is added to self.waited. It sleeps in slices of at most
-        devloop.poll_seconds with wait_check() before each. Issue #69: before each slice it also
-        looks at the chain again (the availability probe, then the cooldown file): when a command
-        that was parked as the sleep began is no longer parked (`actl tickets login-ok`, a probe
-        that clears its record, a no-credit re-check that came due), the sleep ends early and the
-        chain starts again from its first command, as at the end of the sleep."""
+    def _sleep_until(self, until):
+        """Set up the sleep until `until` with no slot held (self.wait, run by _wait_step: slices of
+        at most devloop.poll_seconds with wait_check() before each); at its end the whole chain
+        starts again with a fresh clock and the sleep is added to self.waited. Issue #69: each pass
+        also looks at the chain again (the availability probe, then the cooldown file): when a
+        command that was parked as the sleep began is no longer parked (`actl tickets login-ok`, a
+        probe that clears its record, a no-credit re-check that came due), the sleep ends early and
+        the chain starts again from its first command, as at the end of the sleep."""
         self.sleeping = True     # from here on the row is the caller's: stop() returns None
         self.until = until
         began = time.time()
-        poll = getattr(self.cfg, "poll_seconds", None) or 10
         parked = [argv for argv in self.full_chain if cooldown.blocking(argv, began) is not None]
-        while True:
-            rest = until - time.time()
-            if rest <= 0:
-                break
+
+        def one_pass():
+            if until - time.time() <= 0:
+                return True
             if parked:
                 availability.refresh(self.cfg)
                 now = time.time()
                 if any(cooldown.blocking(argv, now) is None for argv in parked):
-                    break
+                    return True
             if self.wait_check is not None:
                 self.wait_check()
-            time.sleep(min(poll, rest))
-        self.waited += time.time() - began
-        self._restart()
+            return False
+        self.wait = (one_pass, began)
 
     def _restart(self):
         """After a wait: hook "over", then the whole chain (as board/config.json gives it now)

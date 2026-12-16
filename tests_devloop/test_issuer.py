@@ -1517,7 +1517,9 @@ class ReviseHandIn(LoopCase):
 
     # ---- both agents in one round (_round with stubbed agents)
 
-    def round_with(self, whand, vhand, worker_end):
+    def round_with(self, whand, vhand, worker_end, worker_runs=0):
+        """_round with stub agents; the worker's run ends after `worker_runs` steps that find it
+        still running (the verifier's has ended at its first step)."""
         issuer = self.bare()
         issuer.worker_ok, issuer.round_costs = False, []
         issuer.target, issuer.cwt, issuer.wt, issuer.cases_branch = "int/g1", "/nowhere", "/nowhere", "t/1-cases"
@@ -1527,19 +1529,27 @@ class ReviseHandIn(LoopCase):
         order = []
 
         class P:
-            def __init__(self, h):
-                self.h, self.hand, self.proc, self.stopped = h, None, None, False
+            def __init__(self, h, runs=0):
+                self.h, self.hand, self.proc, self.stopped, self.runs = h, None, None, False, runs
+                self.wait = None
 
             def finish(self, *a):
                 order.append("finish " + self.h.role)
                 self.hand = self.h
                 return self.h
 
+            def step(self):
+                if self.runs:
+                    self.runs -= 1
+                    return None
+                return self.finish()
+
             def stop(self):
                 self.stopped = True
                 order.append("stop " + self.h.role)
                 return {"role": self.h.role, "outcome": "interrupted"}
-        ps = {"worker": P(whand), "verifier": P(vhand)}
+        ps = {"worker": P(whand, worker_runs), "verifier": P(vhand)}
+        issuer.watch = lambda: False
 
         def start(role, *a):
             issuer.pending.append(ps[role])
@@ -1559,10 +1569,12 @@ class ReviseHandIn(LoopCase):
         t = {"id": "1", "needs_verifier": True}
         with mock.patch.object(self.ti.worktrees, "cases_clone"), \
                 mock.patch.object(self.ti.worktrees, "fetch_back"), \
-                mock.patch.object(self.ti.memory, "collect"), \
+                mock.patch.object(self.ti.memory, "collect") as collect, \
                 mock.patch.object(self.ti.ticket_creator, "apply_unapplied", return_value=[]):
             issuer.started = 0.0
-            feedback, _ = issuer._round(t, 1)
+            feedback, costs = issuer._round(t, 1)
+        self.collected = [c[0][1].role for c in collect.call_args_list]
+        self.costs = costs
         return issuer, feedback, order, ps
 
     def test_both_revise_the_verifiers_runs_after_the_workers_unchanged(self):
@@ -1598,6 +1610,17 @@ class ReviseHandIn(LoopCase):
         self.assertEqual(order, ["finish worker", "finish verifier", "revise verifier"])
         self.assertEqual(feedback, "V unchanged")
         self.assertTrue(issuer.worker_ok)
+
+    def test_a_verifier_that_ends_first_is_taken_first(self):
+        """#92 A8: the verifier's run ends while the worker's still runs: its hand-in is taken
+        first; each row is in the round's costs once and each hand-in collected once."""
+        issuer, feedback, order, _ = self.round_with(
+            self.hand("worker", {"kind": "done"}), self.hand("verifier", {"kind": "revise", "reason": "r"}),
+            "unused", worker_runs=2)
+        self.assertEqual(order, ["finish verifier", "finish worker", "revise verifier"])
+        self.assertEqual(sorted(c["role"] for c in self.costs), ["verifier", "worker"])
+        self.assertEqual(sorted(self.collected), ["verifier", "worker"])
+        self.assertEqual(feedback, "V unchanged")
 
     # ---- item 11: the opener's Pending where stop_agents() reaches it
 
@@ -2122,13 +2145,13 @@ class RevisedMidRound(LoopCase):
         self.assertFalse(ticket_issuer.brief_revised({"history": [rev(["acceptance"], True), start]}))
         self.assertFalse(ticket_issuer.brief_revised({}))
 
-    def pending(self, script):
+    def pending(self, script, role="worker"):
         from core import agents
-        run = os.path.join(self.tmp, "run")
+        run = os.path.join(self.tmp, "run" if role == "worker" else "run-" + role)
         os.makedirs(run)
         env = {k: v for k, v in os.environ.items() if not k.startswith("DEVLOOP_")}
         env["DEVLOOP_RESULT"] = os.path.join(run, "result.json")
-        p = agents.Pending("worker", [["sh", "-c", script]], "go", self.proj, env, run,
+        p = agents.Pending(role, [["sh", "-c", script]], "go", self.proj, env, run,
                            env["DEVLOOP_RESULT"], 30, 1)
         p.launch()
         return p
@@ -2160,6 +2183,66 @@ class RevisedMidRound(LoopCase):
         self.assertTrue(h.timed_out)
         self.assertFalse(h.stopped)
         self.assertEqual(h.cost["outcome"], "timeout")
+
+    def round_of(self, work, ver, watch):
+        """Issuer._round on the real Pendings `work` and `ver` with `watch` as the issuer's watch:
+        (its feedback, its costs, the issuer)."""
+        import ticket_issuer
+        from core.config import Config
+        issuer = ticket_issuer.Issuer.__new__(ticket_issuer.Issuer)
+        issuer.cfg, issuer.pool, issuer.id = Config(self.proj), self.pool, "1"
+        issuer.pending, issuer.started_agents, issuer._free = [], [], None
+        issuer.deadline = time.time() + 600
+        issuer.worker_ok, issuer.round_costs, issuer.started = False, [], 0.0
+        issuer.target, issuer.cwt, issuer.wt, issuer.cases_branch = "int/g1", "/nowhere", "/nowhere", "t/1-cases"
+        issuer.repo = mock.Mock()
+        issuer.ticket = lambda: {"history": [{"event": "round start"}]}
+        issuer.rebase_round = lambda t, r: (t, [])
+        ps = {"worker": work, "verifier": ver}
+
+        def start(role, *a):
+            issuer.pending.append(ps[role])
+            return ps[role]
+        issuer.start = start
+        issuer.watch = watch
+        with mock.patch.object(ticket_issuer.worktrees, "cases_clone"), \
+                mock.patch.object(ticket_issuer.worktrees, "fetch_back"), \
+                mock.patch.object(ticket_issuer.memory, "collect"), \
+                mock.patch.object(ticket_issuer.ticket_creator, "apply_unapplied", return_value=[]):
+            feedback, costs = issuer._round({"id": "1", "needs_verifier": True}, 1)
+        return feedback, costs, issuer
+
+    def test_a_revision_while_both_run_stops_both(self):
+        """#92 A5 (a): watch() turns true while both runs still run: both are stopped, one
+        "interrupted" row each, and the round ends REVISED_MID_ROUND (free: revision)."""
+        import ticket_issuer
+        work = self.pending("cat >/dev/null; sleep 30")
+        ver = self.pending("cat >/dev/null; sleep 30", role="verifier")
+        calls = []
+        began = time.time()
+        feedback, costs, issuer = self.round_of(work, ver, lambda: calls.append(1) or len(calls) >= 3)
+        self.assertLess(time.time() - began, 15)
+        self.assertEqual(feedback, ticket_issuer.REVISED_MID_ROUND)
+        self.assertEqual(issuer._free, "revision")
+        self.assertEqual(sorted((c["role"], c["outcome"]) for c in costs),
+                         [("verifier", "interrupted"), ("worker", "interrupted")])
+        self.assertIsNotNone(work.proc.poll())
+        self.assertIsNotNone(ver.proc.poll())
+
+    def test_a_revision_after_the_verifiers_hand_in_stops_the_worker(self):
+        """#92 A5 (b): the verifier's hand-in is taken first; watch() turns true while the worker
+        runs: the worker is stopped (one "interrupted" row), the verifier's row is there once."""
+        import ticket_issuer
+        work = self.pending("cat >/dev/null; sleep 30")
+        ver = self.pending('cat >/dev/null; echo \'{"kind": "cases", "run": ["x"]}\' > "$DEVLOOP_RESULT"',
+                           role="verifier")
+        began = time.time()
+        feedback, costs, issuer = self.round_of(work, ver, lambda: ver.hand is not None)
+        self.assertLess(time.time() - began, 15)
+        self.assertEqual(feedback, ticket_issuer.REVISED_MID_ROUND)
+        self.assertEqual(sorted((c["role"], c["outcome"]) for c in costs),
+                         [("verifier", "cases"), ("worker", "interrupted")])
+        self.assertIsNotNone(work.proc.poll())
 
     def test_the_check_right_before_the_merge_ends_the_round_without_merging(self):
         import ticket_issuer
@@ -2204,6 +2287,26 @@ class RevisedMidRound(LoopCase):
         self.assertLess(start, events.index("revised"))
         self.assertLess(events.index("revised"), events.index("merged"))
         self.assertNotIn("feedback", events)
+
+
+class RoundEndOrderUnchanged(LoopCase):
+    """#92 A4: worker and verifier both end normally: the round's result, cost rows and events are
+    those of the base commit (the event list is a literal recorded there)."""
+
+    EVENTS = ["round start", "cases ready", "merged", "landed"]   # recorded on the base commit
+
+    def test_both_end_normally_the_round_is_as_before(self):
+        self.add(1)
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        events = [h["event"] for h in t["history"]]
+        start = max(i for i, h in enumerate(t["history"]) if h["event"] == "round start" and h.get("round") == 1)
+        self.assertIn("merged", events[start:])
+        rows = sorted(((c["role"], c["outcome"]) for c in t["cost"] if c.get("round") == 1
+                       and c["role"] in ("worker", "verifier")))
+        self.assertEqual(rows, [("verifier", "cases"), ("worker", "done")])
+        self.assertEqual(events[start:], self.EVENTS)
 
 
 class NotOwnedWrites(LoopCase):
