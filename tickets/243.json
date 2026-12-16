@@ -36,7 +36,7 @@
   "vision": "No VISION metric improves: none of the four (每張落地票的 token 與時間, 一次就過測試的比例, 每張票需要我介入幾次, 等我處理的事積了多少) moves measurably. It carries out owner ruling D-114 point 3 (stable should feel 「更心安更可控」: agents write only their worktree, run dir, temp dir and account folder by default) and D-152 #48 「預設沙箱照設計，缺工具時發 env 頁說明」. The one-page hold keeps 等我處理的事 at one page instead of one env page per ticket and per group that today's per-issuer and per-fixer refusal would write under the new default.",
   "removes": "The dead sandbox_default TODO in core/phase.py rules() and the switch's \"(stable, not yet)\" note: the switch now takes effect and is read by core/sandbox.py. Otherwise none: owner ruling D-114 point 3 asked for this default (stable: sandbox defaults to auto), and D-152 (#48) confirmed it with an env page when the program is missing.",
   "id": "243",
-  "state": "ready",
+  "state": "cancelled",
   "round": 0,
   "created": "2026-12-16T12:38:42Z",
   "request": "GitHub issue #48, item 4 (ruling D-114 point 3: in the stable phase the sandbox defaults to auto). `core/phase.py` has a switch `sandbox_default` that is False in every phase and read by nobody. Turn it on for the stable phase and make it take effect: when the phase's rules say `sandbox_default` and `devloop.sandbox` is null (unset), agents run as if it were \"auto\"; an explicit \"off\" stays off; \"auto\", \"bwrap\" and \"sandbox-exec\" behave as today. The existing refusal applies when the sandbox tool is missing (no agent starts). When that refusal is caused by the stable default (the key is unset), the controller writes one env page (once, not one per tick or per ticket) that names the missing tool for this platform (bubblewrap on Linux, sandbox-exec on macOS), how to install it, and the other way out: set `devloop.sandbox` to \"off\" in `board/config.json`. The refusal text and the `actl doctor` row say the same two ways out. Resolve the mode in one place (`devloop/core/sandbox.py`); callers pass the phase's rules, they do not compare phase names. Remove `sandbox_default` from the TODO list in `phase.rules()` and from the \"not yet\" notes.\nAcceptance:\n1. Phase stable, `devloop.sandbox` null, sandbox tool present: an agent's command is wrapped as with \"auto\".\n2. Phase stable, `devloop.sandbox` \"off\": not wrapped.\n3. Phase stable, null, tool missing: no agent starts; exactly one unread env page exists after several ticks, naming the tool, the install step and `devloop.sandbox: \"off\"`; `actl doctor` shows an error row with the same two ways out. After the tool is installed or the key is set to \"off\", the next tick starts the agent.\n4. Phases iterate and explore with null: not wrapped, as today.\nFor `vision`: owner ruling D-114 point 3 (stable: \"更心安更可控\"); no VISION metric improves, say so. For `removes`: the dead `sandbox_default` TODO; otherwise 'none' with the reason that D-114 asked for this default.\nThis ticket may run in the iterate phase (a verifier also writes acceptance cases and the group runs a regression) or in the explore phase (no verifier, no regression per group). In both, the worker writes its own unit tests under `tests_devloop/` for every acceptance line above and runs only those tests plus the test modules of the files it changed; it does not run the full suite. Do not skip, delete or loosen an existing test; if an existing test asserts behaviour this request changes, update it to the new behaviour and say so in the hand-in. Update the matching section of `devloop/README.md` in the same ticket.\nStop or signal processes only through the existing helpers in `devloop/core/osx.py`; a diff line containing `os.kill`, `killpg`, `pkill` or `kill -` hits this project's hard_block and stops the ticket.\nOpen one ticket for this request unless the text says otherwise, and put it in a new group of its own.\n",
@@ -47,6 +47,12 @@
     {
       "at": "2026-12-16T12:38:42Z",
       "event": "opened"
+    },
+    {
+      "at": "2026-12-16T12:49:31Z",
+      "event": "cancelled with group g46",
+      "by": "main-session",
+      "why": "owner 2026-12-16: 「這邊的所有工作 改成由claude 自主運作 不要keepdag」; done directly by Claude Code, this ticket's text is the spec"
     }
   ],
   "cost": [
