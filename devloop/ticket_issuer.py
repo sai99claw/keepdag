@@ -12,7 +12,8 @@ devloop.issuer_timeout_seconds (time waiting for a machine slot or for a usage l
 and the test runs of a free 'unfinished' round that a test limit cut, not counted, #78)):
 
   0. t/<N>-cases and t/<N> are put on the target's current head with only the ticket's own
-     commits (uncommitted tracked changes committed first; branch_base and 'rebased', D-098);
+     commits (everything uncommitted - tracked changes and untracked files git does not
+     ignore - committed first with wip_commit; branch_base and 'rebased', D-098);
      a replay that conflicts ends the round before any agent: the branch restarts at its start
      point, its old head kept under refs/devloop/before-rebase/ ('rebase conflict')
   1. worker (+ verifier while the ticket has no cases yet) work in their own worktrees; while
@@ -1059,8 +1060,9 @@ class Issuer:
 
     def rebase_round(self, t, r):
         """Before a round's agents (D-098): t/<N>-cases and t/<N> are put on the target's current
-        head with only the ticket's own commits replayed. Uncommitted tracked changes in their
-        worktrees become a devloop commit first. Records branch_base and a 'rebased' event per
+        head with only the ticket's own commits replayed. Everything uncommitted in their worktrees
+        (tracked changes and untracked files git does not ignore, `wip_commit`) becomes a devloop
+        commit first. Records branch_base and a 'rebased' event per
         branch that moved. Returns (ticket, conflicts): a branch whose replay stopped on a conflict
         is kept under refs/devloop/before-rebase/ and set to its start point, with one 'rebase
         conflict' event (a cases conflict also throws the cases out); conflicts is the feedback
@@ -1084,11 +1086,8 @@ class Issuer:
             # The verifier's clone (#43): its uncommitted changes become a commit there and its
             # commits come into the repository; the replay runs in a throwaway worktree.
             if worktrees.is_clone(self.cwt):
-                g = Git(self.cwt)
-                abort_in_progress(g)
-                if g.dirty():
-                    g.run("commit", "-q", "-a", "-m", "devloop: uncommitted changes in %s at the "
-                          "start of round %d" % (self.cases_branch, r), env=DEVLOOP_WHO)
+                wip_commit(self.cwt, "devloop: uncommitted changes in %s at the start of round %d"
+                           % (self.cases_branch, r))
                 worktrees.fetch_back(self.repo, self.cwt, self.cases_branch)
             cwt = throwaway
             self.repo.remove_worktree(throwaway)
@@ -1098,12 +1097,9 @@ class Issuer:
         heads, own, after, starts, conflicts = {}, {}, {}, {}, {}
         try:
             for branch, path in trees:
-                g = Git(path)
-                abort_in_progress(g)
-                if g.dirty():
-                    g.run("commit", "-q", "-a", "-m", "devloop: uncommitted changes in %s at the "
-                          "start of round %d" % (branch, r), env=DEVLOOP_WHO)
-                heads[branch] = g.sha("HEAD")
+                wip_commit(path, "devloop: uncommitted changes in %s at the start of round %d"
+                           % (branch, r))
+                heads[branch] = Git(path).sha("HEAD")
             failed, start = None, target
             starts[self.branch] = (self.target, target)
             if has_cases:

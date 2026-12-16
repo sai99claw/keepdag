@@ -79,6 +79,11 @@ if role == "worker":
         print("fake: handoff work in progress", flush=True)
         time.sleep(60)
         sys.exit(0)
+    if action == "wip_error":   # #90: uncommitted work (one untracked file, one edit), then an error, no hand-in
+        open("error-wip.txt", "w").write("wip\n")
+        open("README.md", "a").write("error line\n")
+        print("fake: error after writing files", flush=True)
+        sys.exit(1)
     if action == "revise_blocked":   # issue #4: revise (escalates when the creator plan says question), then hand in blocked
         out = subprocess.run(["python3", os.path.join(os.environ["KEEPDAG_HOME"], "devloop", "ticket_creator.py"),
                               "--revise", ticket, "--from", "worker", "--reason", "acceptance 2 is impossible"],
