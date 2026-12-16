@@ -626,13 +626,13 @@ def leave_group(tx, t):
         tx.put_group(g)
 
 
-def ack_in(tx, page, by, action="ack", why=""):
+def ack_in(tx, page, by, action="ack", why="", answer_page=True):
     """Mark one inbox page answered inside the caller's change(tx): acked, acked_at, acked_by `by`
     and answer {"action", "why", "by"}. Returns the row; None when `page` is None or missing; an
     already acked row unchanged. `by` is required (osx.OSFailure naming --by when blank). A page the
-    main session asked (asked_by main, `tickets ask`, #92) gets, in the same write, one decision page
-    for the main session (ref `answer`, audience main) carrying the question, the default, the answer
-    and whether the asked subject was already finished, so its `tickets wait` returns."""
+    main session asked (asked_by main, `tickets ask`, #92) gets its answer page (answer_page_in) in
+    the same write, unless `answer_page` is False: a late change answer (#242) writes it after the
+    opener ran."""
     row = tx.data.inbox.get(page) if page else None
     if row is None or row.get("acked"):
         return row
@@ -641,17 +641,31 @@ def ack_in(tx, page, by, action="ack", why=""):
     answer = {"action": action, "why": why or "", "by": by}
     row.update(acked=True, acked_at=osx.now(), acked_by=by, answer=answer)
     tx.write("inbox/%s.json" % page, row)
-    if row.get("asked_by") == MAIN:
-        ref = row.get("ref")
-        finished = pages.subject_finished(tx.data, {"ref": ref})
-        text = "%s answered the question (%s): %s\nquestion: %s\ndefault: %s%s" % (
-            by, action, "the default stands" if action == "accept" else answer["why"],
-            row.get("ask_question"), row.get("ask_default"),
-            "\nits subject %s was already finished when it was answered" % ref if finished else "")
-        page_in(tx, "decision", "answer", text, audience=MAIN, answers=page, asked_ref=ref,
-                ask_question=row.get("ask_question"), ask_default=row.get("ask_default"), answer=answer,
-                subject_finished=finished, **({"about": row["about"]} if "about" in row else {}))
+    if row.get("asked_by") == MAIN and answer_page:
+        answer_page_in(tx, page)
     return row
+
+
+def answer_page_in(tx, page, follow_up=None, line=None):
+    """Write, inside the caller's change(tx), the decision page for the main session (ref `answer`,
+    audience main) about the answered question `page`: the question, the default, the answer and
+    whether the asked subject is finished at this write, so its `tickets wait` returns. With
+    `follow_up` (#242: what a late change answer opened) the row carries it and the text ends with
+    `line`. Returns the page's name."""
+    row = tx.data.inbox[page]
+    answer, ref = row["answer"], row.get("ref")
+    finished = pages.subject_finished(tx.data, {"ref": ref})
+    text = "%s answered the question (%s): %s\nquestion: %s\ndefault: %s%s" % (
+        answer["by"], answer["action"], "the default stands" if answer["action"] == "accept" else answer["why"],
+        row.get("ask_question"), row.get("ask_default"),
+        "\nits subject %s was already finished when it was answered" % ref if finished else "")
+    extra = {"about": row["about"]} if "about" in row else {}
+    if follow_up is not None:
+        text += "\n" + line
+        extra["follow_up"] = follow_up
+    return page_in(tx, "decision", "answer", text, audience=MAIN, answers=page, asked_ref=ref,
+                   ask_question=row.get("ask_question"), ask_default=row.get("ask_default"), answer=answer,
+                   subject_finished=finished, **extra)
 
 
 def close_pages(tx, ref, by, names=None, note=None):
