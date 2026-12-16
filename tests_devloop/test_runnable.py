@@ -523,7 +523,7 @@ class StableSandboxHold(Fixture):
             report["failures"] = [{"id": "t.c.x", "message": "boom"}]
         osx.write_json(out, report)
         dead = {"pid": 999999999, "host": osx.host(), "boot": osx.boot_id(), "started": osx.now()}
-        self.add(1, group="g1", state="merged")
+        self.add(1, group="g1", state="merged", merged_sha=head)
         self.group("g1", ["1"], state="pr", job={"kind": "regression", "stamp": dead, "out": out})
         return head
 
