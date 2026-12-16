@@ -1,0 +1,8 @@
+{
+  "kind": "phase",
+  "ref": "phase",
+  "text": "phase changed from explore to iterate: D-152: group A (#93 R2 R1, #90 R3) runs in iterate; back to explore once A lands",
+  "at": "2026-12-16T10:14:39Z",
+  "acked": false,
+  "by": "main-session"
+}
