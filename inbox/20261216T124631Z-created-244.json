@@ -1,0 +1,8 @@
+{
+  "kind": "created",
+  "ref": "244",
+  "text": "opened #244 rebase_round saves a worktree with wip_commit: new files of an errored run become the round-start devloop commit (issue #90)",
+  "at": "2026-12-16T12:46:31Z",
+  "acked": false,
+  "request_id": "r-20261216T123852Z-70097"
+}
