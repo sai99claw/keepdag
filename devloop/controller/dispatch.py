@@ -38,8 +38,9 @@ class DispatchMixin:
         if not self.rules.consolidate:
             return False                        # D-114: explore collects lessons and leaves them waiting
         due = memory.due(snap, cfg=self.cfg)
-        if not due or self.memory_short() is not None or self.restart_to is not None or self.blocked_by:
-            return False                        # D-146: no keeper starts while the project is not runnable
+        if (not due or self.memory_short() is not None or self.restart_to is not None or self.blocked_by
+                or self.sandbox_why is not None):
+            return False                        # D-146 / #48: no keeper starts while the project is not runnable
         layer, name = due[0]
         argv = ["python3", os.path.join(LOOP, "memory_keeper.py"), "--layer", layer, "--name", name]
         log = os.path.join(self.cfg.runs_dir("memory"), "keeper.log")
@@ -63,6 +64,8 @@ class DispatchMixin:
             snap = self.pool.snapshot()
         if self.restart_to is not None:
             return 0                            # #227: no new issuer while a restart on new code waits
+        if self.sandbox_why is not None:
+            return 0                            # #48: no agent can start (devloop.sandbox, its env page)
         running = sum(1 for t in snap.tickets.values() if t.get("state") == "running")
         room = self.cfg.max_parallel - running
         started = 0
@@ -127,7 +130,7 @@ class DispatchMixin:
         if not any(t.get("state") == "ready" and t.get("group") == gid
                    and self.can_start_now(snap, t.get("id"), g, need_main=False) for t in members):
             return True                        # nothing would start: nothing to merge for yet
-        if (self.memory_short() is not None or self.restart_to is not None
+        if (self.memory_short() is not None or self.restart_to is not None or self.sandbox_why is not None
                 or ticketlock.fixer_held(self.cfg, gid)):
             return True
         self.start_merge(gid, main_sha)

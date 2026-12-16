@@ -228,9 +228,9 @@ What each phase runs today (from `devloop/core/phase.py`):
 - `explore`: no verifier, no reviewer, no regression, no fixer, no memory consolidation; a group
   lands without a regression and its release is held.
 - `iterate`: the full loop.
-- `stable`: `iterate` plus the reviewer on every ticket. Nothing else differs yet. A landing
-  gate, staged release with rollback, flaky tests blocking landing, a daily spend cap and the
-  sandbox on by default are planned ([#48](https://github.com/sai99claw/keepdag/issues/48)).
+- `stable`: `iterate` plus the reviewer on every ticket, and agents sandboxed (`"auto"`) when
+  `devloop.sandbox` is unset. A landing gate, staged release with rollback, flaky tests blocking
+  landing and a daily spend cap are planned ([#48](https://github.com/sai99claw/keepdag/issues/48)).
 
 See [Project phase](../devloop/README.md#project-phase).
 
@@ -351,7 +351,7 @@ Example (Linux desktop):
 | `devloop.worktrees` | string? | null = `../<project folder name>-devloop` | Where devloop makes worktrees and keeps run logs. Relative = against the project root. |
 | `devloop.memory` | string? | null = `<project>/.devloop/memory` | Folder of the role, model and project memory. A folder inside the project that is not a git repository of its own is not used: devloop warns and uses the default. See [Memory](../devloop/README.md#memory). |
 | `devloop.memory_reweigh_days` | number? | `14` | A memory file not consolidated for this many days is re-weighed; null = off. |
-| `devloop.sandbox` | string? | null (off) | `"off"`, `"auto"`, `"bwrap"` or `"sandbox-exec"`: agents may write only their worktree, run dir, temp dir and account folder. See [Write sandbox](../devloop/README.md#write-sandbox-devloopsandbox-44). |
+| `devloop.sandbox` | string? | null (off; `"auto"` in the stable phase) | `"off"`, `"auto"`, `"bwrap"` or `"sandbox-exec"`: agents may write only their worktree, run dir, temp dir and account folder. In stable a missing program holds every agent start with one env page (ref `sandbox`); set `"off"` to run unsandboxed. See [Write sandbox](../devloop/README.md#write-sandbox-devloopsandbox-44). |
 | `devloop.sandbox_writable` | list | `[]` | More writable paths for sandboxed agents (absolute or `~/...`). |
 
 ## board

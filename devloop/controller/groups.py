@@ -49,6 +49,8 @@ class GroupsMixin:
                     continue                   # #145: no regression or fix round while memory is short
                 if self.restart_to is not None:
                     continue                   # #227: nor while a restart on new code waits
+                if self.sandbox_why is not None:
+                    continue                   # #48: nor while no agent can start (devloop.sandbox)
                 if ticketlock.fixer_held(self.cfg, g["id"]):
                     continue                   # #70: a fixer of the group still runs; it steps aside at its next check
                 if behind:

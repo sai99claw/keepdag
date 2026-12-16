@@ -58,6 +58,13 @@ fix_retry, running jobs go on, landing and releases are not held. The live recor
 runs/live/hold-memory.json says so while it lasts, and a run without --forever whose work only
 waits for memory ends with the idle page's first line saying why.
 
+In a phase whose rules sandbox agents by default (stable, #48), an unset devloop.sandbox runs as
+"auto". While that sandbox cannot be used here (its program is missing; checked each tick with
+board/config.json read again), no new issuer, fixer, merge step or memory_keeper starts: a fix
+round that comes due waits with fix_retry, running jobs go on, a verified group still lands. One
+env page (ref sandbox) names what to install, or devloop.sandbox "off"; it closes itself once the
+check passes (controller/sandbox_hold.py). A run without --forever that ends held exits 3.
+
 When KeepDAG's HEAD (the checkout its own code runs from) moves under a running controller
 (#227), no new issuer, regression, fixer, memory_keeper or release starts and no verified group
 lands; collecting ended jobs, groups, merges of main and pages go on. Once every job this
@@ -108,12 +115,14 @@ from controller.landing import (LandingMixin, MANUAL_STAT_LINES, PREVIEW_MAX, PR
 from controller.regression import RegressionMixin, flaky_entries, flaky_line, red_stage, with_flaky  # noqa: E402,F401
 from controller.release import ReleaseMixin, release_ask  # noqa: E402,F401
 from controller.runnable import RunnableMixin  # noqa: E402
+from controller.sandbox_hold import SandboxHoldMixin  # noqa: E402
 
 HOLD = "hold-memory"   # #145: the live record kept while memory is short
 RESTART = "restart"    # #227: run()'s result when KeepDAG moved and this controller's jobs ended
 
 
-class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, DispatchMixin, RunnableMixin):
+class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, DispatchMixin, RunnableMixin,
+                 SandboxHoldMixin):
     """The loop's driver: run() ticks until nothing is left (or forever). Tick steps 1 (jobs) and
     the loop live here; steps 2-4 come from the mixins in devloop/controller/."""
 
@@ -205,6 +214,11 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
                           "env page (ref runnable) says, until actl doctor shows no error, then run again",
                           file=sys.stderr)
                     return 3
+                if self.sandbox_why is not None:
+                    print("ticket_controller: stopped: no agent can start (devloop.sandbox): install the "
+                          "sandbox program or set devloop.sandbox to \"off\" as its env page (ref sandbox) "
+                          "says, then run again", file=sys.stderr)
+                    return 3
                 self.report_idle()
                 return 0
             time.sleep(self.cfg.poll_seconds)
@@ -247,6 +261,7 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
         self.keep_hold_record()
         snap = self.pool.snapshot()
         self.follow_phase(snap)
+        self.sandbox_check(snap)      # #48: the stable phase's default sandbox can be used here
         self.runnable_blocked(snap)   # D-146, F-09: once, before ended jobs are read
         self.tick_checked = True
         try:
@@ -263,7 +278,8 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
         running = [t for t in snap.tickets.values() if t.get("state") == "running"]
         if self.blocked_by:                    # D-146: only what already runs is work
             return bool(keeping or running or self.children or any(g.get("job") for g in snap.groups.values()))
-        short = self.memory_short() is not None   # work that only waits for memory is not busy
+        # work that only waits for memory, or for the sandbox (#48), is not busy
+        short = self.memory_short() is not None or self.sandbox_why is not None
         active = [g for g in snap.groups.values()
                   if g.get("state") == "verified" or g.get("job")
                   or (g.get("state") == "open" and not self.open_stays(snap, g))

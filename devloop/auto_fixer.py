@@ -125,7 +125,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import agents, cases as casediff, chain, inflight, memory, mergegate, merging, osx, pages, promptsize, sandbox, ticketlock, worktrees  # noqa: E402
+from core import agents, cases as casediff, chain, inflight, memory, mergegate, merging, osx, pages, phase, promptsize, sandbox, ticketlock, worktrees  # noqa: E402
 from core.pool import event  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
 from core.gitx import Git  # noqa: E402
@@ -360,8 +360,9 @@ def merge_before_start(cfg, pool, gid, main_sha, live=None):
     if not repo.sha("refs/heads/" + branch):
         raise osx.OSFailure("group %s: its integration branch %s does not exist" % (gid, branch))
     tree = os.path.join(cfg.worktree_root, "fix-" + gid)
+    rules = phase.rules(cfg, snap)
     try:
-        sandbox.resolve(cfg)
+        sandbox.resolve(cfg, rules=rules)
         round_start(cfg, pool, gid, repo, tree, branch)
     except (worktrees.SetupFailed, sandbox.Unavailable) as exc:
         pool.report("env", gid, str(exc))
@@ -370,7 +371,7 @@ def merge_before_start(cfg, pool, gid, main_sha, live=None):
     if g.is_ancestor(main_sha, "HEAD"):
         return 0
     stop, _how = merge_main(cfg, pool, gid, group, g, branch, main_sha, None, group_members(snap, group), live,
-                            label="start", counted=False)
+                            label="start", counted=False, rules=rules)
     if stop == PROMPT_TOO_LARGE:
         return 3                       # D-147: its page is written; the group's tickets wait for the main session
     return 0 if stop is None else stop
@@ -385,8 +386,9 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=Non
     branch = group["branch"]
     repo = Git(cfg.root)
     tree = os.path.join(cfg.worktree_root, "fix-" + gid)
+    rules = phase.rules(cfg, snap)
     try:
-        sandbox.resolve(cfg)   # devloop.sandbox on but unusable (#44): an env page, no fixer
+        sandbox.resolve(cfg, rules=rules)   # the sandbox on but unusable (#44): an env page, no fixer
         round_start(cfg, pool, gid, repo, tree, branch)
     except (worktrees.SetupFailed, sandbox.Unavailable) as exc:
         pool.report("env", gid, str(exc))
@@ -411,7 +413,7 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=Non
     main_sha = g.sha(main)
     how = None
     if main_sha and not g.is_ancestor(main_sha, "HEAD"):
-        stop, how = merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard)
+        stop, how = merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard, rules=rules)
         if stop is not None:
             return stop
     if only_main:
@@ -437,7 +439,7 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=Non
     pending = agents.start(cfg, "fixer", agents.render("fixer.md", values), tree, run_dir,
                            cfg.agent_timeout_seconds, extra_env={"KEEPDAG_CODE_ROOT": tree, "DEVLOOP_GROUP": gid},
                            on_quota=quota_hook(pool, gid, guard), before_spawn=guard.before_spawn,
-                           wait_check=guard.wait_check)
+                           wait_check=guard.wait_check, rules=rules)
     live.append(pending)
     agent_started(pool, gid, rnd, start, guard, pending)
     hand = pending.finish()
@@ -490,7 +492,7 @@ _LOST = object()         # a pass whose compare-and-swap publish lost: the next 
 
 
 def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard=None, label=None,
-               counted=True):
+               counted=True, rules=None):
     """Issue #67 / #74: bring main_sha into `branch` before any fix.
     Returns (None, how) when main is in (the branch has the merge commit; `how` is "clean" for
     git's own merge published ungated, "gated" for git's own merge whose tickets' tests passed on
@@ -525,7 +527,8 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
     take for its size (#82: nothing ran; no second attempt), every attempt failed (naming the
     failing tickets and tests and the kept refs). `label` names the runs and refs ("r<rnd>" by
     default); with `counted` a merger run marks the round (mark_agent_round), so the controller
-    counts it. `guard` (#70): a fix round's checks, before and while the merger runs."""
+    counts it. `guard` (#70): a fix round's checks, before and while the merger runs. `rules`: the
+    phase's rules for the merger's sandbox (agents.start)."""
     label = label or "r%d" % rnd
     for again in range(MERGE_RESTARTS + 1):
         pre = g.sha("refs/heads/" + branch)
@@ -535,7 +538,7 @@ def merge_main(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, g
             guard = guard if guard is not None else Guard(pool, gid, rnd)
             mark_round_start(pool, gid, rnd, pre, guard)
         out = _merge_pass(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard,
-                          label if not again else "%s-again%d" % (label, again), counted, pre)
+                          label if not again else "%s-again%d" % (label, again), counted, pre, rules)
         if out is not _LOST:
             g.run("merge", "--abort", check=False)
             g.run("checkout", "-q", "--force", branch)
@@ -556,7 +559,8 @@ def _publish(pool, gid, g, branch, main_sha, pre, merge, rnd):
     return False
 
 
-def _merge_pass(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard, label, counted, pre):
+def _merge_pass(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, guard, label, counted, pre,
+                rules=None):
     """One pass of merge_main on a detached HEAD at `pre`: its result, or _LOST."""
     _merge_reset(g, pre)
     roots = casediff.test_roots(cfg)
@@ -620,7 +624,7 @@ def _merge_pass(cfg, pool, gid, group, g, branch, main_sha, rnd, members, live, 
             cfg.agent_timeout_seconds, extra_env={"KEEPDAG_CODE_ROOT": g.cwd, "DEVLOOP_GROUP": gid},
             on_quota=quota_hook(pool, gid, guard),
             before_spawn=guard.before_spawn if guard is not None else None,
-            wait_check=guard.wait_check if guard is not None else None)
+            wait_check=guard.wait_check if guard is not None else None, rules=rules)
         live.append(pending)
         if not marked and pending.too_large is None:
             agent_started(pool, gid, rnd, pre, guard, pending)

@@ -408,5 +408,181 @@ class PromptPauseWithoutForever(Fixture):
         self.assertEqual(c.jobs, [("g1", "fixer")])
 
 
+OFF_LINE = 'set devloop.sandbox to "off" in board/config.json'
+
+
+class StableSandboxHold(Fixture):
+    """#48: in the stable phase an unset devloop.sandbox whose program is missing holds every agent
+    start with one env page (ref sandbox); work resumes at the tick after it is fixed."""
+
+    def setUp(self):
+        super().setUp()
+        self.tool = [None]
+        for target, fn in (("core.sandbox.find_tool", lambda backend, path=None: self.tool[0]),
+                           ("core.sandbox.bwrap_probe", lambda tool: None)):
+            patch = mock.patch(target, fn)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.config(phase="stable")
+
+    def one_ready(self):
+        self.add(1, group="g1")
+        self.group("g1", ["1"])
+
+    def sandbox_pages(self):
+        return sorted((name, row) for name, row in self.snap().inbox.items()
+                      if row.get("kind") == "env" and row.get("ref") == "sandbox")
+
+    def held(self):
+        self.one_ready()
+        c = self.ctl()
+        for _ in range(3):
+            c.tick()
+        return c
+
+    def test_one_page_and_nothing_starts(self):
+        c = self.held()
+        self.assertEqual(c.issued, [])
+        self.assertTrue(isinstance(c.sandbox_why, str) and c.sandbox_why)
+        pages = self.sandbox_pages()
+        self.assertEqual(len(pages), 1)
+        name, row = pages[0]
+        self.assertFalse(row.get("acked"))
+        self.assertIn(OFF_LINE, row["text"])
+        self.assertIn("bubblewrap" if sys.platform.startswith("linux") else "sandbox-exec", row["text"])
+        self.pool.update(lambda tx: tx.write("inbox/%s.json" % name, dict(row, acked=True)), "test: ack")
+        for _ in range(3):
+            c.tick()
+        self.assertEqual(len(self.sandbox_pages()), 1, "no second page while the hold lasts")
+        self.assertEqual(c.issued, [])
+
+    def test_resumes_when_the_program_is_there(self):
+        c = self.held()
+        self.tool[0] = sys.executable
+        c.tick()
+        self.assertEqual(c.issued, [("1", "g1")])
+        self.assertIsNone(c.sandbox_why)
+        row = self.sandbox_pages()[0][1]
+        self.assertTrue(row["acked"])
+        self.assertEqual(row["acked_by"], "devloop (sandbox usable)")
+
+    def test_resumes_when_set_off_without_a_restart(self):
+        c = self.held()
+        self.config(phase="stable", sandbox="off")
+        c.tick()
+        self.assertEqual(c.issued, [("1", "g1")])
+        self.assertIsNone(c.sandbox_why)
+
+    def test_run_without_forever_exits_3_without_an_idle_page(self):
+        self.one_ready()
+        c = self.ctl(forever=False)
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            self.assertEqual(c.run(forever=False), 3)
+        self.assertIn("devloop.sandbox", err.getvalue())
+        self.assertEqual([r for r in self.snap().inbox.values() if r.get("kind") == "idle"], [])
+        self.assertEqual(c.issued, [])
+
+    def test_explicit_modes_and_other_phases_do_not_hold(self):
+        for values in ({"sandbox": "auto"}, {"sandbox": "bwrap"}, {"phase": "iterate"}, {"phase": "explore"}):
+            with self.subTest(values=values):
+                self.config(**dict({"phase": "stable", "sandbox": None}, **values))
+                self.pool.update(lambda tx: [tx.put_ticket(dict(t, state="ready")) for t in tx.data.tickets.values()],
+                                 "test: ready again")
+                if "1" not in self.snap().tickets:
+                    self.one_ready()
+                c = self.ctl()
+                c.tick()
+                self.assertIsNone(c.sandbox_why)
+                self.assertEqual(self.sandbox_pages(), [])
+                self.assertEqual(c.issued, [("1", "g1")])
+
+    # -- the gates while the hold lasts
+
+    def holding(self):
+        c = self.ctl()
+        c.follow_phase(self.snap())
+        c.sandbox_check(self.snap())
+        self.assertIsNotNone(c.sandbox_why)
+        return c
+
+    def ended_regression(self, status):
+        """g1 (pr, #1 merged, int/g1 one commit ahead of main) whose regression job ended with `status`."""
+        self.branch("int/g1")
+        tree = os.path.join(self.tmp, "side")
+        git(self.proj, "worktree", "add", "-q", tree, "int/g1")
+        with open(os.path.join(tree, "g1.txt"), "w") as fh:
+            fh.write("g1\n")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", "g1")
+        git(self.proj, "worktree", "remove", "--force", tree)
+        head = git(self.proj, "rev-parse", "int/g1")
+        out = os.path.join(self.tmp, "result-%s.json" % status)
+        report = {"status": status, "sha": head, "summary": "%s: 1 case" % status}
+        if status == "red":
+            report["failures"] = [{"id": "t.c.x", "message": "boom"}]
+        osx.write_json(out, report)
+        dead = {"pid": 999999999, "host": osx.host(), "boot": osx.boot_id(), "started": osx.now()}
+        self.add(1, group="g1", state="merged")
+        self.group("g1", ["1"], state="pr", job={"kind": "regression", "stamp": dead, "out": out})
+        return head
+
+    def test_red_regression_waits_with_fix_retry(self):
+        self.ended_regression("red")
+        c = self.ctl()
+        c.tick()
+        g = self.snap().groups["g1"]
+        self.assertEqual((g["state"], g.get("fix_retry")), ("pr", True), g.get("history"))
+        self.assertNotIn("fixer", [kind for _, kind in c.jobs])
+        c.tick()
+        self.assertEqual(c.jobs, [])
+        self.tool[0] = sys.executable
+        c.tick()
+        self.assertEqual(c.jobs, [("g1", "fixer")])
+
+    def test_verified_group_still_lands(self):
+        head = self.ended_regression("green")
+        c = self.ctl()
+        c.tick()
+        c.tick()
+        self.assertIsNotNone(c.sandbox_why)
+        self.assertEqual(self.snap().groups["g1"]["state"], "landed", self.snap().groups["g1"].get("history"))
+        self.assertEqual(git(self.proj, "merge-base", "main", head), head)
+
+    def test_pr_group_starts_no_regression(self):
+        self.branch("int/g1")
+        self.add(1, group="g1", state="merged")
+        self.group("g1", ["1"], state="pr")
+        c = self.holding()
+        c.advance_groups(self.snap())
+        self.assertEqual(c.jobs, [])
+        c.sandbox_why = None
+        c.advance_groups(self.snap())
+        self.assertEqual(c.jobs, [("g1", "regression")])
+
+    def test_no_merge_step(self):
+        self.branch("int/g1")
+        with open(os.path.join(self.proj, "later.txt"), "w") as fh:
+            fh.write("main moved\n")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "main moves")
+        self.one_ready()
+        c = self.holding()
+        self.assertTrue(c.merge_first(self.snap(), "g1"))
+        self.assertEqual(c.jobs, [])
+        c.sandbox_why = None
+        c.merge_first(self.snap(), "g1")
+        self.assertEqual(c.jobs, [("g1", "merge")])
+
+    def test_no_keeper(self):
+        self.one_ready()
+        c = self.holding()
+        spawned = []
+        with mock.patch("ticket_controller.memory.due", return_value=[("role", "worker")]), \
+                mock.patch("core.osx.spawn", side_effect=lambda *a, **kw: spawned.append(a) or mock.Mock(pid=1)):
+            self.assertFalse(c.consolidate(self.snap()))
+        self.assertEqual(spawned, [])
+
+
 if __name__ == "__main__":
     unittest.main()

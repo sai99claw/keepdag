@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from loop_harness import LOOP, ROLES, LoopCase
-from core import accounts, agents, osx, sandbox, userdir
+from core import accounts, agents, osx, phase, sandbox, userdir
 from core.config import Config
 
 sys.path.insert(0, os.path.join(os.path.dirname(LOOP), "scripts"))
@@ -266,6 +266,164 @@ class SpawnTest(LoopCase):
                 ticket_issuer.sandbox_check(Config(self.proj))
         self.assertEqual(ctx.exception.reason, "env")
         self.assertIn("bwrap is not on PATH", ctx.exception.text)
+
+
+OFF_LINE = 'set devloop.sandbox to "off" in board/config.json'
+
+
+class StableDefaultTest(LoopCase):
+    """#48 (D-114 point 3): in the stable phase an unset devloop.sandbox runs agents as "auto"; an
+    explicit "off" stays off; iterate and explore keep null as off. Every refusal names "off"."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ, {"KEEPDAG_ROOT": self.proj})
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop("DEVLOOP_SLOT", None)
+        stay = mock.patch.object(userdir, "migrate", lambda home: None)
+        stay.start()
+        self.addCleanup(stay.stop)
+        self.bin = os.path.join(self.tmp, "box-bin")
+        os.makedirs(self.bin)
+        self.record = os.path.join(self.tmp, "box-argv.json")
+        self.command = [sys.executable, "-c", "print('agent ran')", "--model", "m"]
+        self.config(agents=dict({r: self.command for r in ROLES}))
+        self.run_dir = os.path.join(self.tmp, "run")
+
+    def stand_in(self, name, after):
+        """A `name` that records its argv (not the bwrap probe's) and execs the command `after` picks."""
+        tool = os.path.join(self.bin, name)
+        with open(tool, "w") as fh:
+            fh.write("#!%s\nimport json, os, sys\nrest = %s\n"
+                     "if rest != ['true']:\n    json.dump(sys.argv, open(%r, 'w'))\n"
+                     "os.execvp(rest[0], rest)\n" % (sys.executable, after, self.record))
+        os.chmod(tool, 0o755)
+        return tool
+
+    def stand_ins(self):
+        """Both backends' stand-ins; returns the one this platform's "auto" picks (or skips)."""
+        bwrap = self.stand_in("bwrap", "sys.argv[sys.argv.index('--') + 1:]")
+        sbx = self.stand_in("sandbox-exec", "sys.argv[3:]")
+        if sys.platform.startswith("linux"):
+            return bwrap
+        if sys.platform == "darwin":
+            return sbx
+        self.skipTest("no sandbox backend for platform %s" % sys.platform)
+
+    def start(self, rules):
+        return agents.start(Config(self.proj), "worker", "prompt", self.proj, self.run_dir, 30, rules=rules)
+
+    def spawned(self, rules):
+        with mock.patch.dict(os.environ, {"PATH": self.bin + os.pathsep + os.environ["PATH"]}):
+            p = self.start(rules)
+            p.proc.wait(30)
+        return p
+
+    def test_stable_unset_wraps_under_this_platforms_backend(self):
+        tool = self.stand_ins()
+        p = self.spawned(phase.STABLE)
+        with open(self.record) as fh:
+            argv = json.load(fh)
+        self.assertEqual(argv[0], tool)
+        self.assertEqual(argv[-len(self.command):], self.command)
+        self.assertEqual(p.argv, self.command)
+        with open(p.log) as fh:
+            self.assertIn("agent ran", fh.read())
+
+    def test_stable_explicit_off_is_not_wrapped(self):
+        self.stand_ins()
+        self.config(sandbox="off")
+        p = self.spawned(phase.STABLE)
+        self.assertFalse(os.path.exists(self.record))
+        self.assertEqual(p.proc.args, self.command)
+
+    def test_iterate_and_explore_unset_are_not_wrapped(self):
+        self.stand_ins()
+        for rules in (phase.ITERATE, phase.EXPLORE, None):
+            p = self.spawned(rules)
+            self.assertFalse(os.path.exists(self.record), rules)
+            self.assertEqual(p.proc.args, self.command)
+
+    def test_stable_unset_program_missing_refuses_before_anything_runs(self):
+        with mock.patch.dict(os.environ, {"PATH": self.bin}):
+            with self.assertRaises(sandbox.Unavailable):
+                self.start(phase.STABLE)
+        self.assertFalse(os.path.exists(os.path.join(self.run_dir, "agent-1.log")))
+
+    def test_mode_of_is_the_one_place(self):
+        for cfg in (Cfg(), Cfg(sandbox=None)):
+            self.assertEqual(sandbox.mode_of(cfg, rules=phase.STABLE), "auto")
+            for rules in (None, phase.ITERATE, phase.EXPLORE):
+                self.assertIsNone(sandbox.mode_of(cfg, rules=rules))
+        self.assertIsNone(sandbox.mode_of(Cfg(sandbox="off"), rules=phase.STABLE))
+        for mode in ("auto", "bwrap", "sandbox-exec"):
+            for rules in (None, phase.ITERATE, phase.STABLE):
+                self.assertEqual(sandbox.mode_of(Cfg(sandbox=mode), rules=rules), mode)
+
+    def test_stable_default_resolves_as_auto(self):
+        tool = self.stand_in("bwrap", "sys.argv[sys.argv.index('--') + 1:]")
+        got = sandbox.resolve(Cfg(), path=self.bin, platform="linux", rules=phase.STABLE)
+        self.assertEqual(got, ("bwrap", tool))
+        self.assertEqual(got, sandbox.resolve(Cfg(sandbox="auto"), path=self.bin, platform="linux"))
+
+    def refusal(self, cfg, path, platform, rules=None):
+        with self.assertRaises(sandbox.Unavailable) as ctx:
+            sandbox.resolve(cfg, path=path, platform=platform, rules=rules)
+        return str(ctx.exception)
+
+    def test_refusal_text_names_both_ways_out(self):
+        empty = tmpdir(self)
+        text = self.refusal(Cfg(), empty, "linux", phase.STABLE)
+        for part in ("bwrap is not on PATH", "install bubblewrap", OFF_LINE, "unset", "stable"):
+            self.assertIn(part, text)
+        text = self.refusal(Cfg(), empty, "darwin", phase.STABLE)
+        for part in ("sandbox-exec is not on PATH", "/usr/bin/sandbox-exec", OFF_LINE):
+            self.assertIn(part, text)
+        for mode in ("auto", "bwrap", "sandbox-exec"):
+            for platform in ("linux", "darwin"):
+                self.assertIn(OFF_LINE, self.refusal(Cfg(sandbox=mode), empty, platform))
+        self.assertIn(OFF_LINE, self.refusal(Cfg(sandbox="auto"), empty, "win32"))
+        broken = os.path.join(self.tmp, "broken-bin")
+        os.makedirs(broken)
+        with open(os.path.join(broken, "bwrap"), "w") as fh:
+            fh.write("#!/bin/sh\necho 'bwrap: no namespace' >&2\nexit 1\n")
+        os.chmod(os.path.join(broken, "bwrap"), 0o755)
+        text = self.refusal(Cfg(sandbox="bwrap"), broken, "linux")
+        self.assertIn("bwrap: no namespace", text)
+        self.assertIn(OFF_LINE, text)
+
+    def test_default_refusal_only_for_the_phase_default(self):
+        empty = tmpdir(self)
+        self.assertIn(OFF_LINE, sandbox.default_refusal(Cfg(), phase.STABLE, path=empty, platform="linux"))
+        self.assertIsNone(sandbox.default_refusal(Cfg(sandbox="auto"), phase.STABLE, path=empty, platform="linux"))
+        self.assertIsNone(sandbox.default_refusal(Cfg(), phase.ITERATE, path=empty, platform="linux"))
+        self.stand_in("bwrap", "sys.argv[sys.argv.index('--') + 1:]")
+        self.assertIsNone(sandbox.default_refusal(Cfg(), phase.STABLE, path=self.bin, platform="linux"))
+
+    def test_doctor_row_in_stable(self):
+        self.config(phase="stable")
+        empty = tmpdir(self)
+        rows = doctor.sandbox_rows(self.proj, empty, "linux")
+        self.assertEqual(len(rows), 1)
+        sev, text, fix = rows[0]
+        self.assertEqual(sev, "error")
+        self.assertIn("bubblewrap", text)
+        self.assertIn(OFF_LINE, text)
+        self.assertIn("install bubblewrap", fix)
+        self.assertIn(OFF_LINE, fix)
+        sev, text, fix = doctor.sandbox_rows(self.proj, empty, "darwin")[0]
+        self.assertEqual(sev, "error")
+        for part in ("sandbox-exec", OFF_LINE):
+            self.assertIn(part, text)
+            self.assertIn(part, fix)
+        tool = self.stand_in("bwrap", "sys.argv[sys.argv.index('--') + 1:]")
+        sev, text, fix = doctor.sandbox_rows(self.proj, self.bin, "linux")[0]
+        self.assertEqual(sev, "info")
+        for part in ("auto", "stable", tool):
+            self.assertIn(part, text)
+        self.config(phase="iterate")
+        self.assertIn("off", doctor.sandbox_rows(self.proj, empty, "linux")[0][1])
 
 
 def bwrap_works():

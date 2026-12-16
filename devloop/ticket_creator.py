@@ -741,11 +741,13 @@ def _open_tickets(cfg, pool, request, via, by, origin=None, page=None):
     rid = new_request_id()
     for attempt in (1, 2):
         run_dir = cfg.runs_dir("creator", "%s-a%d" % (osx.now().replace(":", ""), attempt))
-        base = open_sections(cfg, pool.snapshot(), request, via)
+        snap = pool.snapshot()
+        base = open_sections(cfg, snap, request, via)
         prompt = base + ("\n\n## Your previous hand-in was rejected\n\n- " + "\n- ".join(errors)
                          if errors else "")
         prompt += "\n\nWrite your hand-in as JSON to: %s\n" % os.path.join(run_dir, "result.json")
-        pend = agents.start(cfg, "creator", prompt, cfg.root, run_dir, cfg.agent_timeout_seconds)
+        pend = agents.start(cfg, "creator", prompt, cfg.root, run_dir, cfg.agent_timeout_seconds,
+                            rules=phase.rules(cfg, snap))
         hand = pend.finish()
         if hand.cost:
             rows.append(hand.cost)
@@ -1145,7 +1147,8 @@ def _revise(cfg, pool, ident, source, reason, via, by, cur, outcome):
     p = agents.start(cfg, "creator", prompt, cfg.root, run_dir,
                      min(REVISE_TIMEOUT, cfg.agent_timeout_seconds),
                      extra_env={"DEVLOOP_TICKET": ident}, effort=cfg.revise_effort,
-                     limit_name="the revising opener's limit" if REVISE_TIMEOUT < cfg.agent_timeout_seconds else None)
+                     limit_name="the revising opener's limit" if REVISE_TIMEOUT < cfg.agent_timeout_seconds else None,
+                     rules=phase.rules(cfg, snap))
     if cur is not None:
         cur.append(p)
     hand = p.finish()
