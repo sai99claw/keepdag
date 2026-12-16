@@ -325,7 +325,7 @@ class T134Acceptance(LoopCase):
 
     def test_a_stuck_member_nothing_needs_leaves_and_the_group_goes_on(self):
         self.add(1, state="stuck", group="g1", target="int/g1")
-        self.add(2, state="merged", group="g1", target="int/g1")
+        self.add(2, state="merged", group="g1", target="int/g1", merged_sha=git(self.proj, "rev-parse", "main"))
         self.group("g1", ["1", "2"], branch=True)
         snap = self.advance()
         t1 = snap.ticket("1")

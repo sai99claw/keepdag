@@ -255,7 +255,7 @@ class F4DirtyMainCheckout(LoopCase):
         git(self.proj, "commit", "-q", "-am", "group change")
         git(self.proj, "checkout", "-q", "main")
         sha = git(self.proj, "rev-parse", "int/g1")
-        put(self.pool, dict(self.snap().ticket("1"), state="merged", group="g1", target="int/g1"),
+        put(self.pool, dict(self.snap().ticket("1"), state="merged", group="g1", target="int/g1", merged_sha=sha),
             {"id": "g1", "branch": "int/g1", "state": "verified", "verified_sha": sha, "members": ["1"],
              "fix_round": 0, "job": None})
         with open(os.path.join(self.proj, "README.md"), "w") as fh:

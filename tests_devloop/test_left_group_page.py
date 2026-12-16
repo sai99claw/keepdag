@@ -65,7 +65,7 @@ class T195Acceptance(LoopCase):
 
     def shape(self):
         self.add(1, state="landed", group="g1")
-        self.add(2, state="merged", group="g2", target="int/g2")
+        self.add(2, state="merged", group="g2", target="int/g2", merged_sha=git(self.proj, "rev-parse", "main"))
         self.add(3, deps=[1], group="g2")
         self.add(4, deps=[2, 3], group="g2")
         self.group("g1", ["1"], state="landed", created="2026-11-20T00:00:00Z")
@@ -85,7 +85,7 @@ class T195Acceptance(LoopCase):
                 % (n, n))
 
     def missing_dep(self):
-        self.add(1, state="merged", group="g1")
+        self.add(1, state="merged", group="g1", merged_sha=git(self.proj, "rev-parse", "main"))
         self.add(2, deps=[9], group="g1", target="int/g1")
         self.group("g1", ["1", "2"], branch=True)   # D-146 R3: #1 is merged in g1
         c = self.ctl()

@@ -314,7 +314,7 @@ class T190Acceptance(LoopCase):
     def test_h_a_held_landing_gets_flaky_fix_and_its_page_the_flaky_line(self):
         sha = git(self.proj, "rev-parse", "main")
         git(self.proj, "branch", "int/g1", sha)
-        self.add(1, state="merged", group="g1")
+        self.add(1, state="merged", group="g1", merged_sha=sha)
         self.pool.update(lambda tx: tx.put_group({
             "id": "g1", "state": "verified", "verified_sha": sha, "branch": "int/g1", "members": ["1"],
             "job": None, "fix_round": 0,

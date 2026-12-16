@@ -329,6 +329,7 @@ class BlockedTick(Fixture):
         osx.write_json(out, report)
         dead = {"pid": 999999999, "host": osx.host(), "boot": osx.boot_id(), "started": osx.now()}
         self.two(t1="merged", g1="pr", edges={})
+        self.pool.update(lambda tx: tx.put_ticket(dict(tx.data.tickets["1"], merged_sha=head)), "test: #1 merged_sha")
         self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g1"], job={
             "kind": "regression", "stamp": dead, "out": out})), "test: regression job")
         return head

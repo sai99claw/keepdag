@@ -1239,6 +1239,8 @@ class T172Acceptance(LoopCase):
             for ident, fields in tickets.items():
                 t = tx.ticket(ident)
                 t.update(fields)
+                if t.get("state") == "merged" and t.get("group") == "g1":
+                    t.setdefault("merged_sha", tip)
                 tx.put_ticket(t)
             for gid, fields in groups.items():
                 g = {"id": gid, "branch": "int/" + gid, "fix_round": 0, "job": None, "history": []}

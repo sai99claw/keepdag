@@ -282,7 +282,7 @@ class GroupFollowUnits(LoopCase):
         self.assertEqual(self.snap().groups["g1"]["state"], "open")
 
     def test_an_open_group_goes_on_after_its_ready_members_leave(self):
-        self.add(1, state="merged", group="g1")
+        self.add(1, state="merged", group="g1", merged_sha=git(self.proj, "rev-parse", "main"))
         self.add(2, deps=[9], group="g1", target="int/g1")
         self.group("g1", ["1", "2"], branch=True)
         c = self.ctl()
@@ -294,7 +294,7 @@ class GroupFollowUnits(LoopCase):
                                                   "all tickets merged or stuck: PR ready"])
 
     def test_a_ready_member_that_leaves_gets_one_decision_page(self):
-        self.add(1, state="merged", group="g1")
+        self.add(1, state="merged", group="g1", merged_sha=git(self.proj, "rev-parse", "main"))
         self.add(2, deps=[9], group="g1", target="int/g1")
         self.group("g1", ["1", "2"], branch=True)
         c = self.ctl()
@@ -451,7 +451,8 @@ class T104Acceptance(LoopCase):
     def layout(self, third_state, main_file="shared.txt"):
         self.add(1, state="landed")
         self.add(2, deps=[1], group="g1")
-        self.add(3, state=third_state, group="g1", target="int/g1")
+        self.add(3, state=third_state, group="g1", target="int/g1",
+                 **({"merged_sha": git(self.proj, "rev-parse", "main")} if third_state == "merged" else {}))
         git(self.proj, "branch", "int/g1", "main")
         g = {"id": "g1", "branch": "int/g1", "state": "open", "alone": False, "members": ["3", "2"],
              "fix_round": 0, "job": None}
@@ -945,7 +946,7 @@ class T86Acceptance(LoopCase):
         tip = git(wt, "rev-parse", "HEAD")
         git(self.proj, "worktree", "remove", "--force", wt)
         self.assertNotEqual(tip, git(self.proj, "rev-parse", "main"))
-        self.setup_pool({"1": {"state": "merged", "group": "g1"},
+        self.setup_pool({"1": {"state": "merged", "group": "g1", "merged_sha": tip},
                          "2": {"state": "merged", "group": "g2"}},
                         {"g1": {"state": "verified", "verified_sha": tip, "members": ["1", "2"]},
                          "g2": {"state": "stuck", "members": ["2"]}})
