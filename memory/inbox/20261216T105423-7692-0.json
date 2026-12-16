@@ -1,0 +1,7 @@
+{
+  "layer": "project",
+  "name": "project",
+  "text": "Every claude command runs with `--output-format json` (devloop/core/config.py, devloop/core/accounts.py) and writes its agent-<n>.log once, at exit; agy runs print a wrapper start line and the `root agent idle` line at most a few times. Any rule that reads progress from agent-<n>.log sees a healthy claude run as silent for its whole duration. Measure that silence as the mtime of prompt-<n>.md (written right before the spawn) to the mtime of agent-<n>.log.",
+  "source": "request (opener)",
+  "at": "2026-12-16T10:54:21Z"
+}
