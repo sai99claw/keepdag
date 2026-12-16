@@ -1,0 +1,7 @@
+{
+  "layer": "project",
+  "name": "project",
+  "text": "When a change makes devloop commit more of a worktree (untracked files), grep tests_devloop/fake_agent.py for actions that write files and exit before their own commit: the loop tests using them change which commit holds those files, and fake_agent's commit() runs with check=False, so an emptied later commit fails silently instead of red.",
+  "source": "request (opener)",
+  "at": "2026-12-16T12:46:15Z"
+}
