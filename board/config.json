@@ -39,6 +39,7 @@
           "match": "devloop/*",
           "ids": [
             "test_accounts",
+            "test_agents_clock",
             "test_agents_quota",
             "test_approve",
             "test_ask_pages",
@@ -128,6 +129,7 @@
           "match": "tests_devloop/*",
           "ids": [
             "test_accounts",
+            "test_agents_clock",
             "test_agents_quota",
             "test_approve",
             "test_ask_pages",
