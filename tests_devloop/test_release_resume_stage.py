@@ -138,7 +138,7 @@ class ResumeStage(LoopCase):
         g = self.snap().groups["g1"]
         self.assertEqual(g["release"], "failed", g.get("history"))
         self.config(release=self.dump() + "true")
-        res = self.run_py("tickets.py", "release", "g1")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(self.seen_vars(), {"RESUME": "release-test", "DONE": "build,staging"})
         self.assertEqual(self.snap().groups["g1"]["release"], "ok")

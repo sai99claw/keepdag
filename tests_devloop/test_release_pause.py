@@ -244,7 +244,7 @@ class T190Acceptance(LoopCase):
         held = self.group("g1").get("release_held")
         self.assertEqual((held or {}).get("pause"), 1, self.group("g1"))
         data = self.rel_bytes()
-        res = self.run_py("tickets.py", "release", "g1", timeout=120)
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1", timeout=120)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         with open(self.released) as fh:
             self.assertEqual(fh.read(), "g1 1\n")

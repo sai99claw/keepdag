@@ -385,7 +385,7 @@ class T134Acceptance(LoopCase):
         res = self.controller(timeout=60)
         self.assertEqual(res.returncode, 0, res.stdout[-2000:] + res.stderr[-2000:])
         self.assertEqual(self.state(1), "stuck")
-        res = self.run_py("tickets.py", "ready", "1")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "1")
         self.assertEqual(res.returncode, 0, res.stdout[-2000:] + res.stderr[-2000:])
         t1 = self.snap().ticket("1")
         self.assertEqual((t1.get("group"), t1.get("target")), ("g1", "int/g1"), t1)

@@ -833,12 +833,13 @@ class T111Acceptance(LoopCase):
         self.assertEqual(row.get("acked_by"), "alice")
 
     def test_main_without_by_is_main_session_for_answer_and_ack(self):
+        # #92: a page answer names who gave it; without --page the answer is still main-session's
         page = self.page()
-        self.tc("--revise", "1", "--from", "main", "--decision", "retry", "--reason", "go", "--page", page)
+        res = self.tc("--revise", "1", "--from", "main", "--decision", "retry", "--reason", "go", "--page", page, rc=2)
+        self.assertIn("--by", res.stderr)
+        self.assertFalse(self.snap().inbox[page].get("acked"))
+        self.tc("--revise", "1", "--from", "main", "--decision", "retry", "--reason", "go")
         self.assertEqual(self.answers()[-1].get("by"), "main-session")
-        row = self.snap().inbox[page]
-        self.assertTrue(row.get("acked"), row)
-        self.assertEqual(row.get("acked_by"), "main-session")
 
     def test_user_answer_by_unchanged(self):
         self.tc("--revise", "1", "--from", "user", "--decision", "retry", "--reason", "go")
@@ -1530,19 +1531,19 @@ class OpenerGroupChoice(LoopCase):
         self.pool.report("decision", "1", "ticket question")
         ticket_page = [n for n in self.snap().inbox if n != created_name][0]
         for bad in ("no-such-page", created_name, ticket_page):
-            res = self.run_py("ticket_creator.py", "--request", "answer", "--page", bad)
+            res = self.run_py("ticket_creator.py", "--request", "answer", "--page", bad, "--by", "user")
             self.assertEqual(res.returncode, 2, (bad, res.stdout, res.stderr))
 
         p1 = self.pool.report("decision", "request", "which color?")
         self.plan(creator={"-": ["question"]})
-        res = self.run_py("ticket_creator.py", "--request", "blue", "--page", p1)
+        res = self.run_py("ticket_creator.py", "--request", "blue", "--page", p1, "--by", "user")
         self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
         snap = self.snap()
         self.assertTrue(snap.inbox[p1].get("acked"), "p1 acked when opener reports a new question")
         p2 = [n for n, r in snap.inbox.items() if not r.get("acked") and r.get("ref") == "request"][0]
 
         self.plan(creator={"-": ["tickets"]})
-        res = self.run_py("ticket_creator.py", "--request", "go ahead", "--page", p2)
+        res = self.run_py("ticket_creator.py", "--request", "go ahead", "--page", p2, "--by", "user")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertTrue(self.snap().inbox[p2].get("acked"), "p2 acked when tickets are opened")
 

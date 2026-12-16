@@ -75,7 +75,7 @@ class T34Acceptance(LoopCase):
     def test_item1_and_4_note_stored_and_reaches_fixer(self):
         self.make_stuck()
         t0 = osx.now()
-        res = self.run_py("tickets.py", "ready", "g1", "--note", "keep the newer output")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--note", "keep the newer output")
         t1 = osx.now()
         notes = self.check_noted(res, "keep the newer output", [], t0, t1)
         res = self.controller()
@@ -86,7 +86,7 @@ class T34Acceptance(LoopCase):
         self.assertIn("keep the newer output", prompt)
         self.assertIn(self.SENTENCE, prompt)
         t0 = osx.now()
-        res = self.run_py("tickets.py", "ready", "g1", "--note", "drop case 2")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--note", "drop case 2")
         t1 = osx.now()
         notes = self.check_noted(res, "drop case 2", notes, t0, t1)
         self.assertEqual([n["text"] for n in notes], ["keep the newer output", "drop case 2"])
@@ -104,7 +104,7 @@ class T34Acceptance(LoopCase):
     def test_item2_actl_tickets_ready_group_note(self):
         self.make_stuck()
         t0 = osx.now()
-        res = subprocess.run([os.path.join(HOME, "bin", "actl"), "tickets", "ready", "g1", "--note",
+        res = subprocess.run([os.path.join(HOME, "bin", "actl"), "tickets", "ready", "g1", "--by", "user", "--note",
                               "keep the newer output"], cwd=self.proj, env=self.env,
                              capture_output=True, text=True, timeout=120)
         t1 = osx.now()
@@ -117,7 +117,7 @@ class T34Acceptance(LoopCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.state(1), "stuck")
         before = self.snap().ticket("1")
-        res = self.run_py("tickets.py", "ready", "1", "--note", "x")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "1", "--note", "x")
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
         self.assertTrue(any("--note" in ln and "g<N>" in ln for ln in res.stderr.splitlines()), res.stderr)
         self.assertEqual(self.snap().ticket("1"), before)
@@ -515,7 +515,7 @@ class T13Acceptance(LoopCase):
     def test_ready_group_goes_back_to_pr_and_lands(self):
         self.make_stuck()
         before = self.snap().ticket("1")
-        res = self.run_py("tickets.py", "ready", "g1", "--why", "main is fixed")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--why", "main is fixed")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         g = self.snap().groups["g1"]
         self.assertEqual(g["state"], "pr")
@@ -534,7 +534,7 @@ class T13Acceptance(LoopCase):
 
     def test_actl_tickets_ready_group(self):
         self.make_stuck()
-        res = subprocess.run([os.path.join(HOME, "bin", "actl"), "tickets", "ready", "g1"], cwd=self.proj,
+        res = subprocess.run([os.path.join(HOME, "bin", "actl"), "tickets", "ready", "g1", "--by", "user"], cwd=self.proj,
                              env=self.env, capture_output=True, text=True, timeout=120)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         g = self.snap().groups["g1"]
@@ -556,7 +556,7 @@ class T13Acceptance(LoopCase):
 
     def refused(self, gid, text):
         before = self.snap().groups.get(gid)
-        res = self.run_py("tickets.py", "ready", gid)
+        res = self.run_py("tickets.py", "ready", "--by", "user", gid)
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
         self.assertTrue(any(text in ln for ln in res.stderr.splitlines()), res.stderr)
         self.assertEqual(self.snap().groups.get(gid), before)
@@ -591,7 +591,7 @@ class CancelGroupUnit(T13Acceptance):
 
     def test_cancels_merged_member_and_pages(self):
         self.put_group("stuck")
-        res = self.run_py("tickets.py", "cancel", "g1", "--why", "dropped")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "g1", "--why", "dropped")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         snap = self.snap()
         self.assertEqual(snap.groups["g1"]["state"], "cancelled")
@@ -602,7 +602,7 @@ class CancelGroupUnit(T13Acceptance):
 
     def test_running_member_refused(self):
         self.put_group("open", ticket_state="running")
-        res = self.run_py("tickets.py", "cancel", "g1")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "g1")
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
         self.assertIn("#1 is running", res.stderr)
         self.assertEqual(self.snap().groups["g1"]["state"], "open")
@@ -642,7 +642,7 @@ class T25Acceptance(LoopCase):
         hist1 = len(before.ticket("1").get("history") or [])
         t2, t3 = before.ticket("2"), before.ticket("3")
         pages = set(before.inbox)
-        res = self.run_py("tickets.py", "cancel", "g1", "--why", "dropped")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "g1", "--why", "dropped")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         snap = self.snap()
         g = snap.groups["g1"]
@@ -665,21 +665,21 @@ class T25Acceptance(LoopCase):
 
     def test_item2_open_group_is_cancelled(self):
         self.put_group("open", {"1": "ready"})
-        res = self.run_py("tickets.py", "cancel", "g1", "--why", "x")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "g1", "--why", "x")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(self.snap().groups["g1"]["state"], "cancelled")
         self.assertEqual(self.state(1), "cancelled")
 
     def test_item3_actl_tickets_cancel_group(self):
         self.put_group("open", {"1": "ready"})
-        res = self.actl("tickets", "cancel", "g1", "--why", "x")
+        res = self.actl("tickets", "cancel", "g1", "--why", "x", "--by", "user")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(self.snap().groups["g1"]["state"], "cancelled")
         self.assertEqual(self.state(1), "cancelled")
 
     def refused(self, gid, text):
         before = self.snap()
-        res = self.run_py("tickets.py", "cancel", gid, "--why", "x")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", gid, "--why", "x")
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
         self.assertEqual(len(res.stderr.strip().splitlines()), 1, res.stderr)
         self.assertIn(text, res.stderr)
@@ -918,9 +918,9 @@ class T86Acceptance(LoopCase):
 
     def test_item1_tickets_ready_removes_the_ticket_from_its_closed_group(self):
         self.left_group_fixture()
-        res = self.run_py("tickets.py", "ready", "2", "--why", "x")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "2", "--why", "x")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assert_left("set ready by main")
+        self.assert_left("set ready by user")
 
     def test_item2_user_retry_removes_the_ticket_from_its_closed_group(self):
         self.left_group_fixture()
@@ -977,7 +977,7 @@ class T86Acceptance(LoopCase):
 
     def test_item4_cancel_leaves_a_ticket_that_left_the_group(self):
         self.cancel_fixture({"state": "ready", "group": None})
-        res = self.run_py("tickets.py", "cancel", "g1", "--why", "x")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "g1", "--why", "x")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         snap = self.snap()
         self.assertEqual(snap.groups["g1"].get("state"), "cancelled", snap.groups["g1"])
@@ -989,7 +989,7 @@ class T86Acceptance(LoopCase):
 
     def test_item4_cancel_ignores_a_running_ticket_of_another_group(self):
         self.cancel_fixture({"state": "running", "group": "g2"})
-        res = self.run_py("tickets.py", "cancel", "g1", "--why", "x")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "g1", "--why", "x")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         snap = self.snap()
         self.assertEqual(snap.groups["g1"].get("state"), "cancelled", snap.groups["g1"])
@@ -1603,14 +1603,14 @@ class CancelPausedPrGroup(LoopCase):
 
     def test_paused_pr_group_is_cancelled(self):
         self.put_group(fix_retry=True, paused={"reason": "prompt", "at": osx.now(), "text": "too large"})
-        res = self.run_py("tickets.py", "cancel", "g1", "--why", "give up")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "g1", "--why", "give up")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(self.snap().groups["g1"]["state"], "cancelled")
         self.assertEqual(self.state(1), "cancelled")
 
     def test_paused_pr_group_with_a_job_is_refused(self):
         self.put_group(paused={"reason": "prompt", "at": osx.now(), "text": "x"}, job={"kind": "regression"})
-        res = self.run_py("tickets.py", "cancel", "g1", "--why", "x")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "g1", "--why", "x")
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
         self.assertEqual(self.snap().groups["g1"]["state"], "pr")
 

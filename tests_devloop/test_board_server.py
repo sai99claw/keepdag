@@ -66,9 +66,10 @@ class WebInput(LoopCase):
         self.stuck(1)
         self.stuck(2)
         res = self.run_py("ticket_creator.py", "--revise", "1", "--from", "user", "--decision", "retry",
-                          "--page", "p1", "--via", "web")
+                          "--page", "p1", "--via", "web", "--by", "user")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.run_py("ticket_creator.py", "--revise", "2", "--from", "user", "--decision", "cancel", "--page", "p2")
+        self.run_py("ticket_creator.py", "--revise", "2", "--from", "user", "--decision", "cancel", "--page", "p2",
+                    "--by", "user")
         snap = self.snap()
         self.assertEqual((snap.ticket("1")["state"], snap.ticket("1")["round"]), ("ready", 0))
         self.assertEqual(snap.ticket("2")["state"], "cancelled")
@@ -79,7 +80,7 @@ class WebInput(LoopCase):
         self.stuck(1)
         self.plan(creator={"1": ["tickets"]})       # not a revise outcome
         res = self.run_py("ticket_creator.py", "--revise", "1", "--from", "user", "--decision", "revise",
-                          "--reason", "do it differently", "--page", "p1")
+                          "--reason", "do it differently", "--page", "p1", "--by", "user")
         self.assertEqual(res.returncode, 1, res.stdout)
         snap = self.snap()
         self.assertEqual(snap.ticket("1")["state"], "stuck")
@@ -89,7 +90,7 @@ class WebInput(LoopCase):
         self.stuck(1)
         self.plan(creator={"1": ["revised"]})
         res = self.run_py("ticket_creator.py", "--revise", "1", "--from", "user", "--decision", "revise",
-                          "--reason", "drop the second item", "--page", "p1", "--via", "web")
+                          "--reason", "drop the second item", "--page", "p1", "--via", "web", "--by", "user")
         self.assertEqual(res.returncode, 0, res.stderr)
         t = self.snap().ticket("1")
         self.assertEqual((t["state"], t["round"], t["acceptance"]), ("ready", 0, ["a possible thing"]))

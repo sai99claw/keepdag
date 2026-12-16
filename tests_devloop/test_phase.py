@@ -163,7 +163,7 @@ class PhaseLoop(LoopCase):
         self.assertIn("a fix round still waits to run", pages[0]["text"])
         self.assertEqual([o["action"] for o in pages[0]["options"]], ["group-ready", "group-cancel"])
         # the user's group-ready (tickets.py ready g1): it lands at the next look
-        res = self.run_py("tickets.py", "ready", "g1", timeout=60)
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", timeout=60)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         with mock.patch.object(c, "land") as land:
             c.verify_without_regression(self.snap().groups["g1"], False)

@@ -542,7 +542,7 @@ class MergerLoop(LoopCase):
 
     def test_the_ruling_reaches_the_next_merger(self):
         self.run_group(["semantic", "union"])
-        res = self.run_py("tickets.py", "ready", "g1", "--note", "keep both lines, worker first")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--note", "keep both lines, worker first")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -587,7 +587,7 @@ class RulingLoop(LoopCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.snap().groups["g1"]["state"], "stuck")
         ruling = "renumber the group's migration to V52 and set VERSION=52 in lib.sh"
-        res = self.run_py("tickets.py", "ready", "g1", "--note", ruling)
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--note", ruling)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stderr)

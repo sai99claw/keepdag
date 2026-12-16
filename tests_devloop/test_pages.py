@@ -172,7 +172,7 @@ class T50Acceptance(LoopCase):
         t1 = osx.now()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         res = self.run_py("ticket_creator.py", "--revise", "2", "--from", "user", "--decision", "cancel",
-                          "--reason", "not needed", "--page", "p2")
+                          "--reason", "not needed", "--page", "p2", "--by", "user")
         t2 = osx.now()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         res = self.run_py("ticket_creator.py", "--revise", "3", "--from", "user", "--decision", "cancel",
@@ -190,14 +190,14 @@ class T50Acceptance(LoopCase):
         self.assertLess(i, names.index("user decision: ready"), names)
         self.assertEqual(ev[names.index("user decision: ready")].get("by"), self.NAME)
         self.assert_acked(snap.inbox["p1"], self.NAME, t0, t1)
-        # ticket 2: cancel without --by: by 'user', acked_by 'answer'
+        # ticket 2: cancel --by user (#92: a page answer names who gave it)
         t = snap.ticket("2")
         self.assertEqual(t["state"], "cancelled")
         ev = self.new_events(before[1], t)
         i = self.answer_event(ev, "cancel", "not needed", "user", "p2")
         names = [e.get("event") for e in ev]
         self.assertLess(i, names.index("user decision: cancelled"), names)
-        self.assert_acked(snap.inbox["p2"], "answer", t1, t2)
+        self.assert_acked(snap.inbox["p2"], "user", t1, t2)
         # ticket 3: cancel without reason and without --page: text '', no page field
         t = snap.ticket("3")
         self.assertEqual(t["state"], "cancelled")
@@ -271,7 +271,7 @@ class T50Acceptance(LoopCase):
         self.page("p2", "g1")
         n = self.commits()
         t0 = osx.now()
-        res = self.run_py("tickets.py", "ready", "g1", "--note", "keep the newer output",
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--note", "keep the newer output",
                           "--by", self.NAME, "--page", "p1")
         t1 = osx.now()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -290,7 +290,7 @@ class T50Acceptance(LoopCase):
         # without --by and --page: by 'user', no page touched
         self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g1"], state="stuck", fix_round=3)),
                          "test: stuck again")
-        res = self.run_py("tickets.py", "ready", "g1", "--note", "again")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--note", "again")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         snap = self.snap()
         g = snap.groups["g1"]
@@ -304,7 +304,7 @@ class T50Acceptance(LoopCase):
         self.pool.update(lambda tx: tx.put_group(dict(
             tx.data.groups["g1"], fix_retry=True, fix_report="/old/regression.json",
             paused={"at": osx.now(), "kind": "regression"})), "test: old fix marks")
-        res = self.run_py("tickets.py", "ready", "g1")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         g = self.snap().groups["g1"]
         self.assertEqual((g["state"], g["fix_round"]), ("pr", 0))
@@ -342,11 +342,11 @@ class T50Acceptance(LoopCase):
         self.assertIn("tickets/7.json", changed)
         # without --by: today's text
         self.stuck_group("g2", ("9",))
-        res = self.run_py("tickets.py", "cancel", "g2", "--why", "w")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "g2", "--why", "w")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         snap = self.snap()
         texts = [r["text"] for r in snap.inbox.values() if r.get("kind") == "cancelled" and r.get("ref") == "g2"]
-        self.assertEqual(texts, ["group g2 cancelled by the user (w); cancelled tickets: #9"])
+        self.assertEqual(texts, ["group g2 cancelled by user (w); cancelled tickets: #9"])
         self.assertEqual(snap.groups["g2"]["history"][-1].get("by"), "user")
 
     # ------------------------------------------------ item 7: ack --by
@@ -382,13 +382,16 @@ class T50Acceptance(LoopCase):
         self.page("p1", "1")
         self.page("p2", "1")
         self.page("p3", "1")
-        res = self.run_py("tickets.py", "ack", "p3")
+        res = self.run_py("tickets.py", "ack", "p3")      # #92: refused without --by
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("--by", res.stderr)
+        self.assertFalse(self.snap().inbox["p3"]["acked"])
+        res = self.run_py("tickets.py", "ack", "--by", "user", "p3")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         snap = self.snap()
         self.assertTrue(snap.inbox["p3"]["acked"])
-        self.assertNotIn("acked_by", snap.inbox["p3"])
+        self.assertEqual(snap.inbox["p3"]["acked_by"], "user")
         before = snap.ticket("1").get("history") or []
-        self.assertEqual(before, [e for e in before if e.get("event") != "page acknowledged"])
         p3 = dict(snap.inbox["p3"])
         t0 = osx.now()
         res = self.run_py("tickets.py", "ack", "--all", "--by", self.NAME)
@@ -536,20 +539,20 @@ class T123Acceptance(LoopCase):
         self.page("p1", "1")
         self.page("p2", "1", kind="env")
         t0 = osx.now()
-        self.run_ok("tickets.py", "ready", "1")
+        self.run_ok("tickets.py", "ready", "--by", "user", "1")
         t1 = osx.now()
         inbox = self.inbox()
         self.assert_acked(inbox["p1"], "tickets ready", t0, t1)
         self.assert_acked(inbox["p2"], "tickets ready", t0, t1)
-        # --page without --by keeps today's 'answer'
+        # --page: that page is acked as --by (#92: required)
         self.stuck(3)
         self.page("q1", "3")
         self.page("q2", "3")
         t0 = osx.now()
-        self.run_ok("tickets.py", "ready", "3", "--page", "q1")
+        self.run_ok("tickets.py", "ready", "--by", "user", "3", "--page", "q1")
         t1 = osx.now()
         inbox = self.inbox()
-        self.assert_acked(inbox["q1"], "answer", t0, t1)
+        self.assert_acked(inbox["q1"], "user", t0, t1)
         self.assert_acked(inbox["q2"], "tickets ready", t0, t1)
 
     # ------------------------------------------------------------ item 3: cancel N
@@ -566,7 +569,7 @@ class T123Acceptance(LoopCase):
         t0 = osx.now()
         self.run_ok("tickets.py", "cancel", "1", "--why", "w", "--page", "p1", "--by", self.BY)
         self.assertEqual(self.commits(), n + 1, "cancel 1 and its page acks are not one pool commit")
-        self.run_ok("tickets.py", "cancel", "2", "--why", "w")
+        self.run_ok("tickets.py", "cancel", "--by", "user", "2", "--why", "w")
         t1 = osx.now()
         inbox = self.inbox()
         self.assertEqual(self.snap().ticket("1")["state"], "cancelled")
@@ -674,7 +677,7 @@ class T123Acceptance(LoopCase):
         self.landed_failed()
         before = set(self.inbox())
         t0 = osx.now()
-        self.run_ok("tickets.py", "release", "g1", rc=1)
+        self.run_ok("tickets.py", "release", "--by", "user", "g1", rc=1)
         t1 = osx.now()
         inbox = self.inbox()
         self.assertEqual(self.snap().groups["g1"]["release"], "failed")
@@ -725,11 +728,11 @@ class T123Acceptance(LoopCase):
         self.plan(creator={"1": ["revised"]})
         t0 = osx.now()
         self.run_ok("ticket_creator.py", "--revise", "1", "--from", "user", "--decision", "revise",
-                    "--reason", "drop item 2", "--page", "p1")
+                    "--reason", "drop item 2", "--page", "p1", "--by", "user")
         t1 = osx.now()
         inbox = self.inbox()
         self.assertEqual(self.snap().ticket("1")["state"], "ready")
-        self.assert_acked(inbox["p1"], "answer", t0, t1)
+        self.assert_acked(inbox["p1"], "user", t0, t1)
         self.assert_acked(inbox["p2"], "new --revise", t0, t1)
         self.assert_acked(inbox["p3"], "new --revise", t0, t1)
         self.assert_unread(inbox["p4"])
@@ -764,7 +767,7 @@ class T123Acceptance(LoopCase):
         self.page("r2", "3")
         n = self.commits()
         self.run_ok("ticket_creator.py", "--revise", "3", "--from", "user", "--decision", "cancel",
-                    "--page", "r1", rc=2)
+                    "--page", "r1", "--by", "user", rc=2)
         self.assertEqual(self.commits(), n)
         self.assert_unread(self.inbox()["r1"])
         self.assert_unread(self.inbox()["r2"])
@@ -882,7 +885,7 @@ class T123Acceptance(LoopCase):
         self.page("p5", "5")
         self.page("r1", "2")
         self.page("c1", "1", kind="created")
-        self.run_ok("tickets.py", "ready", "1", "--page", "p1")
+        self.run_ok("tickets.py", "ready", "--by", "user", "1", "--page", "p1")
         self.assertEqual(self.inbox()["p2"].get("acked_by"), "tickets ready", self.inbox()["p2"])
         # inbox lists every unread page, created ones included
         out = self.run_ok("tickets.py", "inbox").stdout
@@ -890,7 +893,7 @@ class T123Acceptance(LoopCase):
         self.assertEqual(shown, ["c1", "p4", "p5", "r1"], out)
         # a refused action writes nothing
         n = self.commits()
-        res = self.run_py("tickets.py", "cancel", "2", "--why", "w", "--page", "r1")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "2", "--why", "w", "--page", "r1")
         self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(self.commits(), n, "a refused cancel wrote to the pool")
         self.assert_unread(self.inbox()["r1"])
@@ -899,7 +902,7 @@ class T123Acceptance(LoopCase):
         self.run_ok("tickets.py", "ack", "p4", "--by", self.BY)
         self.assert_acked(self.inbox()["p4"], self.BY, t0, osx.now())
         self.assert_unread(self.inbox()["p5"])
-        self.run_ok("tickets.py", "ack", "--all")
+        self.run_ok("tickets.py", "ack", "--by", "user", "--all")
         self.assertTrue(all(r.get("acked") for r in self.inbox().values()), self.inbox())
         # wait prints a new created page
         import argparse
@@ -984,13 +987,13 @@ class PageQuestionPieces(LoopCase):
     def test_command_strings(self):
         from core import pages
         self.assertEqual(pages.command("group-ready", "g15", "p1", "follow #67"),
-                         "actl tickets ready g15 --note 'follow #67' --page p1")
-        self.assertEqual(pages.command("retry", "7", "p2", ""), "actl new --revise 7 --from user --decision retry --page p2")
+                         "actl tickets ready g15 --note 'follow #67' --page p1 --by main")
+        self.assertEqual(pages.command("retry", "7", "p2", ""), "actl new --revise 7 --from user --decision retry --page p2 --by main")
         self.assertEqual(pages.command("revise", "7", "p2", ""),
-                         "actl new --revise 7 --from user --decision revise --reason '<your words>' --page p2")
-        self.assertEqual(pages.command("group-cancel", "g3", "p3", ""), "actl tickets cancel g3 --why '' --page p3")
-        self.assertEqual(pages.command("ack", "g3", "p3", "x"), "actl tickets ack p3")
-        self.assertEqual(pages.command("release", "g3", "p3", "x"), "actl tickets release g3 --page p3")
+                         "actl new --revise 7 --from user --decision revise --reason '<your words>' --page p2 --by main")
+        self.assertEqual(pages.command("group-cancel", "g3", "p3", ""), "actl tickets cancel g3 --why '' --page p3 --by main")
+        self.assertEqual(pages.command("ack", "g3", "p3", "x"), "actl tickets ack p3 --by main")
+        self.assertEqual(pages.command("release", "g3", "p3", "x"), "actl tickets release g3 --page p3 --by main")
 
     def test_pages_does_not_import_pool(self):
         with open(os.path.join(LOOP, "core", "pages.py")) as fh:
@@ -1020,9 +1023,9 @@ class PageQuestionPieces(LoopCase):
         self.assertEqual(tickets.page_lines("p0", with_q), old + [
             "    question: q?",
             "    1. retry (recommended): try again",
-            "       $ actl new --revise 7 --from user --decision retry --page p0",
+            "       $ actl new --revise 7 --from user --decision retry --page p0 --by main",
             "    2. revise: rewrite",
-            "       $ actl new --revise 7 --from user --decision revise --reason '<your words>' --page p0",
+            "       $ actl new --revise 7 --from user --decision revise --reason '<your words>' --page p0 --by main",
             "    recommendation: because"])
         # stored keys that fail problems() (ticket actions on a group) print as a page without them
         self.assertEqual(tickets.page_lines("p0", dict(with_q, ref="g1")), tickets.page_lines("p0", dict(row, ref="g1")))
@@ -1047,12 +1050,12 @@ class PageQuestionPieces(LoopCase):
         self.pool.update(lambda tx: tx.write("inbox/pq.json", {"kind": "decision", "ref": "g1", "text": "t",
                                                                "at": osx.now(), "acked": False}), "test")
         self.config(release="true")
-        res = self.run_py("tickets.py", "release", "g1", "--page", "pq")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1", "--page", "pq")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(self.snap().inbox["pq"]["acked_by"], "answer")
+        self.assertEqual(self.snap().inbox["pq"]["acked_by"], "user")
         self.pool.update(lambda tx: tx.write("inbox/pr.json", {"kind": "decision", "ref": "g1", "text": "t",
                                                                "at": osx.now(), "acked": False}), "test")
-        res = self.run_py("tickets.py", "release", "g1", "--page", "pr")
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1", "--page", "pr")
         self.assertEqual(res.returncode, 2, res.stderr)
         self.assertFalse(self.snap().inbox["pr"]["acked"])
 
@@ -1080,10 +1083,10 @@ class T165Acceptance(LoopCase):
         self.assertEqual(pages.problems("7", row), [])
         self.assertEqual(pages.problems("g3", row), ["option 1: approve is for a ticket, not 'g3'"])
         self.assertEqual(pages.command("approve", "7", "p2", ""),
-                         "actl tickets approve 7 --page p2 --reason '<your words>'")
+                         "actl tickets approve 7 --page p2 --reason '<your words>' --by main")
         self.assertEqual(pages.command("approve", "7", "p2", "ok it"),
-                         "actl tickets approve 7 --page p2 --reason 'ok it'")
-        self.assertIn("       $ actl tickets approve 7 --page p2 --reason '<your words>'",
+                         "actl tickets approve 7 --page p2 --reason 'ok it' --by main")
+        self.assertIn("       $ actl tickets approve 7 --page p2 --reason '<your words>' --by main",
                       pages.lines("p2", dict(row, ref="7")))
 
     def test_c2_issuer_stuck_ask_hard_block(self):
@@ -1134,7 +1137,7 @@ class T165Acceptance(LoopCase):
                          "the opener opened #1 knowing it needs your approval at merge: it must touch the decisions file")
         self.assertEqual(pages.problems("1", row), [])
         res = self.run_py("tickets.py", "inbox", timeout=60)
-        self.assertIn("       $ actl tickets approve 1 --page %s --reason '<your words>'" % name,
+        self.assertIn("       $ actl tickets approve 1 --page %s --reason '<your words>' --by main" % name,
                       res.stdout.splitlines(), res.stdout + res.stderr)
 
     CARD = {"subject": "5", "page": "p5", "question": "q",
@@ -1305,23 +1308,23 @@ class T78Acceptance(LoopCase):
     def test_command_strings(self):
         pages = self.pages()
         c = pages.command
-        self.assertEqual(c('group-ready', 'g15', 'p1', 'follow #67'), "actl tickets ready g15 --note 'follow #67' --page p1")
-        self.assertEqual(c('group-ready', 'g15', 'p1', ''), "actl tickets ready g15 --page p1")
-        self.assertEqual(c('retry', '7', 'p2', ''), 'actl new --revise 7 --from user --decision retry --page p2')
+        self.assertEqual(c('group-ready', 'g15', 'p1', 'follow #67'), "actl tickets ready g15 --note 'follow #67' --page p1 --by main")
+        self.assertEqual(c('group-ready', 'g15', 'p1', ''), "actl tickets ready g15 --page p1 --by main")
+        self.assertEqual(c('retry', '7', 'p2', ''), 'actl new --revise 7 --from user --decision retry --page p2 --by main')
         self.assertEqual(c('retry', '7', 'p2', 'go on'),
-                         "actl new --revise 7 --from user --decision retry --reason 'go on' --page p2")
-        self.assertEqual(c('cancel', '7', 'p2', ''), 'actl new --revise 7 --from user --decision cancel --page p2')
+                         "actl new --revise 7 --from user --decision retry --reason 'go on' --page p2 --by main")
+        self.assertEqual(c('cancel', '7', 'p2', ''), 'actl new --revise 7 --from user --decision cancel --page p2 --by main')
         self.assertEqual(c('cancel', '7', 'p2', 'not needed'),
-                         "actl new --revise 7 --from user --decision cancel --reason 'not needed' --page p2")
+                         "actl new --revise 7 --from user --decision cancel --reason 'not needed' --page p2 --by main")
         self.assertEqual(c('revise', '7', 'p2', ''),
-                         "actl new --revise 7 --from user --decision revise --reason '<your words>' --page p2")
+                         "actl new --revise 7 --from user --decision revise --reason '<your words>' --page p2 --by main")
         self.assertEqual(c('revise', '7', 'p2', 'split it'),
-                         "actl new --revise 7 --from user --decision revise --reason 'split it' --page p2")
-        self.assertEqual(c('group-cancel', 'g3', 'p3', ''), "actl tickets cancel g3 --why '' --page p3")
-        self.assertEqual(c('group-cancel', 'g3', 'p3', 'drop it'), "actl tickets cancel g3 --why 'drop it' --page p3")
-        self.assertEqual(c('rerun', 'g3', 'p3', 'env ok'), "actl tickets rerun g3 --why 'env ok' --page p3")
-        self.assertEqual(c('release', 'g3', 'p3', ''), 'actl tickets release g3 --page p3')
-        self.assertEqual(c('ack', 'g3', 'p3', 'x'), 'actl tickets ack p3')
+                         "actl new --revise 7 --from user --decision revise --reason 'split it' --page p2 --by main")
+        self.assertEqual(c('group-cancel', 'g3', 'p3', ''), "actl tickets cancel g3 --why '' --page p3 --by main")
+        self.assertEqual(c('group-cancel', 'g3', 'p3', 'drop it'), "actl tickets cancel g3 --why 'drop it' --page p3 --by main")
+        self.assertEqual(c('rerun', 'g3', 'p3', 'env ok'), "actl tickets rerun g3 --why 'env ok' --page p3 --by main")
+        self.assertEqual(c('release', 'g3', 'p3', ''), 'actl tickets release g3 --page p3 --by main')
+        self.assertEqual(c('ack', 'g3', 'p3', 'x'), 'actl tickets ack p3 --by main')
 
     # ------------------------------------------------------------ item 3
 
@@ -1385,11 +1388,11 @@ class T78Acceptance(LoopCase):
                 "    second line",
                 "    question: what to do with g3?",
                 "    1. group-ready (recommended): back to the regression",
-                "       $ actl tickets ready g3 --note 'follow #67' --page " + name,
+                "       $ actl tickets ready g3 --note 'follow #67' --page " + name + " --by main",
                 "    2. group-cancel: its tickets are cancelled",
-                "       $ actl tickets cancel g3 --why '' --page " + name,
+                "       $ actl tickets cancel g3 --why '' --page " + name + " --by main",
                 "    3. ack: nothing changes",
-                "       $ actl tickets ack " + name,
+                "       $ actl tickets ack " + name + " --by main",
                 "    recommendation: the fix follows #67"]
 
     def test_inbox_prints_question_options_commands_and_recommendation(self):
@@ -1449,11 +1452,11 @@ class T78Acceptance(LoopCase):
 
     def test_release_failed_with_page_acks_as_answer(self):
         page = self.land_failed()
-        res = self.run_py("tickets.py", "release", "g1", "--page", page)
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1", "--page", page)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         snap = self.snap()
         self.assertTrue(snap.inbox[page]["acked"])
-        self.assertEqual(snap.inbox[page]["acked_by"], "answer")
+        self.assertEqual(snap.inbox[page]["acked_by"], "user")
         self.assertIn("release re-run: failed", [h["event"] for h in snap.groups["g1"]["history"]])
         self.assertIn("inbox/%s.json" % page, self.outcome_commit_files())
 
@@ -1471,7 +1474,7 @@ class T78Acceptance(LoopCase):
         self.assertFalse(self.snap().inbox["20261108T100000-decision-g2"]["acked"])
         # the same flags are accepted when the release may run
         self.config(release="true")
-        res = self.run_py("tickets.py", "release", "g1", "--page", page)
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1", "--page", page)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertTrue(self.snap().inbox[page]["acked"])
         # already released, no --again: refused, page left unread
@@ -1815,15 +1818,15 @@ class PagesCloseUnit(LoopCase):
         self.assertIn("p1", res.stdout)
         self.assertIn("c1", res.stdout)
         n = git(self.pool_path, "rev-list", "--count", "HEAD")
-        res = self.run_py("tickets.py", "ready", "1", "--page", "p1")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "1", "--page", "p1")
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
         self.assertEqual(git(self.pool_path, "rev-list", "--count", "HEAD"), n, "a refused action wrote")
         self.assertIsNone(self.acked_by("p1"))
-        res = self.run_py("tickets.py", "ack", "p1")
+        res = self.run_py("tickets.py", "ack", "--by", "user", "p1")
         self.assertEqual((res.returncode, res.stdout.strip()), (0, "acked 1"), res.stderr)
         self.assertTrue(self.snap().inbox["p1"]["acked"])
         self.assertFalse(self.snap().inbox["c1"]["acked"])
-        res = self.run_py("tickets.py", "ack", "--all")
+        res = self.run_py("tickets.py", "ack", "--by", "user", "--all")
         self.assertEqual((res.returncode, res.stdout.strip()), (0, "acked 1"), res.stderr)
         self.assertTrue(self.snap().inbox["c1"]["acked"])
 
@@ -2507,7 +2510,7 @@ class ClusterDPageLifecycle(LoopCase):
         self.assertNotEqual(res.returncode, 0, res.stdout)
         self.assertIn("main session", res.stderr)
         self.assertFalse(self.snap().inbox[name]["acked"])
-        res = self.run_py("tickets.py", "ack", name)
+        res = self.run_py("tickets.py", "ack", "--by", "user", name)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue(self.snap().inbox[name]["acked"])
 

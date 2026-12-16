@@ -100,7 +100,7 @@ class ManualLanding(LoopCase):
         self.assertEqual(self.snap().groups["g1"]["state"], "stuck")
         self.manual_page()
 
-        res = self.run_py("tickets.py", "ready", "g1", "--page", name)
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--page", name)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("manual check approved", res.stdout)
         g = self.snap().groups["g1"]
@@ -148,7 +148,7 @@ class ManualLanding(LoopCase):
         name, _ = self.manual_page()
         tree = os.path.join(self.tmp, "wt", "preview-g1")
         self.assertTrue(os.path.isdir(tree))
-        res = self.run_py("tickets.py", "cancel", "g1", "--why", "not wanted", "--page", name)
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "g1", "--why", "not wanted", "--page", name)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual(self.snap().groups["g1"]["state"], "cancelled")
         self.assertFalse(os.path.exists(tree), "the preview tree goes with the group")

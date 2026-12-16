@@ -124,9 +124,15 @@ class T164Acceptance(LoopCase):
         res = self.approve(1, p, "signals are its job", by="tester")
         self.check_approved(res, p, q, "tester", "tester")
 
-    def test_b2_approve_without_by_is_user(self):
+    def test_b2_approve_without_by_is_refused(self):
+        # #92: approve has no default --by; who approved is named
         p, q = self.b2_fixture()
+        head = self.pool_head()
         res = self.approve(1, p, "signals are its job")
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("--by", res.stderr)
+        self.assertEqual(self.pool_head(), head)
+        res = self.approve(1, p, "signals are its job", by="user")
         self.check_approved(res, p, q, "user", "user")
 
     # ------------------------------------------------------------ B3

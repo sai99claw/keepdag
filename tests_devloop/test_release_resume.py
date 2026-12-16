@@ -124,7 +124,7 @@ class T191Acceptance(LoopCase):
 
     def test_b_newest_released_on_purpose_leaves_nothing_to_release(self):
         g2_sha = self.held_two()
-        res = self.run_py("tickets.py", "release", "g2", timeout=120)
+        res = self.run_py("tickets.py", "release", "--by", "user", "g2", timeout=120)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         res = self.sw("resume")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -147,7 +147,7 @@ class T191Acceptance(LoopCase):
 
     def test_c_older_released_on_purpose_is_not_superseded(self):
         g2_sha = self.held_two()
-        res = self.run_py("tickets.py", "release", "g1", timeout=120)
+        res = self.run_py("tickets.py", "release", "--by", "user", "g1", timeout=120)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         res = self.sw("resume")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

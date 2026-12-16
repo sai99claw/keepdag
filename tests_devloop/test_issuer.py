@@ -2994,9 +2994,10 @@ class T27Acceptance(LoopCase):
 
     # acceptance 3
     def test_user_decisions_on_a_merged_ticket_are_refused(self):
-        cases = [("--decision", "retry", "--page", "p1", "--via", "web"),
-                 ("--decision", "cancel", "--page", "p1"),
-                 ("--decision", "revise", "--reason", "do it differently", "--page", "p1", "--via", "web")]
+        cases = [("--decision", "retry", "--page", "p1", "--via", "web", "--by", "user"),
+                 ("--decision", "cancel", "--page", "p1", "--by", "user"),
+                 ("--decision", "revise", "--reason", "do it differently", "--page", "p1", "--via", "web",
+                  "--by", "user")]
         from core.pool import frozen_cancel_reason
         for args in cases:
             with self.subTest(decision=args[1]):
@@ -3009,15 +3010,15 @@ class T27Acceptance(LoopCase):
     def test_a_revise_decision_on_a_landed_ticket_is_refused(self):
         self.frozen("landed")
         res = self.revise("--from", "user", "--decision", "revise", "--reason", "do it differently",
-                          "--page", "p1", "--via", "web")
+                          "--page", "p1", "--via", "web", "--by", "user")
         self.assert_refused(res, "landed", "ticket_creator: ")
 
     # acceptance 4
     def test_tickets_ready_refuses_a_merged_ticket_and_cancel_points_to_its_group(self):
         self.frozen("merged")
-        self.assert_refused(self.run_py("tickets.py", "ready", "1"), "merged", "tickets: ")
+        self.assert_refused(self.run_py("tickets.py", "ready", "--by", "user", "1"), "merged", "tickets: ")
         # audit F1: its commits are on int/g1; cancelling the ticket alone would land them anyway
-        res = self.run_py("tickets.py", "cancel", "1")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "1")
         self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
         self.assertIn("actl tickets cancel g1", res.stderr)
         self.assertEqual(self.state(1), "merged")
@@ -3135,7 +3136,7 @@ class ApproveHardBlock(LoopCase):
         self.pool.update(lambda tx: tx.put_group({"id": "g1", "state": "cancelled", "members": ["1"],
                                                   "branch": "int/g1", "job": None}), "test: g1")
         page = self.stuck_one(group="g1", target="int/g1")
-        res = self.run_py("tickets.py", "approve", "1", "--page", page, "--reason", "ok")
+        res = self.run_py("tickets.py", "approve", "--by", "user", "1", "--page", page, "--reason", "ok")
         self.assertEqual(res.returncode, 0, res.stderr)
         lines = res.stdout.splitlines()
         self.assertTrue(lines[0].startswith("#1 approved"), res.stdout)
@@ -3152,15 +3153,15 @@ class ApproveHardBlock(LoopCase):
         self.pool.update(lambda tx: tx.put_group({"id": "g1", "state": "open", "members": ["1"],
                                                   "branch": "int/g1", "job": None}), "test: g1")
         page = self.stuck_one(group="g1")
-        res = self.run_py("tickets.py", "approve", "1", "--page", page, "--reason", "ok")
+        res = self.run_py("tickets.py", "approve", "--by", "user", "1", "--page", page, "--reason", "ok")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(len(res.stdout.splitlines()), 1, res.stdout)
         self.assertEqual(self.snap().ticket("1")["group"], "g1")
 
     def test_ready_and_cancel_still_work_after_an_approval(self):
         page = self.stuck_one()
-        self.assertEqual(self.run_py("tickets.py", "approve", "1", "--page", page, "--reason", "ok").returncode, 0)
-        res = self.run_py("tickets.py", "cancel", "1", "--why", "no")
+        self.assertEqual(self.run_py("tickets.py", "approve", "--by", "user", "1", "--page", page, "--reason", "ok").returncode, 0)
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "1", "--why", "no")
         self.assertEqual(res.returncode, 0, res.stderr)
         t = self.snap().ticket("1")
         self.assertEqual(t["state"], "cancelled")
@@ -4371,7 +4372,7 @@ class ApprovalPendingFlag(LoopCase):
         self.add(1, state="stuck", round=1, stuck={"reason": "hard_block", "text": "x",
                                                    "at": "2026-11-28T00:00:00Z", "hard_block": self.HB})
         page = self.pool.report("decision", "1", "#1 is stuck (hard_block): x", hard_block=self.HB)
-        res = self.run_py("tickets.py", "approve", "1", "--page", page, "--reason", "ok")
+        res = self.run_py("tickets.py", "approve", "--by", "user", "1", "--page", page, "--reason", "ok")
         self.assertEqual(res.returncode, 0, res.stderr)
         return self.snap().ticket("1")
 
@@ -4391,7 +4392,7 @@ class ApprovalPendingFlag(LoopCase):
         import ticket_issuer
         self.approve()
         self.pool.update(lambda tx: tx.put_ticket(dict(tx.ticket("1"), state="stuck")), "test: stuck")
-        res = self.run_py("tickets.py", "ready", "1", "--why", "again")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "1", "--why", "again")
         self.assertEqual(res.returncode, 0, res.stderr)
         t = self.snap().ticket("1")
         self.assertIs(t["approval_pending"], False)
@@ -4406,7 +4407,7 @@ class ParkedMarkCleared(LoopCase):
 
     def test_tickets_ready_drops_it(self):
         self.add(1, state="stuck", parked=dict(self.PARK))
-        res = self.run_py("tickets.py", "ready", "1", "--why", "go")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "1", "--why", "go")
         self.assertEqual(res.returncode, 0, res.stderr)
         t = self.snap().ticket("1")
         self.assertEqual(t["state"], "ready")
@@ -5498,7 +5499,7 @@ class BlockedWorkerKeepsCases(LoopCase):
         self.assertEqual((t["state"], t["stuck"]["reason"]), ("stuck", "decision"))
         self.assertEqual((t.get("cases") or {}).get("branch"), "t/1-cases", t.get("history"))
         self.assertTrue((t.get("cases") or {}).get("run"), t.get("cases"))
-        res = self.run_py("tickets.py", "ready", "1", "--why", "retry")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "1", "--why", "retry")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

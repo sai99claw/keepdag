@@ -626,14 +626,43 @@ def leave_group(tx, t):
         tx.put_group(g)
 
 
+def ack_in(tx, page, by, action="ack", why=""):
+    """Mark one inbox page answered inside the caller's change(tx): acked, acked_at, acked_by `by`
+    and answer {"action", "why", "by"}. Returns the row; None when `page` is None or missing; an
+    already acked row unchanged. `by` is required (osx.OSFailure naming --by when blank). A page the
+    main session asked (asked_by main, `tickets ask`, #92) gets, in the same write, one decision page
+    for the main session (ref `answer`, audience main) carrying the question, the default, the answer
+    and whether the asked subject was already finished, so its `tickets wait` returns."""
+    row = tx.data.inbox.get(page) if page else None
+    if row is None or row.get("acked"):
+        return row
+    if not str(by or "").strip():
+        raise osx.OSFailure("page %s: say who answered it with --by NAME" % page)
+    answer = {"action": action, "why": why or "", "by": by}
+    row.update(acked=True, acked_at=osx.now(), acked_by=by, answer=answer)
+    tx.write("inbox/%s.json" % page, row)
+    if row.get("asked_by") == MAIN:
+        ref = row.get("ref")
+        finished = pages.subject_finished(tx.data, {"ref": ref})
+        text = "%s answered the question (%s): %s\nquestion: %s\ndefault: %s%s" % (
+            by, action, "the default stands" if action == "accept" else answer["why"],
+            row.get("ask_question"), row.get("ask_default"),
+            "\nits subject %s was already finished when it was answered" % ref if finished else "")
+        page_in(tx, "decision", "answer", text, audience=MAIN, answers=page, asked_ref=ref,
+                ask_question=row.get("ask_question"), ask_default=row.get("ask_default"), answer=answer,
+                subject_finished=finished, **({"about": row["about"]} if "about" in row else {}))
+    return row
+
+
 def close_pages(tx, ref, by, names=None, note=None):
     """Ack, inside the caller's change(tx), every unread decision or env page whose str(ref) is
     `ref` (only those named in `names` when given) as acked_by `by`, with `note` (when given) in
-    its "closed_note" (why it closed, issue #79); no event. Returns their names."""
+    its "closed_note" (why it closed, issue #79); no event. A question of the main session
+    (asked_by main, #92) closes only when it is answered (ack_in). Returns their names."""
     done = []
     for name, row in sorted(tx.data.inbox.items()):
         if (row.get("kind") in ("decision", "env") and not row.get("acked") and str(row.get("ref")) == str(ref)
-                and (names is None or name in names)):
+                and row.get("asked_by") != MAIN and (names is None or name in names)):
             row["acked"], row["acked_at"], row["acked_by"] = True, osx.now(), by
             if note:
                 row["closed_note"] = note

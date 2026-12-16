@@ -134,7 +134,7 @@ class T195Acceptance(LoopCase):
         _, new = self.missing_dep()
         self.assertEqual(len(new), 1, new)
         name = list(new)[0]
-        res = self.run_py("tickets.py", "cancel", "2", "--why", "x")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "2", "--why", "x")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         row = self.snap().inbox[name]
         self.assertIs(row.get("acked"), True)

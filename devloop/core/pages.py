@@ -14,6 +14,8 @@ The rules about a page's subject live here too: subject_finished() (its ticket(s
 subject_waits() (what its ticket or group waits on, stamped on a decision page as `subject_waits`
 when it is written), answered() (an unread decision page whose subject moved on, which the
 controller's sweep closes) and request_settled() (an opener page that needs no reminder).
+A question the main session asked (`tickets ask`, row["asked_by"] == "main", #92) is never finished
+and never answered this way: only an answer (core/pool.ack_in) closes it.
 Stdlib only; must not import pool (pool imports this module).
 """
 
@@ -98,7 +100,12 @@ def problems(ref, row):
 
 def command(action, ref, page, note):
     """The shell command that answers page `page` (about `ref`) with this option. Quoting follows
-    the ticket (#78) literally: ref and page are pool names (digits, g<digits>, stamped page names)."""
+    the ticket (#78) literally: ref and page are pool names (digits, g<digits>, stamped page names).
+    Every command ends with ` --by main`: an answer names who gave it (#92)."""
+    return _command(action, ref, page, note) + " --by main"
+
+
+def _command(action, ref, page, note):
     q = shlex.quote
     if action == "revise":
         return "actl new --revise %s --from user --decision revise --reason %s --page %s" % (
@@ -220,9 +227,10 @@ def _epoch(stamp):
 
 def subject_finished(snap, p):
     """True when the ticket(s) or group named by `p['ref']` are all landed or cancelled
-    (except a landed group whose release failed, which still needs a release decision)."""
+    (except a landed group whose release failed, which still needs a release decision). A question
+    of the main session (asked_by main) is never finished: it waits for its answer."""
     ref = "" if p.get("ref") is None else str(p.get("ref"))
-    if not ref:
+    if not ref or p.get("asked_by") == MAIN:
         return False
     row = snap.tickets.get(ref)
     if row is not None:
@@ -280,8 +288,10 @@ def answered(snap, name, row):
     ticket or group: it was written while its subject waited on a person (`subject_waits`, stamped
     when it was written) and the subject now waits on nothing; the note names the subject's last
     event since the page. A page for the main session, one without the stamp, or one whose subject
-    still waits (a failed release, a manual check, a hard_block stop) is never answered this way."""
-    if row.get("kind") != "decision" or row.get("acked") or row.get("audience") == MAIN:
+    still waits (a failed release, a manual check, a hard_block stop) is never answered this way, nor
+    is a question of the main session (asked_by main)."""
+    if (row.get("kind") != "decision" or row.get("acked") or row.get("audience") == MAIN
+            or row.get("asked_by") == MAIN):
         return None
     ref = str(row.get("ref"))
     if ref == "request":

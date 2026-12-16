@@ -197,17 +197,17 @@ class T122Acceptance(LoopCase):
 
     def test_cancel_a_group_that_is_not_g_n(self):
         self.g62a()
-        res = self.run_py("tickets.py", "cancel", "g62a", "--why", "w")
+        res = self.run_py("tickets.py", "cancel", "--by", "user", "g62a", "--why", "w")
         self.assertEqual(res.returncode, 0, self.out(res))
         self.assertEqual(self.snap().groups["g62a"].get("state"), "cancelled")
 
     def test_ready_and_rerun_route_a_non_number_to_the_group_path(self):
         self.g62a()
-        res = self.run_py("tickets.py", "rerun", "g62a", "--why", "w")
+        res = self.run_py("tickets.py", "rerun", "--by", "user", "g62a", "--why", "w")
         self.assertNotIn("not for ticket g62a", self.out(res))
-        res = self.run_py("tickets.py", "ready", "g62a", "--why", "w")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g62a", "--why", "w")
         self.assertNotIn("no ticket g62a", self.out(res))
-        res = self.run_py("tickets.py", "rerun", "1", "--why", "w")
+        res = self.run_py("tickets.py", "rerun", "--by", "user", "1", "--why", "w")
         self.assertIn("rerun is for a group g<N>, not for ticket 1", self.out(res))
 
     # ------------------------------------------------------------ acceptance 6

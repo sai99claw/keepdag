@@ -69,7 +69,7 @@ class ReadyRegroup(LoopCase):
 
     def test_tickets_ready_gets_a_group_and_starts(self):
         self.stuck_alone()
-        res = self.run_py("tickets.py", "ready", "1", "--why", "slot free again")
+        res = self.run_py("tickets.py", "ready", "--by", "user", "1", "--why", "slot free again")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assert_dispatched()
 

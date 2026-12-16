@@ -4,8 +4,11 @@
     python3 devloop/tickets.py init                 # create the pool (a git repo) if missing
     python3 devloop/tickets.py list [--all]         # tickets and groups, open ones by default
     python3 devloop/tickets.py show 203
-    python3 devloop/tickets.py ready 203            # after you decided on a stuck ticket: try again
-    python3 devloop/tickets.py ready g7             # a stuck group: verify it again (merged tickets kept);
+    Every command that answers a page (ready, cancel, rerun, release, approve, ack) needs --by NAME:
+    who answered; the page records it as answer {action, why, by} (#92).
+
+    python3 devloop/tickets.py ready 203 --by NAME  # after you decided on a stuck ticket: try again
+    python3 devloop/tickets.py ready g7 --by NAME   # a stuck group: verify it again (merged tickets kept);
                                                     # one waiting for your manual check (verify: manual): land it;
                                                     # a fixing group whose branch moved past what its fix round
                                                     # measured (you committed the fix): end the round, verify again
@@ -14,12 +17,15 @@
     python3 devloop/tickets.py rerun g7 --why "disk freed"   # environment fixed: verify a paused group again
     python3 devloop/tickets.py inbox [--all]        # pages for the main session
     python3 devloop/tickets.py wait [--timeout S] [--kind K,...]   # block until a new page arrives
-    python3 devloop/tickets.py ack <page>|--all
+    python3 devloop/tickets.py ack <page>|--all --by NAME [--answer TEXT]   # a question of the main session:
+                                                    # accept its default, or change it with --answer; --all skips those
+    python3 devloop/tickets.py ask --question Q --default D [--ref N|gN|TEXT]   # the main session asks the user;
+                                                    # never blocks: unanswered, the work goes on with D
     python3 devloop/tickets.py lessons --layer role --name worker --file OLD.md   # old notes -> lessons
-    python3 devloop/tickets.py release g1 [--again] [--by NAME] [--page P]  # re-run a landed group's failed release
+    python3 devloop/tickets.py release g1 [--again] --by NAME [--page P]  # re-run a landed group's failed release
     python3 devloop/tickets.py login-ok agy.sh [--by NAME]   # after a new login or a fixed account: clear its needs_login / no_credit marks, ack its pages
                                                     # (an account that waits for nothing: ack its stale login-/credit- pages, #79)
-    python3 devloop/tickets.py approve 203 --page P --reason "..." [--by NAME]   # let the change a hard_block page listed merge
+    python3 devloop/tickets.py approve 203 --page P --reason "..." --by NAME   # let the change a hard_block page listed merge
     python3 devloop/tickets.py handoff 203 [--reason R] [--by NAME]   # a running ticket: its issuer stops at a check point, work kept, back to ready
     python3 devloop/tickets.py handoff 203 --fresh [--reason R] [--by NAME]   # the same, but t/203 and t/203-cases are dropped (kept under refs/devloop/dropped/) and it starts again from its target's head
     python3 devloop/tickets.py usage [--days N] [--top N] [--json]   # tokens per request, landed ticket and role; turns and peak context per run (#73)
@@ -31,6 +37,7 @@ import argparse
 import calendar
 import json
 import os
+import re
 import sys
 import time
 
@@ -42,7 +49,7 @@ from core import accounts, cooldown, inflight, osx, pages, release  # noqa: E402
 from core import cases as casediff  # noqa: E402
 from core.gitx import Git, GitError  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
-from core.pool import close_pages, event, set_group_state, shown_state  # noqa: E402
+from core.pool import ack_in, close_pages, event, set_group_state, shown_state  # noqa: E402
 
 
 def regression_line(cfg, g):
@@ -97,22 +104,6 @@ def cmd_show(pool, args):
     return 0
 
 
-def ack_in(tx, page, by=None):
-    """Mark one inbox page acked inside the caller's change(tx); returns the row, or None when the
-    page is missing."""
-    row = tx.data.inbox.get(page) if page else None
-    if row is None:
-        return None
-    if not row.get("acked"):
-        row["acked"], row["acked_at"] = True, osx.now()
-        if by:
-            row["acked_by"] = by
-        elif not row.get("acked_by"):
-            row["acked_by"] = "answer"
-        tx.write("inbox/%s.json" % page, row)
-    return row
-
-
 def _is_ticket_id(ident):
     """Ticket ids are whole numbers; any other id names a group."""
     return str(ident).isdigit()
@@ -131,11 +122,11 @@ def _set(pool, ident, state, why, by=None, page=None):
             t["round"], t["stuck"], t["run"] = 0, None, None
             t.pop("parked", None)    # the user readied it: the controller does not hold it back
             if "approval_pending" in t:
-                t["approval_pending"] = False   # 'set ready by main' ends a pending approval
+                t["approval_pending"] = False   # 'set ready by NAME' ends a pending approval
             dagedit.back_to_ready(tx, t, why)
-        event(t, "set %s by main" % state, why=why, **({"by": by} if by else {}))
+        event(t, "set %s by %s" % (state, by), why=why, by=by)
         tx.put_ticket(t)
-        ack_in(tx, page, by)
+        ack_in(tx, page, by, "ready" if state == "ready" else "cancel", why)
         close_pages(tx, ident, "tickets ready" if state == "ready" else "tickets cancel")
     pool.update(change, "#%s: %s (main)" % (ident, state))
     print("#%s is %s" % (ident, state))
@@ -250,7 +241,7 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
             event(g, "fix round ended by the user: %s moved past %s to %s; verify again" % (
                 g.get("branch"), measured[:12], head[:12]), by=by or "user", **detail)
             tx.put_group(g)
-            ack_in(tx, page, by)
+            ack_in(tx, page, by, "ready", why)
             close_pages(tx, gid, "tickets ready")
             return "fix-ended"
         if g.get("state") == "open" and g.get("merge_wait"):   # #75: the merge before its tickets, again
@@ -260,7 +251,7 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
             _add_note(g, note, by, via, detail)
             event(g, "the merge of main before its tickets is tried again by the user", by=by or "user", **detail)
             tx.put_group(g)
-            ack_in(tx, page, by)
+            ack_in(tx, page, by, "ready", why)
             close_pages(tx, gid, "tickets ready")
             return "merge-again"
         if g.get("state") != "stuck":
@@ -275,7 +266,7 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
                 detail["note"] = note
             event(g, "manual check approved by the user", by=by or "user", **detail)
             tx.put_group(g)
-            ack_in(tx, page, by)
+            ack_in(tx, page, by, "ready", why)
             close_pages(tx, gid, "tickets ready")
             return "manual"
         if not any(tx.data.tickets.get(m, {}).get("state") == "merged" for m in g.get("members") or []):
@@ -297,7 +288,7 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
         _add_note(g, note, by, via, detail)
         event(g, "ready again by the user", by=by or "user", **detail)
         tx.put_group(g)
-        ack_in(tx, page, by)
+        ack_in(tx, page, by, "ready", why)
         close_pages(tx, gid, "tickets ready")
     done = pool.update(change, "group %s: ready again (main)" % gid)
     if done == "manual":
@@ -346,7 +337,7 @@ def cmd_cancel_group(pool, gid, why, by=None, page=None, cfg=None):
         set_group_state(g, "cancelled")
         event(g, "cancelled by the user", by=by or "user", why=why)
         tx.put_group(g)
-        ack_in(tx, page, by)
+        ack_in(tx, page, by, "cancel", why)
         for ref in [gid] + [d[1:] for d in done]:
             close_pages(tx, ref, "tickets cancel")
         return done
@@ -377,11 +368,10 @@ def cmd_rerun_group(pool, gid, why, by=None, page=None):
                                 % (gid, g.get("state")))
         if g.get("job"):
             raise osx.OSFailure("group %s has a %s job running; leave it alone" % (gid, g["job"].get("kind")))
-        who = by or "user"
         g.pop("paused", None)
-        event(g, "environment fixed: verify again", by=who, why=why)
+        event(g, "environment fixed: verify again", by=by, why=why)
         tx.put_group(g)
-        ack_in(tx, page, who)
+        ack_in(tx, page, by, "rerun", why)
         close_pages(tx, gid, "tickets rerun")
     pool.update(change, "group %s: environment fixed (main)" % gid)
     print("group %s: environment fixed; the controller verifies it again (a --forever controller at its next "
@@ -434,8 +424,9 @@ def cmd_wait(pool, args, poll):
             return 1
         time.sleep(poll if left is None else max(0.0, min(poll, left)))
         inbox = pool.snapshot().inbox
-        rows = [(k, v) for k, v in sorted(inbox.items())
-                if k not in seen and not v.get("acked") and (kinds is None or v.get("kind") in kinds)]
+        rows = [(k, v) for k, v in sorted(inbox.items())   # its own questions (asked_by main) do not wake the main session
+                if k not in seen and not v.get("acked") and v.get("asked_by") != pages.MAIN
+                and (kinds is None or v.get("kind") in kinds)]
         if rows:
             for name, row in rows:
                 print("\n".join(page_lines(name, row)))
@@ -443,33 +434,71 @@ def cmd_wait(pool, args, poll):
 
 
 def cmd_ack(pool, args):
-    """Mark a page (or --all) read. From the board (--via web) a page for the main session
-    (audience main, F-15) is refused: the main session alone acks it."""
-    by = getattr(args, "by", None)
+    """Mark a page (or --all) read, recording the answer on it (core.pool.ack_in). A question of the
+    main session (asked_by main, #92) is answered accept, or change with `--answer TEXT`; `--all`
+    leaves those unread. From the board (--via web) a page for the main session (audience main,
+    F-15) is refused: the main session alone acks it."""
+    by = args.by
     web = getattr(args, "via", None) == "web"
+    answer = getattr(args, "answer", None)
+    if answer is not None and args.all:
+        raise osx.OSFailure("--answer answers one page; it does not go with --all")
+    if answer is not None and not answer.strip():
+        raise osx.OSFailure("--answer is blank; give the changed answer, or leave --answer out to accept")
 
     def change(tx):
         n = 0
+        row = tx.data.inbox.get(args.page) if args.page else None
+        if answer is not None and row is not None and row.get("asked_by") != pages.MAIN:
+            raise osx.OSFailure("page %s is not a question of the main session; --answer only answers one "
+                                "(actl tickets ask)" % args.page)
         for name, row in list(tx.data.inbox.items()):
             if (args.all or name == args.page) and not row.get("acked"):
+                asked = row.get("asked_by") == pages.MAIN
+                if args.all and asked:
+                    continue
                 if web and row.get("audience") == "main":
                     if args.all:
                         continue
                     raise osx.OSFailure("page %s is for the main session: it acks it there (actl tickets ack %s), "
                                         "not the board" % (name, name))
-                if by:
-                    row["acked_by"] = by
-                row["acked"], row["acked_at"] = True, osx.now()
-                tx.write("inbox/%s.json" % name, row)
+                ack_in(tx, name, by, ("change" if answer is not None else "accept") if asked else "ack",
+                       answer or "")
                 n += 1
                 ref = str(row.get("ref") or "")
-                if by and not args.all:
+                if not args.all:
                     subject = tx.data.tickets.get(ref) or tx.data.groups.get(ref)
                     if subject is not None:
                         event(subject, "page acknowledged", page=name, by=by)
                         (tx.put_ticket if ref in tx.data.tickets else tx.put_group)(subject)
         return n
     print("acked %d" % pool.update(change, "inbox: ack"))
+    return 0
+
+
+def cmd_ask(pool, args):
+    """The main session asks the user (#92): one unread decision page with asked_by main, the
+    question and the default the work goes on with. Nothing waits for it; only an answer closes it
+    (`ack P --by NAME [--answer TEXT]`). --ref is the page's ref when it is a ticket or group id;
+    other text goes in `about` with ref `ask`. Prints the page's name last."""
+    question, default = args.question.strip(), args.default.strip()
+    if not question:
+        raise osx.OSFailure("--question is blank")
+    if not default:
+        raise osx.OSFailure("--default is blank; say what the work goes on with when nobody answers")
+    about = (args.ref or "").strip()
+    extra = {}
+    if re.fullmatch(r"[0-9]+|g[0-9]+", about):
+        ref = about
+    else:
+        ref = "ask"
+        if about:
+            extra["about"] = about
+    text = "main session asks: %s\nunanswered, the work goes on with: %s%s\naccept: actl tickets ack <this page> " \
+           "--by NAME; change: add --answer TEXT" % (question, default, "\nabout: %s" % about if extra else "")
+    name = pool.report("decision", ref, text, asked_by=pages.MAIN, ask_question=question, ask_default=default,
+                       **extra)
+    print(name)
     return 0
 
 
@@ -550,7 +579,7 @@ def cmd_release(pool, cfg, args):
         grp.pop("job", None)
         event(grp, "release re-run: %s" % ("ok" if ok else "failed"), **({"by": args.by} if args.by else {}))
         tx.put_group(grp)
-        ack_in(tx, args.page, args.by)
+        ack_in(tx, args.page, args.by, "release", "")
         close_pages(tx, gid, "tickets release", before)
     pool.update(change, "group %s: release re-run (%s)" % (gid, "ok" if ok else "failed"))
     if ok:
@@ -683,7 +712,7 @@ def cmd_approve(pool, args):
         dagedit.back_to_ready(tx, t, reason)
         event(t, "hard_block approved", by=by, reason=reason, page=page, fingerprint=hb.get("fingerprint"))
         tx.put_ticket(t)
-        ack_in(tx, page, by)
+        ack_in(tx, page, by, "approve", reason)
         close_pages(tx, ident, "tickets approve")
         return t
     t = pool.update(change, "#%s: hard_block approved (main)" % ident)
@@ -778,6 +807,9 @@ def cmd_usage(pool, args):
     return 0
 
 
+ANSWERS = ("ack", "ready", "cancel", "rerun", "release", "approve")   # commands that need --by (#92)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -816,6 +848,7 @@ def main(argv=None):
     p.add_argument("page", nargs="?")
     p.add_argument("--all", action="store_true")
     p.add_argument("--by", default=None)
+    p.add_argument("--answer", default=None, help="a question of the main session: the changed answer")
     p.add_argument("--via", default=None, help="web when the board runs it: a main-session page is refused")
     p = sub.add_parser("lessons")
     p.add_argument("--layer", required=True, choices=memory.LAYERS)
@@ -833,17 +866,24 @@ def main(argv=None):
     p.add_argument("id")
     p.add_argument("--page", required=True)
     p.add_argument("--reason", required=True)
-    p.add_argument("--by", default="user")
+    p.add_argument("--by", default=None)
     p = sub.add_parser("handoff")
     p.add_argument("id")
     p.add_argument("--reason", default="")
     p.add_argument("--by", default=None)
     p.add_argument("--fresh", action="store_true")
+    p = sub.add_parser("ask")
+    p.add_argument("--question", required=True)
+    p.add_argument("--default", required=True)
+    p.add_argument("--ref", default=None)
     p = sub.add_parser("usage")
     p.add_argument("--days", type=float, default=None)
     p.add_argument("--top", type=int, default=10)
     p.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
+    if args.cmd in ANSWERS and not (args.by or "").strip():
+        print("tickets: %s needs --by NAME: who gave this answer (the page records it)" % args.cmd, file=sys.stderr)
+        return 2
     try:
         cfg = Config()
         pool = pool_for(cfg)
@@ -879,7 +919,8 @@ def main(argv=None):
             return cmd_handoff(pool, args)
         if args.cmd == "wait":
             return cmd_wait(pool, args, cfg.poll_seconds)
-        return {"list": lambda p, a: cmd_list(p, a, cfg), "show": cmd_show, "inbox": cmd_inbox, "ack": cmd_ack, "lessons": cmd_lessons,
+        return {"list": lambda p, a: cmd_list(p, a, cfg), "show": cmd_show, "inbox": cmd_inbox, "ack": cmd_ack,
+                "ask": cmd_ask, "lessons": cmd_lessons,
                 "usage": cmd_usage,
                 "ready": lambda p, a: _set(p, a.id, "ready", a.why, a.by, a.page),
                 "cancel": lambda p, a: _set(p, a.id, "cancelled", a.why, a.by, a.page)}[args.cmd](pool, args)

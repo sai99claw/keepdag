@@ -308,7 +308,7 @@ def has_verifier(t):
     return bool(t.get("needs_verifier", True)) and t.get("verify", "tests") != "manual"
 
 
-APPROVAL_ENDS = ("hard_block approved", "round start", "revised", "set ready by main")
+APPROVAL_ENDS = ("hard_block approved", "round start", "revised")
 
 
 def approval_pending(t):
@@ -318,7 +318,7 @@ def approval_pending(t):
     revision, a user decision and `tickets ready`); a round interrupted before it merges (signal,
     handoff, LongWait) keeps it. An approval written before the flag existed is read from
     the history: among the events that start or end it ('hard_block approved', 'round start',
-    'revised', 'set ready by main', 'user decision...'), the newest is 'hard_block approved'."""
+    'revised', 'set ready by NAME', 'user decision...'), the newest is 'hard_block approved'."""
     ok = t.get("approval")
     if not isinstance(ok, dict):
         return False
@@ -327,7 +327,7 @@ def approval_pending(t):
     last = None
     for h in t.get("history") or []:
         what = h.get("event") or ""
-        if what in APPROVAL_ENDS or what.startswith("user decision"):
+        if what in APPROVAL_ENDS or what.startswith(("user decision", "set ready by ")):
             last = what
     return last == "hard_block approved"
 
