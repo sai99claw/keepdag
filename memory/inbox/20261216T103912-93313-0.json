@@ -1,0 +1,7 @@
+{
+  "layer": "project",
+  "name": "project",
+  "text": "To show that code never resets or rewrites a shared branch, assert on that branch's reflog (`git reflog show refs/heads/<b>`): a commit or `reset --hard` on the checked-out branch adds entries, work on a detached HEAD adds none, and a compare-and-swap `update-ref` adds exactly one. It is red on the old code without patching git.",
+  "source": "request (opener)",
+  "at": "2026-12-16T10:39:10Z"
+}
