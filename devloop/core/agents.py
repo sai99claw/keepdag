@@ -139,8 +139,11 @@ class Hand:
     """What came back from one agent run."""
 
     def __init__(self, role, result, rc, timed_out, log, cost, why=None, cooling=None, stopped=False,
-                 argv=None, timing=None, too_large=None):
+                 argv=None, timing=None, too_large=None, running=None):
         self.role, self.result, self.rc, self.timed_out = role, result, rc, timed_out
+        # a timed-out run: running_text() of the processes it had started that still ran when it
+        # was stopped (None = not recorded)
+        self.running = running
         # #82 / D-147: no command of the chain could take the prompt for its size, or it is over
         # devloop.prompt_max_bytes: core/promptsize.py's record (`why` says so); None otherwise
         self.too_large = too_large
@@ -164,17 +167,34 @@ class Hand:
         if self.why:
             return self.why
         if self.timed_out:
+            running = "" if self.running is None else "; " + self.running
             if self.timing is None:
-                return "%s ran out of time and was stopped" % self.role
+                return "%s ran out of time and was stopped%s" % (self.role, running)
             limit, name, ran, slot, quota = self.timing
             return ("%s ran out of time and was stopped: its limit was %d s (%s); %d s passed since it "
                     "started, of which %d s waiting for a slot (devloop.machine_slots) and %d s waiting "
-                    "for a quota reset or a parked command, which do not count"
-                    % (self.role, limit, name or AGENT_LIMIT, ran, slot, quota))
+                    "for a quota reset or a parked command, which do not count%s"
+                    % (self.role, limit, name or AGENT_LIMIT, ran, slot, quota, running))
         if self.result is None:
             return "%s exited (rc %s) without writing result.json; log: %s" % (
                 self.role, self.rc, self.log)
         return None
+
+
+RUNNING_MOST, RUNNING_WIDTH = 10, 200   # processes named in a timeout's text, characters of each
+
+
+def running_text(procs, leader):
+    """What a timed-out command was waiting on: the processes of its group (osx.group_processes,
+    None = they could not be listed) other than `leader`, the command itself, oldest first."""
+    if procs is None:
+        return "processes still running when it was stopped: could not be listed"
+    procs = [p for p in procs if p[0] != leader]
+    if not procs:
+        return "processes still running when it was stopped: none besides the command itself"
+    lines = ["pid %d (%d s) %s" % (pid, secs, cmd[:RUNNING_WIDTH]) for pid, secs, cmd in procs[:RUNNING_MOST]]
+    more = " and %d more" % (len(procs) - RUNNING_MOST) if len(procs) > RUNNING_MOST else ""
+    return "processes still running when it was stopped: %s%s" % ("; ".join(lines), more)
 
 
 # ---------------------------------------------------------------- prompts
@@ -511,7 +531,7 @@ def chain_order(cfg, role, effort, first=0, rows=None):
 
 def start(cfg, role, prompt, cwd, run_dir, timeout, extra_env=None, effort=None, round_no=None,
           chain_role=None, on_quota=None, first=0, before_spawn=None, wait_check=None, handoff_after=None,
-          limit_name=None, quota_waits_only=False, rules=None):
+          limit_name=None, quota_waits_only=False, rules=None, outer=None):
     """Start an agent without waiting. Returns a Pending. `chain_role` picks the commands when
     they differ from the role's (a simple ticket's worker uses "worker_simple"). `first` starts
     the chain at that index; a quota wait then restarts from that command too.
@@ -543,6 +563,10 @@ def start(cfg, role, prompt, cwd, run_dir, timeout, extra_env=None, effort=None,
     `limit_name`: what set `timeout`, named in a timed-out run's problem text (None =
     devloop.agent_timeout_seconds).
 
+    `outer()`: when given, the caller's own limit as (seconds it has left, limit name). A command
+    gets at most that (#90): the clock restarts after a command that ended out of quota and after a
+    quota wait, and the run never outlives the caller.
+
     A prompt holding CODE_MAP_MARK gets the code map of `cwd`, built now into
     <run_dir>/code-map.md (D-115); a failed build names why there is none and the run starts. A
     prompt holding TEST_GUIDE_MARK gets the project's test guide read from `cwd` (#72), or nothing.
@@ -569,7 +593,7 @@ def start(cfg, role, prompt, cwd, run_dir, timeout, extra_env=None, effort=None,
                 on_quota=on_quota, chain_role=chain_role, ticket=extra.get("DEVLOOP_TICKET"),
                 group=extra.get("DEVLOOP_GROUP"), first=first, before_spawn=before_spawn, effort=effort,
                 wait_check=wait_check, handoff_after=handoff_after, indexes=[i for i, _ in order],
-                delegate=delegate, limit_name=limit_name, quota_waits_only=quota_waits_only, rules=rules)
+                delegate=delegate, limit_name=limit_name, quota_waits_only=quota_waits_only, rules=rules, outer=outer)
     p.probed = probed
     first_prompt = p.prompt_for(order[0][1] if order else None)
     osx.atomic_write(os.path.join(run_dir, "prompt.md"), first_prompt)
@@ -607,7 +631,7 @@ class Pending:
     def __init__(self, role, chain, prompt, cwd, env, run_dir, result_path, timeout, round_no, cfg=None,
                  on_quota=None, chain_role=None, ticket=None, group=None, first=0, before_spawn=None,
                  effort=None, wait_check=None, handoff_after=None, indexes=None, delegate=None,
-                 limit_name=None, quota_waits_only=False, rules=None):
+                 limit_name=None, quota_waits_only=False, rules=None, outer=None):
         self.role, self.chain, self.prompt, self.cwd, self.env = role, chain, prompt, cwd, env
         self.run_dir, self.result_path, self.timeout, self.round_no = run_dir, result_path, timeout, round_no
         self.cfg = cfg
@@ -635,8 +659,11 @@ class Pending:
         self.popped = 0
         self.started = time.time()
         self.began = self.started   # when start() was called; self.started restarts after a quota wait
+        # and after a command that ended out of quota (#90)
         self.ended = None           # when finish() collected the run or stop() stopped it (#78: where time went)
         self.limit_name = limit_name
+        self.outer = outer
+        self.running = None      # running_text() recorded when the running command reached its limit
         self.proc = self.argv = self.log = self.slot = None
         self.chain_argv = None   # the running command as the chain gave it (before with_delegate)
         self.cooling = self.cooling_argv = None   # set when the last start found only parked commands
@@ -939,8 +966,14 @@ class Pending:
                 continue
             # only the time under a slot counts
             left = max(1.0, self.timeout - (time.time() - self.started - (self.waited - self.waited_before)))
+            limit, name = self.timeout, self.limit_name
+            if self.outer is not None:
+                rest, outer_name = self.outer()
+                if rest < left:
+                    left = limit = max(1.0, rest)
+                    name = outer_name
             if watch is None:
-                rc, timed_out = osx.wait(self.proc, left)
+                rc, timed_out = osx.wait(self.proc, left, self._note_running)
             else:
                 rc, timed_out = self._wait_watched(left, watch, interval)
                 if rc is None:
@@ -982,6 +1015,9 @@ class Pending:
                 ran = (self.argv, self.log, self.attempt_started, len(self.tried))
                 self.tried.append({"command": command_name(self.argv, True), "model": model_of(self.argv),
                                    "outcome": parked or again or "out of quota"})
+                if out_of_quota:     # #90: its time does not count against the next command
+                    self.started = time.time()
+                    self.waited_before = self.waited
                 try:
                     self.launch()
                 except (osx.CwdMissing, sandbox.Unavailable):
@@ -1000,9 +1036,10 @@ class Pending:
                 continue
             self._release()
             cost = self._cost(result, rc, timed_out, out_of_quota, outcome=parked)
-            timing = (self.timeout, self.limit_name, time.time() - self.began, self.slot_waited,
+            timing = (limit, name, time.time() - self.began, self.slot_waited,
                       self.waited - self.slot_waited) if timed_out else None
-            return Hand(self.role, result, rc, timed_out, self.log, cost, argv=self.argv, timing=timing)
+            return Hand(self.role, result, rc, timed_out, self.log, cost, argv=self.argv, timing=timing,
+                        running=self.running if timed_out else None)
 
     def _fall_through_refused(self, refusal, rc):
         """#82: the command that ran said its adapter refused the prompt for its size before the
@@ -1048,13 +1085,17 @@ class Pending:
         while True:
             rest = end - time.time()
             if rest <= interval:
-                return osx.wait(self.proc, max(rest, 0.01))
+                return osx.wait(self.proc, max(rest, 0.01), self._note_running)
             try:
                 return self.proc.wait(timeout=interval), False
             except subprocess.TimeoutExpired:
                 pass
             if watch():
                 return None, False
+
+    def _note_running(self):
+        """osx.wait's on_timeout: record what the command was waiting on before its tree is stopped."""
+        self.running = running_text(osx.group_processes(self.proc.pid), self.proc.pid)
 
     def _park_of(self, parked, now):
         """(the Hand's cooling dict, the argv it names) for [(argv, record)] that are all parked:
@@ -1403,9 +1444,9 @@ class Pending:
             return None
 
     def _seconds(self):
-        """Wall time since start; a run stopped within a tenth of a second keeps more digits
-        rather than reading 0."""
-        spent = time.time() - self.started
+        """Wall time since start less its quota and parked waits; a run stopped within a tenth of a
+        second keeps more digits rather than reading 0."""
+        spent = time.time() - self.began - (self.waited - self.slot_waited)
         return round(spent, 1) or round(spent, 4)
 
     def _cost(self, result, rc, timed_out, out_of_quota, outcome=None):

@@ -2780,7 +2780,9 @@ class TimeoutTextUnits(LoopCase):
 
     TEXT = (r"worker ran out of time and was stopped: its limit was (\d+) s \((.+?)\); (\d+) s passed "
             r"since it started, of which (\d+) s waiting for a slot \(devloop\.machine_slots\) and (\d+) s "
-            r"waiting for a quota reset or a parked command, which do not count")
+            r"waiting for a quota reset or a parked command, which do not count"
+            # #90: what it was waiting on
+            r"(?:; processes still running when it was stopped: .*)?")
 
     def setUp(self):
         super().setUp()

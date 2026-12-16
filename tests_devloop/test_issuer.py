@@ -401,7 +401,9 @@ class T213Acceptance(LoopCase):
         return old["feedback"][-1]
 
     def _agent_match(self, text):
-        m = re.search(r"(?m)^(?:round \d+: )?" + self.AGENT_TEXT + r"$", text)
+        # #90: the text ends with the processes the agent left running
+        m = re.search(r"(?m)^(?:round \d+: )?" + self.AGENT_TEXT
+                      + r"(?:; processes still running when it was stopped: .*)?$", text)
         self.assertIsNotNone(m, "no line of item 1's template in the feedback: %r" % text[-1500:])
         return m
 

@@ -1436,6 +1436,13 @@ count against the agent and issuer limits: their clocks stop while they wait. A 
 project's own test command (its own lock, an emulator start) counts as running, because devloop
 cannot see it.
 
+A command of an agent's chain that ended out of quota does not count either (#90): the next command
+starts with the whole agent limit, as after a quota wait. The cost row's `seconds` and the timeout
+text still count from the run's start (the cost row less its quota and parked waits). The issuer
+passes its own time left (`outer` of `agents.start`), and no command of its agents runs past it.
+There is no rule on a silent log: claude writes its log once, at the end, and an agent waiting on a
+background test run is silent for as long as the test runs.
+
 When a limit stops a run, the text says which limit fired, its value and where the time went
 (whole seconds, rounded down).
 
@@ -1446,6 +1453,11 @@ An agent (the round's feedback, `Hand.problem`):
 `<source>` is `devloop.agent_timeout_seconds` for a run started with no limit name, `the revising opener's limit` when the revising opener's own cap was the smaller one, and, when the issuer's time left was smaller than devloop.agent_timeout_seconds, where the issuer's time went (#78), so that the run does not read as a slow agent:
 
 `the issuer's time left under devloop.issuer_timeout_seconds (<I> s): <U> s of it went to agent runs <A> s (<role>: <n> run(s), <s> s; ...), the issuer's own test runs <T> s (<k> run(s)) and other work <O> s (the opener's revisions, git, worktrees)[; <F> s in <m> test run(s) of free unfinished rounds did not count]; this run got only what was left`
+
+The agent text then ends with what the command was waiting on, listed (`ps`) just before its
+process group is stopped: `; processes still running when it was stopped: pid <p> (<s> s) <command line>; ...`
+(the command itself left out, oldest first, at most 10, each command line cut to 200 characters),
+`none besides the command itself`, or `could not be listed`.
 
 An agent run counts from its start to its end, less its own slot and quota waits; other work is the rest of the counted time. A case or unit run the issuer's time left cut names the same text as its limit in its `timeout:` feedback.
 
