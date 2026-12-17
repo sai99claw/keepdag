@@ -68,7 +68,8 @@ class CreatorRuleAndCap(HomeInTmp):
     def test_the_creator_prompt_holds_the_rule_and_the_split_reason_field(self):
         text = self.read(os.path.join(LOOP, "prompts", "creator.md"))
         flat = " ".join(text.split())
-        self.assertIn("One ticket = one thing the user can see", flat)
+        self.assertIn("One ticket = the work one worker and one verifier can reasonably finish within their time "
+                      "limits, and that delivers one behaviour completely when it lands", flat)
         self.assertIn("Changes from the same request that touch the same screen and can be verified together "
                       "go in one ticket", flat)
         self.assertIn("Split only when a part can land on its own and is large on its own, or when the DAG "

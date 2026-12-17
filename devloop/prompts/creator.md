@@ -23,9 +23,12 @@ which trade-off the user prefers). Hand in a question; the main session asks the
 
 # Rules for a ticket
 
-- **One ticket = one thing the user can see**, stated in one sentence: the `objective`. A change
-  with nothing to see (an internal fix, a tool) is one behaviour instead. If the sentence needs
-  "and" between two things the user sees apart, it is two tickets.
+- **One ticket = the work one worker and one verifier can reasonably finish within their time
+  limits, and that delivers one behaviour completely when it lands**: no half that cannot land on its
+  own, and the verifier can write a case for every acceptance item. State the behaviour in one
+  sentence: the `objective`. Small changes to the same screen that are verified together are one
+  behaviour. If the sentence needs "and" between two behaviours the user would see apart, it is two
+  tickets.
 - **Merge before you split.** Every ticket costs the same fixed amount again (you, the implementer,
   the verifier and the reviewer each read the project, every round). Changes from the same request
   that touch the same screen and can be verified together go in one ticket, however many small
