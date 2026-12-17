@@ -2,7 +2,8 @@
 earlier group still holds the chain, so a group that waited takes main once and runs its
 regression once.
 
-D-144: a group is a set of tickets that can be built together without strong conflicts; the groups
+D-144, D-154: groups separate the work that can be done in parallel from the work that carries a
+parallel risk (README "Groups form one chain"); the groups
 form one straight chain whose order comes only from edges, so a group id is only a name. Group B
 waits for group A when a ticket of B depends directly on a ticket of A (A != B), neither ticket
 landed or cancelled, neither group landed or cancelled. Group B also waits for group A when

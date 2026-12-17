@@ -50,9 +50,14 @@ No script polls another; each records its outcome in the pool and exits.
 
 ## 4. Grouping and dispatch
 
+- Groups exist to separate the work that can be done in parallel from the work that carries a
+  parallel risk (D-154). A group's tickets are built at the same time and checked by one regression;
+  tickets whose changes would not conflict or break each other share a group however unrelated their
+  topics, and a new group only keeps apart tickets that would. A dependency alone is no parallel risk:
+  inside a group a ticket starts once its dependencies have merged into the group.
 - A ticket's group is written when it is opened; the controller only follows it (issue #6 part 2).
-  The tickets of one opener hand-in become the members of one new group at the end of the chain,
-  in the same pool write as the tickets; the opening makes no git branch.
+  The opener puts each ticket in the earliest open group with no parallel risk for it, or in a new
+  group at the end of the chain, in the same pool write as the tickets; the opening makes no git branch.
 - A ready ticket starts only in its own group while that group is open, when every dependency is
   in its starting point: landed, or merged into the same group; with a landed one, the group's
   branch must contain main or not exist yet. The controller makes the branch from main's current

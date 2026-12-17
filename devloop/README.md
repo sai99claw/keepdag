@@ -757,8 +757,12 @@ group order would be a cycle) it stays without a group, the command prints `#N h
 place it with actl dag move N --to gK|new`, and `tickets list` shows it as `no group` with that hint. The group-size setting and the DAG's `verify` are
 gone; a config or `dag.json` that still has them is accepted.
 
-Groups form one chain (issue #6, D-144): a group is a set of tickets that can be built together
-without strong conflicts (the opener decides), and the groups form one straight chain whose order
+Groups form one chain (issue #6, D-144): groups exist to separate the work that can be done in
+parallel from the work that carries a parallel risk (D-154). A group's tickets are built at the same
+time and checked by one regression; tickets with no parallel risk between them (changes that would
+not conflict or break each other built from the same base; a dependency alone is none) share a group
+however unrelated, and a second group only keeps apart tickets that carry one (the opener decides,
+by the rule in its prompt), and the groups form one straight chain whose order
 comes only from edges, so a group id is only a name and its creation time is no rule. Group B
 waits for group A when a ticket of B depends directly on a ticket of A, neither ticket nor group
 landed or cancelled. Group B also waits for group A when dag.json's `group_after` lists A under B

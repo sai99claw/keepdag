@@ -1202,9 +1202,8 @@ class T127Acceptance(LoopCase):
 class FixGroupRule(unittest.TestCase):
     """#155: the opener's group rule says where a controller-asked fix ticket goes."""
     SENTENCE = ('A fix ticket the controller asked for (a request that starts with "Flaky cases in group" '
-                'or "Release red at landing") goes into the earliest open group in the chain whose tickets '
-                'it does not conflict with; open a new group for it only when none fits, since every group '
-                'costs one full regression.')
+                'or "Release red at landing") follows the same rule: the earliest open group in the chain '
+                'with no parallel risk for it, a new group only when none fits.')
 
     def test_rules_file_and_chain_contain_the_sentence(self):
         import ticket_creator
