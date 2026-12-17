@@ -1060,3 +1060,9 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
   - CI 沒設 `KEEPDAG_CODE_ROOT`,有一類環境外漏的測試錯誤 CI 抓不到。本機跑全套要照 adapter 的跑法，設 KEEPDAG_ROOT 與 KEEPDAG_CODE_ROOT。
   - 雲端驗證那條實際跑在本機;下次要真的雲端虛擬機，要先確認 remote isolation 能用。
   - g36/g37 取消理由寫成 D-110,應為 D-107(D-152 已記)。
+
+## 2026-12-17 D-154:組與票的定義、平行開票、#94(直接改)
+- main = 本節的 commit,已推。全套驗證在 cce0e135:3536 過、2 跳過、0 失敗;`tests/` 213 OK。
+- 組 = 區隔可以平行的工作與有平行風險的工作;沒有平行風險的票放同一組，不看主題。票 = 一組 worker+驗證者做得完、完整交付一個行為。兩者都在 `devloop/prompts/creator.md`。
+- 多個 `actl new` 可以同時跑：寫入時看到自己沒看過的票，會先跑擺放(最多 3 次)再寫。主線有多個請求時，用背景平行送，不要再用 for 迴圈一個一個送。
+- #94 已結。沒做的:TypeScript、.jsx、.scss;JS 區域變數也會變成 token,實際專案上的雜訊沒量過。
