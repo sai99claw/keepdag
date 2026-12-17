@@ -1817,13 +1817,14 @@ class Issuer:
 
     def affected_diff(self, g, revs):
         """The `git diff -U0` text of `revs` ("A...HEAD", "A..B") with git's diff drivers set
-        through a temporary attributes file (they name the enclosing function in the hunk
-        headers); None when git cannot give it."""
+        through a temporary attributes file and the rules of those git does not build in through
+        `-c` (they name the enclosing function in the hunk headers); None when git cannot give it."""
         attrs = os.path.join(self.cfg.runs_dir(self.id), "affected.gitattributes")
         osx.makedirs(os.path.dirname(attrs))
         with open(attrs, "w") as fh:
             fh.write(affected_mod.attributes())
-        res = g.run("-c", "core.attributesFile=" + attrs, "-c", "core.quotePath=false", "diff",
+        rules = [a for c in affected_mod.config() for a in ("-c", c)]
+        res = g.run("-c", "core.attributesFile=" + attrs, *rules, "-c", "core.quotePath=false", "diff",
                     "--unified=0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
                     revs, check=False)
         return res.out if res.ok else None
