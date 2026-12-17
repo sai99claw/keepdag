@@ -2162,8 +2162,12 @@ Platform notes:
 - Before merging, after the unit tests and in the same slot, the issuer also runs the existing tests
   that reference what the ticket changed (#58): from the ticket branch's `git diff -U0` against the
   target over files that are not test paths it takes the functions, classes and methods defined on
-  changed lines or named in the hunk headers (git's diff drivers per extension; best effort beyond
-  Python), the string literals of removed lines (at least 4 characters, not only punctuation,
+  changed lines or named in the hunk headers (git's diff drivers per extension, and for `.js` /
+  `.mjs` a funcname rule passed with `-c`; best effort beyond Python) - in `.js` / `.mjs` files also
+  `const` / `let` / `var` bindings (`const drawPie = () => …`, `export const`) and method heads
+  `name(…) {` that are not control keywords, in `.css` files the class and id names of selectors
+  (`.pie-tab`, `#homeValve` as `pie-tab`, `homeValve`) and custom properties declared or used in
+  `var()` (`--fs-2`), at least 4 characters (#94) -, the string literals of removed lines (at least 4 characters, not only punctuation,
   not also on an added line of that file) and the basenames of the changed files (at least 4
   characters, e.g. `me-pool.js`: a test asserting a file's structure names the file, L6b); `git grep -F` finds the test files (`is_test_path`) that
   name one (a name as a whole word), without the files the branch changed. A token that more than

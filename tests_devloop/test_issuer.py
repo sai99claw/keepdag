@@ -5007,6 +5007,81 @@ class AffectedTokens(unittest.TestCase):
         self.assertEqual(affected.cap_ids([("big", ["1", "2", "3"])], most=2), ([], [], ["big"]))
         self.assertEqual(affected.MAX_IDS, 200)
 
+    def test_css_hunks_yield_selector_and_custom_property_names(self):
+        # #94: class / id names of the selectors, custom properties declared or used in var(),
+        # also from the hunk header the css driver gives; not hex colours, urls or string literals
+        names, _ = self.tokens(self.diff("ui/themes.css", (".pie-tab {", [
+            "-  font-size: var(--fs-2);", "+  font-size: var(--fs-3, 1.5rem);"]), ("", [
+            "+#homeValve .primary, a.muted-link:hover {", "+  --accent-ink: #ffffff;",
+            "+  background: url(img/bg.woff2) #abcdef;", "+  content: '.quoted-name';", "+}"])))
+        self.assertEqual(names, ["--accent-ink", "--fs-2", "--fs-3", "homeValve", "muted-link",
+                                 "pie-tab", "primary"])
+
+    def test_an_arrow_function_hunk_yields_its_binding_name(self):
+        names, _ = self.tokens(self.diff("ui/draw.js", ("const drawPie = (data) => {", [
+            "-  return 1", "+  return 2"]), ("", [
+            "-let drawBars = function (rows) {", "+var drawLegend = async (rows) => rows.map(String)"])))
+        self.assertEqual(names, ["drawBars", "drawLegend", "drawPie"])
+
+    def test_export_const_yields_its_name(self):
+        names, _ = self.tokens(self.diff("ui/fmt.mjs", ("", [
+            "+export const formatLevel = (v) => String(v)", "+export class LevelView {",
+            "+export function levelText(v) {"])))
+        self.assertEqual(names, ["LevelView", "formatLevel", "levelText"])
+
+    def test_methods_are_tokens_and_control_keywords_are_not(self):
+        names, _ = self.tokens(self.diff("ui/app.js", ("  render(state) {", [
+            "+    while (busy) {", "+    switch (kind) {", "+    } catch (err) {", "+    if (ready) {",
+            "+    for (const row of rows) {", "+    setTimeout(function () {", "+  async refreshAll() {",
+            "+  get totalDue() {", "+  with (scope) {"])))
+        self.assertEqual(names, ["refreshAll", "render", "totalDue"])
+
+    def test_js_and_css_names_stay_out_of_other_files(self):
+        names, _ = self.tokens(self.diff("ui/notes.txt", ("", [
+            "+const drawPie = 1", "+.pie-tab {", "+  render(state) {"]))
+                               + self.diff("ui/app.js", ("", ["+const drawPie = 1", "+.pie-tab {"])))
+        self.assertEqual(names, ["drawPie"])
+
+    def test_short_and_generic_css_names_still_drop_out(self):
+        from core import affected
+        names, _ = self.tokens(self.diff("ui/style.css", ("", ["+#homeValve .primary .btn {", "+  --g: 1;"])))
+        self.assertEqual(names, ["homeValve", "primary"])
+        per = {"homeValve": {"t/a.py": 1}, "primary": {"t/%d.py" % k: 1 for k in range(affected.GENERIC_FILES + 1)}}
+        self.assertEqual(affected.narrow(per), ({"t/a.py": 1}, ["primary"]))
+
+
+class AffectedDiffDrivers(GitIsolatedCase):
+    """#94: the issuer's affected_diff names the enclosing JS function / method and CSS rule in the
+    hunk headers (core.affected DIFF_DRIVERS through the attributes file, FUNCNAMES through -c)."""
+
+    def test_hunk_headers_name_the_enclosing_js_function_and_css_rule(self):
+        import ticket_issuer
+        from core.gitx import Git
+        repo = tempfile.mkdtemp(prefix="affected-drivers-")
+        self.addCleanup(shutil.rmtree, repo, True)
+        js = ("const drawPie = (data) => {\n  let total = 0;\n  return total;\n};\nconst api = {\n"
+              "  render(state) {\n    if (state) {\n      return 1;\n    }\n  },\n};\n"
+              "export function formatAmount(v) {\n  while (v) {\n    v = 0;\n  }\n}\n")
+        css = ".pie-tab {\n  color: red;\n}\n#homeValve .primary {\n  margin: 0;\n}\n"
+        git(repo, "init", "-q")
+        for name, text in (("a.js", js), ("b.mjs", js), ("s.css", css)):
+            with open(os.path.join(repo, name), "w") as fh:
+                fh.write(text)
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "base")
+        for name, text in (("a.js", js), ("b.mjs", js), ("s.css", css)):
+            with open(os.path.join(repo, name), "w") as fh:
+                fh.write(text.replace("return total", "return total + 1").replace("return 1", "return 2")
+                         .replace("v = 0", "v = 1").replace("red", "blue").replace("margin: 0", "margin: 1px"))
+        git(repo, "commit", "-qam", "change")
+        runs = tempfile.mkdtemp(prefix="affected-runs-")
+        self.addCleanup(shutil.rmtree, runs, True)
+        me = mock.Mock(id="7", cfg=mock.Mock(runs_dir=lambda i: runs))
+        diff = ticket_issuer.Issuer.affected_diff(me, Git(repo), "HEAD~1..HEAD")
+        heads = [line.split(" @@", 1)[1][1:] for line in diff.split("\n") if line.startswith("@@ ")]
+        self.assertEqual(heads, ["const drawPie = (data) => {", "  render(state) {", "export function formatAmount(v) {"] * 2
+                         + [".pie-tab {", "#homeValve .primary {"], diff)
+
 
 class AffectedRowsNotFinished(unittest.TestCase):
     """#59: the failing rows that only say the test did not run or finish (core.testrun.row_unfinished):
@@ -5739,7 +5814,8 @@ class AffectedCaseFilesFirstAndFileNames(LoopCase):
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         t = self.snap().ticket("1")
         generic = [h for h in t["history"] if h["event"] == "affected tokens too generic"]
-        self.assertEqual([h["tokens"] for h in generic][:1], [["me-pool.js"]], t["history"])
+        # #94: `var lanes` is a JS binding token now, and as generic as the file name
+        self.assertEqual([h["tokens"] for h in generic][:1], [["lanes", "me-pool.js"]], t["history"])
         self.assertFalse([h for h in t["history"] if h["event"] == "affected tests"], t["history"])
 
 
