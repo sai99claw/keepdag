@@ -1066,3 +1066,9 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 組 = 區隔可以平行的工作與有平行風險的工作;沒有平行風險的票放同一組，不看主題。票 = 一組 worker+驗證者做得完、完整交付一個行為。兩者都在 `devloop/prompts/creator.md`。
 - 多個 `actl new` 可以同時跑：寫入時看到自己沒看過的票，會先跑擺放(最多 3 次)再寫。主線有多個請求時，用背景平行送，不要再用 for 迴圈一個一個送。
 - #94 已結。沒做的:TypeScript、.jsx、.scss;JS 區域變數也會變成 token,實際專案上的雜訊沒量過。
+
+## 2026-12-17 D-155:#95(直接改)
+- main = 1f9ae7ec 之後的這次文件 commit;全套綠在 1f9ae7ec。#95 已結。
+- 閘門多一段 selected run:改到的非測試檔 → 專案 `select` → 照跑，不設數量上限，參考性質(同 affected)。
+- 待使用者決定:KeepDAG 自己的對應表 `devloop/*` → 87 個模組，會讓自己的票在閘門多跑一段會被切掉的 run(D-155 第 3 點)。
+- 下游「基底也紅」的觀察沒實測，要確認的檔案列在 D-155 第 4 點，等下游提供資料。

@@ -870,3 +870,10 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 5. 票的定義，使用者原話:「票的定義是 合理的讓一組worker 跟 驗證 下去做的東西，要可以完整交付一個行為」。寫進 creator.md:一組 worker 與驗證者在時限內做得完、落地即完整交付一個行為;做一半不能落地;同一畫面能一起驗證的小改動算一個行為。
 6. 平行開票，使用者原話:「寫dag 有鎖在處理 … 至少在他想要改自己的dag狀態的時候可以看到別人誰已經改好的內容， 然後他就可以根據這個內容去更動自己的dag 位置需不需要變更」。實作：寫入時(票池鎖內)發現開題者沒看過的未落地票就不寫，跑一次只重判 group 與 depends_on 的擺放(最多 3 次),之後照最後一次寫並在 created 頁註明可能過時;creator 的 run 資料夾加 pid,兩個開題者同秒啟動不再撞名。主線之後的多個請求可同時 `actl new`。
 7. #94(affected tokens 抓 CSS 選擇器、custom property 與 JS const/let/var、方法)一起直接改。
+
+## D-155(2026-12-17)#95:票的閘門也問專案的 select 改到的原始碼與資料檔
+使用者原話:「回到原本的工作 看K 這邊新的issue」。照 D-153/D-154 的直接模式改(codex sol 在 worktree 實作，主線審過、補 docstring、跑全套)。
+1. 實作:affected run 沒有退回後，把票改到的非測試檔交給專案的 `select --mode branch`,它回的 id 當作「selected」run 跑。不套 `GENERIC_FILES`、`affected_tests`、`MAX_IDS`(專案的明確答案，大小由專案負責);時限是另一份 `devloop.affected_tests_seconds`;重跑基底、不算數的規則與 affected run 相同;這一輪 cases/unit/已跑完的 affected id 不重跑。事件:`selected tests`、`selected tests not run before merging`、`selected tests not counted`、`selected tests red on the base too`。
+2. 實測:新測試 `test_gate_selected` 6 條，改前 5 條紅(剩下那條「不重跑」在改前本來就成立),改後全綠;全套(adapter full 三層 227/243/321 OK,`tests/` OK)綠在 1f9ae7ec。
+3. 推論，未實測:KeepDAG 自己的 `tests.unittest.map` 把 `devloop/*` 對到全部 87 個模組，所以 KeepDAG 自己每張改 `devloop/` 的票，閘門會多一段近乎全套、在 300 s 被切掉而不算數的 run。要不要縮小對應表由使用者決定，這次沒改。
+4. issue 裡的另一個觀察(下游閘門上約 20 個 `test_browsers.T<n>Acceptance` 在分支與基底都紅、回歸測試卻綠):本機找不到下游票池，沒實測。讀程式碼(agy-franksai)推論：閘門跑專案的 `tests.run`(`KEEPDAG_TEST_MODE=branch`),回歸測試跑 `tests.full`,瀏覽器層要的伺服器／建置資源可能只有 `full` 準備;其次是閘門與其他測試共用機器、回歸測試獨佔機器。要確認得看下游 `runs/<票>/affected*/result.json`、`run.log` 與 `runs/setup/*.log`。
