@@ -590,12 +590,34 @@ def split(row, ids):
     return shares
 
 
-def write_new(pool, result, request, fields=EDITABLE, by=None, cost=None, origin=None, request_id=None):
+class Unseen(Exception):
+    """write_new found tickets the hand-in's placement did not see (D-154); nothing was written.
+    `ids` are those tickets."""
+
+    def __init__(self, ids):
+        super().__init__(", ".join("#" + i for i in ids))
+        self.ids = ids
+
+
+def unseen(snap, seen):
+    """The tickets of `snap` not in `seen` and not landed or cancelled, in id order."""
+    return sorted((k for k, t in snap.tickets.items()
+                   if k not in seen and (t or {}).get("state") not in ("landed", "cancelled")),
+                  key=dagmod._order_key)
+
+
+def write_new(pool, result, request, fields=EDITABLE, by=None, cost=None, origin=None, request_id=None,
+              seen=None):
     """Write the hand-in's tickets; returns (ids, refusals). The group check runs again on the
     data inside the write: a refusal (a named group stopped being open) writes nothing. With
     `request_id`, every ticket records it (#73: which tickets one request opened, for the usage
-    numbers per request)."""
+    numbers per request). With `seen` (the ticket ids the placement was decided on, D-154), a pool
+    holding a live ticket outside it writes nothing and raises Unseen naming those tickets."""
     def change(tx):
+        if seen is not None:
+            fresh = unseen(tx.data, seen)
+            if fresh:
+                raise Unseen(fresh)
         refused = group_problems(result, tx.data)
         if refused:
             return [], refused
@@ -736,11 +758,93 @@ def open_sections(cfg, snap, request, via):
     ])
 
 
+PLACEMENT_RUNS = 3   # D-154: placement runs at most, after the opener's hand-in met tickets it did not see
+
+
+def dag_rules():
+    """The creator prompt's "# Rules for the DAG" section."""
+    text = chain()
+    start = text.index("# Rules for the DAG")
+    cut = text.find("\n# ", start)
+    return text[start:] if cut < 0 else text[start:cut + 1]
+
+
+def placement_prompt(snap, result, fresh, result_path):
+    """The prompt of one placement run (D-154): the hand-in, the groups and DAG as they are now, and
+    the tickets written since the hand-in's placement was decided; only 'group' and 'depends_on' of
+    the hand-in's own tickets are decided again."""
+    appeared = [{"id": i, "title": t.get("title"), "objective": t.get("objective"), "outline": t.get("outline"),
+                 "group": t.get("group")} for i in fresh for t in [snap.tickets.get(i) or {}]]
+    return "\n\n".join([
+        role_card().rstrip(),
+        dag_rules().rstrip(),
+        "# Placement\n\nYou already handed in the tickets below. Before they were written, other openers "
+        "wrote the tickets under \"Tickets written since\". Decide again only each of your tickets' "
+        "\"group\" and \"depends_on\" under the rules for the DAG above, seeing those tickets: whether one "
+        "of yours carries a parallel risk with one of them, or depends on it, and which group fits now. "
+        "The ticket content is fixed: do not change it, and do not add or drop tickets.",
+        "## Your hand-in\n\n```json\n%s\n```" % json.dumps(
+            {"tickets": result["tickets"], "dag": result["dag"]}, indent=2, ensure_ascii=False),
+        "## Tickets written since\n\n```json\n%s\n```" % json.dumps(appeared, indent=2, ensure_ascii=False),
+        "## Current DAG\n\n```json\n%s\n```" % json.dumps(live_dag(snap), indent=2, ensure_ascii=False),
+        groups_section(snap),
+        "## Your hand-in now\n\nWrite one JSON object, with an entry for every key of your hand-in:\n\n"
+        "```json\n{\"kind\": \"placement\", \"dag\": {\"new-1\": {\"depends_on\": [], \"group\": \"g1\"}}}\n```\n\n"
+        "Write it to: %s\n" % result_path,
+    ])
+
+
+def place(cfg, pool, result, seen, rows, run_dir):
+    """One placement run (D-154) for `result`, whose placement was decided seeing the tickets
+    `seen`. Returns (result, seen): the hand-in with the run's 'group' and 'depends_on', and the
+    tickets the run saw; a run that hands in no usable placement leaves both as they were. The
+    run's cost row goes on `rows`."""
+    snap = pool.snapshot()
+    fresh = unseen(snap, seen)
+    prompt = placement_prompt(snap, result, fresh, os.path.join(run_dir, "result.json"))
+    hand = agents.start(cfg, "creator", prompt, cfg.root, run_dir, cfg.agent_timeout_seconds,
+                        rules=phase.rules(cfg, snap)).finish()
+    if hand.cost:
+        rows.append(hand.cost)
+    dag = (hand.result or {}).get("dag")
+    if hand.problem() or hand.kind != "placement" or not isinstance(dag, dict):
+        return result, seen
+    placed = dict(result, dag={})
+    for t in result["tickets"]:
+        key = str(t["key"])
+        node = dag.get(key)
+        placed["dag"][key] = ({"depends_on": node.get("depends_on") or [], "group": node.get("group")}
+                              if isinstance(node, dict) else result["dag"][key])
+    if check_new(placed, snap, cfg):
+        return result, seen
+    return placed, set(snap.tickets)
+
+
+def write_placed(cfg, pool, result, seen, stamp, request, by, rows, origin, rid):
+    """write_new for the opener's hand-in (D-154): when the pool holds tickets the placement did not
+    see, a placement run decides the hand-in's groups and dependencies again and the write is tried
+    again, at most PLACEMENT_RUNS times; after that the last placement is written as it is. Returns
+    (ids, refusals, stale): stale names the tickets the written placement did not see."""
+    for n in range(1, PLACEMENT_RUNS + 2):
+        try:
+            ids, errors = write_new(pool, result, request, editable(cfg), by=by, cost=rows, origin=origin,
+                                    request_id=rid, seen=seen)
+            return ids, errors, []
+        except Unseen as exc:
+            stale = exc.ids
+            if n <= PLACEMENT_RUNS:
+                result, seen = place(cfg, pool, result, seen, rows,
+                                     cfg.runs_dir("creator", "%s-p%d" % (stamp, n)))
+    ids, errors = write_new(pool, result, request, editable(cfg), by=by, cost=rows, origin=origin, request_id=rid)
+    return ids, errors, stale
+
+
 def _open_tickets(cfg, pool, request, via, by, origin=None, page=None):
     errors, rows = [], []
     rid = new_request_id()
     for attempt in (1, 2):
-        run_dir = cfg.runs_dir("creator", "%s-a%d" % (osx.now().replace(":", ""), attempt))
+        stamp = "%s-%d" % (osx.now().replace(":", ""), os.getpid())   # two openers may start in one second
+        run_dir = cfg.runs_dir("creator", "%s-a%d" % (stamp, attempt))
         snap = pool.snapshot()
         base = open_sections(cfg, snap, request, via)
         prompt = base + ("\n\n## Your previous hand-in was rejected\n\n- " + "\n- ".join(errors)
@@ -841,8 +945,8 @@ def _open_tickets(cfg, pool, request, via, by, origin=None, page=None):
         errors = check_new(hand.result, pool.snapshot(), cfg)
         if errors:
             continue
-        ids, errors = write_new(pool, hand.result, request, editable(cfg), by=by, cost=rows, origin=origin,
-                                request_id=rid)
+        ids, errors, stale = write_placed(cfg, pool, hand.result, set(snap.tickets), "%s-a%d" % (stamp, attempt),
+                                          request, by, rows, origin, rid)
         if errors:
             continue
         now = pool.snapshot().tickets
@@ -852,7 +956,10 @@ def _open_tickets(cfg, pool, request, via, by, origin=None, page=None):
                 "\n#%s stops before merge for your approval (hard_block): %s" % (i, appr)
                 for i in ids if (appr := now[i].get("hard_block_approval"))) + (
                 "\nwhy %d tickets and not fewer (split_reason): %s" % (len(ids), split_reason)
-                if split_reason else ""),
+                if split_reason else "") + (
+                "\nthe placement may be stale: %s appeared after the last of %d placement runs; check the "
+                "groups and dependencies with `actl dag`" % (", ".join("#" + i for i in stale), PLACEMENT_RUNS)
+                if stale else ""),
                         request_id=rid, **({"split_reason": split_reason} if split_reason else {}))
         print("opened: " + " ".join("#" + i for i in ids))
         return 0

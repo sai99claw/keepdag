@@ -7,7 +7,9 @@ sleep before working. Action "slow": hold 4 s more, then behave as "ok".
 Action "gated": wait for the file named by $FAKE_GATE (at most 120 s), then behave as "ok".
 Worker action "revise_overrun": what "revise" does (run ticket_creator.py --revise, write revise.out),
 then sleep 60 s without handing in, so the worker hits its timeout. Creator action "revised_hold":
-the same hand-in as "revised", then sleep 20 s before exiting (#11)."""
+the same hand-in as "revised", then sleep 20 s before exiting (#11). A creator placement run (its prompt
+asks for kind "placement", D-154) hands in the dag in $FAKE_PLACEMENT, else its hand-in's dag unchanged,
+whatever its action."""
 
 import atexit
 import glob
@@ -29,7 +31,7 @@ default = {"worker": "ok", "verifier": "ok", "reviewer": "pass", "fixer": "fix",
            "merger": "union", "consolidator": "merge", "consolidator_peer": "change"}[role]
 actions = (plan.get(role) or {}).get(ticket) or (plan.get(role) or {}).get("*") or [default]
 action = actions[min(n, len(actions) - 1)]
-sys.stdin.read()
+prompt_in = sys.stdin.read()
 STARTED = time.time()
 if os.environ.get("FAKE_INTERVALS"):
     atexit.register(lambda: open(os.environ["FAKE_INTERVALS"], "a").write(
@@ -432,6 +434,10 @@ elif role == "consolidator":
     if action == "move":   # #39: hand in lines that belong to other memory files ($FAKE_MOVED)
         done["moved"] = json.loads(os.environ["FAKE_MOVED"])
     hand(done)
+elif role == "creator" and '{"kind": "placement"' in prompt_in:   # D-154: a placement run
+    placed = os.environ.get("FAKE_PLACEMENT")
+    hand({"kind": "placement", "dag": json.loads(placed) if placed else json.loads(
+        prompt_in.split("## Your hand-in\n\n```json\n", 1)[1].split("```", 1)[0])["dag"]})
 elif role == "creator":
     if action == "question":
         hand({"kind": "question", "text": "B2B or B2C?"})

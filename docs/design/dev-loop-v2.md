@@ -58,6 +58,10 @@ No script polls another; each records its outcome in the pool and exits.
 - A ticket's group is written when it is opened; the controller only follows it (issue #6 part 2).
   The opener puts each ticket in the earliest open group with no parallel risk for it, or in a new
   group at the end of the chain, in the same pool write as the tickets; the opening makes no git branch.
+- Openers run at the same time (D-154). The pool write is one at a time under the pool lock, and it
+  writes nothing when the pool holds a live ticket the opener's placement did not see; a short
+  placement run (the creator, only `group` and `depends_on`) decides the placement again, at most
+  3 times, after which the last placement is written and the created page says it may be stale.
 - A ready ticket starts only in its own group while that group is open, when every dependency is
   in its starting point: landed, or merged into the same group; with a landed one, the group's
   branch must contain main or not exist yet. The controller makes the branch from main's current

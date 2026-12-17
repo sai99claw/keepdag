@@ -726,7 +726,22 @@ new tickets in their groups, new groups made last; the sentence is `<key>: group
 order a cycle: g1 -> g2 -> g1`; a landed or cancelled dependency or one without a group imposes
 nothing); the check runs on the snapshot and again inside the pool write (a group that went
 to pr meanwhile). The sentences go to the opener's one retry; a second refusal is the decision page
-`the opener could not produce valid tickets:`. The reviser may change a ticket's depends_on and
+`the opener could not produce valid tickets:`. Openers run at the same time (D-154): several
+`actl new` may open tickets in one project at once. Their pool writes take the pool lock one at a
+time (ticket and group ids are allocated inside it), and the write also checks that the placement
+saw the pool: the opener remembers the ticket ids of the snapshot its prompt was built from, and when
+the pool at write time holds a ticket outside them that is not landed or cancelled, nothing is
+written. A placement run then decides the hand-in's `group` and `depends_on` again: the creator role
+and agent config with a short prompt (the role card and the rules for the DAG, the hand-in, the
+tickets written since with their title, objective, outline and group, the current DAG part and
+`## Groups`), handing in `{"kind": "placement", "dag": {...}}`; the ticket content is fixed and its
+cost row joins the opener's. A placement run that hands in nothing usable, or a placement the
+hand-in checks refuse, keeps the placement before it. The write is then tried again; after 3
+placement runs (`ticket_creator.PLACEMENT_RUNS`) the last placement is written if the structural
+checks pass, and the created page adds `the placement may be stale: #N appeared after the last of 3
+placement runs`. A structural refusal at the write goes to the retry as before. An opener's runs
+are `<worktrees>/runs/creator/<time>-<pid>-a<attempt>` (its placement runs `...-a<attempt>-p<n>`),
+so two openers started in one second never share a run folder (prompt, code map, result). The reviser may change a ticket's depends_on and
 group through the hand-in's `dag` (`{"depends_on": [ids], "group": "gK"|"new"}`, each key optional),
 in the same pool write and under the refusals of `actl dag` except 'mentions #M'. A ready ticket starts only in its own group
 while that group is open, once each dependency is landed or merged in the same group and, with a
@@ -1541,7 +1556,7 @@ chain instead (D-116, see Shared chain and role settings). The column below is t
 
 | Role | Script | When | Default models | Writes |
 |---|---|---|---|---|
-| `creator` | `ticket_creator.py` | for the main session's request, or run by the issuer for a worker's or verifier's `revise` hand-in | opus xhigh | hand-in `tickets` (tickets and DAG entries, each entry naming the ticket's `group`: an open group from the prompt's `## Groups` or a new `new-g<n>`; a group that cannot work is refused before anything is written), `revised` / `unchanged` (a ticket revision), `question` or `rejected` |
+| `creator` | `ticket_creator.py` | for the main session's request, or run by the issuer for a worker's or verifier's `revise` hand-in | opus xhigh | hand-in `tickets` (tickets and DAG entries, each entry naming the ticket's `group`: an open group from the prompt's `## Groups` or a new `new-g<n>`; a group that cannot work is refused before anything is written), `placement` (a placement run's new `group` and `depends_on` for the hand-in's tickets, D-154), `revised` / `unchanged` (a ticket revision), `question` or `rejected` |
 | `worker` | `ticket_issuer.py` | for each ticket round (complex tickets) | opus medium | code and unit tests committed on the ticket branch; hand-in `done`, `revise` (with its `reason`: the issuer runs the opener's revision and the next round starts with its outcome) or `blocked` (with optional `failing` test ids: devloop runs them on the ticket branch, and when they pass the worker runs again on the next command of its chain in a round that does not count; otherwise a `blocked` hand-in gets one decision page, unless a revise escalated in that round: its page is the page) |
 | `worker_simple` | `ticket_issuer.py` | instead of `worker` when the ticket has `complexity: simple` | sonnet medium | the same as `worker` |
 | `verifier` | `ticket_issuer.py` | at the same time as the worker, for tickets that need one; the issuer takes the two hand-ins in the order the runs end, within devloop.poll_seconds, while the other still runs (#92: a verifier that dies at once moves on to its next command beside the worker) | opus medium | the acceptance cases (marked as described below) on the branch `t/<id>-cases`, in `<worktrees>/t<id>-cases`: a clone of its own, not a worktree of the project repository (#43), made with `git clone --no-local --depth 1 --single-branch` of that branch and its remote removed, so neither a ref nor an object of the worker's `t/<id>` is in it (alternates would share objects and expose them; depth 1 keeps the copy to one commit); devloop.worktree_setup runs there as in a worktree, the issuer fetches the clone's branch back into the project repository (where the red check, the case comparison and hard_block read it) when the verifier finishes, at a handoff and before each rebase, and moves the clone onto the rebased branch after it; hand-in `cases`, or `revise` (with its `reason`, as the worker's) |
