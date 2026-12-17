@@ -230,7 +230,7 @@ RED_CHECK_TAIL_LINES = 15     # as on the release-failed page (core/release.py F
 
 # the pre-merge runs whose answer is advisory (#59): only a test that ran and failed counts there
 # (the base reruns too: only a test that ran and failed on the base was red there, #64)
-ADVISORY_RUNS = ("affected", "affected-base", "unit-base")
+ADVISORY_RUNS = ("affected", "affected-base", "selected", "selected-base", "unit-base")
 # the pre-merge runs that must run (their gate decides the merge): no time for one is Stuck timeout
 MUST_RUN = ("cases", "unit")
 
@@ -1304,15 +1304,17 @@ class Issuer:
         """The tests that must pass before the merge, in one test slot taken when the first of them
         runs, each gate only after the one before it passed: the verifier's acceptance cases
         (cases.run), then the worker's own unit tests (unit_ids, D-118), then the existing tests that
-        name what the ticket changed (affected_ids, #58; worked out only once the others passed).
-        Each run gets budget(): its own cap, keeping MERGE_MARGIN for the merge. Returns the round's
-        feedback when one is not green (Stuck env when the environment is not usable), else None."""
+        name what the ticket changed (affected_ids, #58; worked out only once the others passed),
+        then the tests the project's map selects for the changed non-test files (#95). Each run gets
+        budget(): its own cap, keeping MERGE_MARGIN for the merge. Returns the round's feedback when
+        one is not green (Stuck env when the environment is not usable), else None."""
         ids = (t.get("cases") or {}).get("run") or []
         if not ids and has_verifier(t) and self.verifies(t):
             return ("the ticket needs a verifier and has no acceptance cases; it is not "
                     "merged untested")
         self._memo = {}           # changed files, select answers, file texts: once per run_cases
         self._gate_units = []     # #74: the unit ids this gate ran, the ticket's unit_ids when it merges
+        self._gate_affected = []
         held = []
 
         def take():
@@ -1336,7 +1338,13 @@ class Issuer:
             touched = self.affected_ids(ids, units)
             if touched:
                 take()
-                return self.affected_run(touched)
+                failed = self.affected_run(touched)
+                if failed:
+                    return failed
+            selected = self.selected_ids(ids, units, self._gate_affected)
+            if selected:
+                take()
+                return self.advisory_run("selected", selected)
             return None
         finally:
             self._take = None
@@ -1944,60 +1952,96 @@ class Issuer:
                     covered.append(path)
         return ids, covered
 
-    def affected_not_counted(self, ids, why):
-        """One history event: these affected ids gave no answer the worker can be held to (#59)."""
-        self.save(lambda x: event(x, "affected tests not counted", count=len(ids), ids=list(ids)[:20],
-                                  why=why + "; left to the group regression"),
-                  "affected tests not counted")
+    def selected_ids(self, case_ids=(), unit_ids=(), affected_ids=()):
+        """The ids the project's `select` gives for the files the ticket branch changed that are no
+        test files (#95), without an id the cases, the unit tests or the finished affected ids of this
+        round already ran (nor one they are nested in or under). It is the project's own answer:
+        no GENERIC_FILES, devloop.affected_tests or MAX_IDS; `unmapped` lines are ignored. [] when
+        none is left or select cannot answer (one `selected tests not run before merging` event)."""
+        roots = test_roots(self.cfg)
+        paths = [p for p in self.changed_files() if not is_test_path(p, roots)]
+        if not paths:
+            return []
+        ids, _, why = self.select(paths)
+        if why:
+            self.save(lambda x: event(x, "selected tests not run before merging", paths=paths[:10], why=why),
+                      "selected tests not run")
+            return []
+        drop = list(case_ids) + list(unit_ids) + list(affected_ids)
+        ids = [i for i in ids if not any(testrun.ids_overlap(i, old) for old in drop)]
+        if ids:
+            self.save(lambda x: event(x, "selected tests", ids=ids[:20], paths=paths[:10]),
+                      "selected tests")
+        return ids
+
+    def advisory_not_counted(self, kind, ids, why):
+        """One history event: these advisory ids gave no answer the worker can be held to."""
+        name = "%s tests not counted" % kind
+        self.save(lambda x: event(x, name, count=len(ids), ids=list(ids)[:20],
+                                  why=why + "; left to the group regression"), name)
 
     def affected_run(self, ids):
-        """Run the affected ids on the ticket branch (inside run_cases' test slot) within
+        """advisory_run of the affected ids (#59)."""
+        return self.advisory_run("affected", ids)
+
+    def advisory_run(self, kind, ids):
+        """Run advisory ids on the ticket branch (inside run_cases' test slot) within
         budget(devloop.affected_tests_seconds). It is advisory (#59): only a counted red of
         testrun.classify that does not fail on the base too (base_failures, in what is left of the
         same limit) is the round's feedback. Ids that did not run or finish, a run that its limit
         cut, could not measure or found the environment unusable, and failures the base run gives
-        no answer for are not counted (one `affected tests not counted` event); the result is then
+        no answer for are not counted (one `<kind> tests not counted` event); the result is then
         None."""
         began = time.time()
-        v = self.gate_run("affected", ids, self.cfg.affected_tests_seconds, AFFECTED_LIMIT)
+        v = self.gate_run(kind, ids, self.cfg.affected_tests_seconds, AFFECTED_LIMIT)
+        if kind == "affected" and v.kind in (testrun.GREEN, testrun.RED, testrun.NOT_FINISHED):
+            unfinished = v.ids(v.unfinished)
+            self._gate_affected = [i for i in ids
+                                   if not any(testrun.ids_overlap(i, old) for old in unfinished)]
         if v.kind == testrun.GREEN:
             return None
         budget, limit = v.budget
         if budget is None:
-            self.affected_not_counted(ids, "no time left for the affected run (%s)" % limit)
+            self.advisory_not_counted(kind, ids, "no time left for the %s run (%s)" % (kind, limit))
             return None
         if v.unfinished:
-            self.affected_not_counted(v.ids(v.unfinished), "they did not run or did not finish "
+            self.advisory_not_counted(kind, v.ids(v.unfinished), "they did not run or did not finish "
                                       "(limit %d s, %s)" % (budget, limit))
         if v.kind != testrun.RED:
             if not v.unfinished:
-                self.affected_not_counted(ids, "the affected run (limit %d s, %s): %s"
-                                          % (budget, limit, v.out.summary()))
+                self.advisory_not_counted(kind, ids, "the %s run (limit %d s, %s): %s"
+                                          % (kind, budget, limit, v.out.summary()))
             return None
         red = v.ids(v.red)
-        old, why = self.base_failures(red, budget - (time.time() - began), limit)
+        old, why = self.base_failures(red, budget - (time.time() - began), limit,
+                                      kind="%s-base" % kind)
         if old is None:
-            self.affected_not_counted(red, why)
+            self.advisory_not_counted(kind, red, why)
             return None
         before = [str(r["id"]) for r in v.red if testrun.red_before(r, old.red)]
         unknown = [str(r["id"]) for r in v.red if str(r["id"]) not in before
                    and any(testrun.ids_overlap(str(r["id"]), u) for u in old.ids(old.unfinished))]
         counted = [r for r in v.red if str(r["id"]) not in before + unknown]
         if unknown:
-            self.affected_not_counted(unknown, "they did not run or did not finish on the base %s"
+            self.advisory_not_counted(kind, unknown, "they did not run or did not finish on the base %s"
                                       % str(old.base)[:12])
         if before:
-            self.save(lambda x: event(x, "affected tests red on the base too", ids=before[:20]),
-                      "affected tests red on the base")
+            name = "%s tests red on the base too" % kind
+            self.save(lambda x: event(x, name, ids=before[:20]), "%s tests red on the base" % kind)
         if not counted:
             return None
         lines = ["existing tests (%s) fail on %s:" % (" ".join(ids[:10]), self.branch)]
         for r in counted[:20]:
             lines.append("- %s: %s" % (r.get("id"), _last_line(
                 r.get("message") or r.get("excerpt") or r.get("exception"))))
-        lines.append("these existing tests reference what this ticket changed; if the ticket "
-                     "deliberately changes that behaviour, update the test and declare it in "
-                     "tests_changed; otherwise fix the code")
+        if kind == "affected":
+            lines.append("these existing tests reference what this ticket changed; if the ticket "
+                         "deliberately changes that behaviour, update the test and declare it in "
+                         "tests_changed; otherwise fix the code")
+        else:
+            lines.append("the project's test map (select) picks these tests for the files this ticket "
+                         "changed; if the ticket deliberately changes that behaviour, update the test "
+                         "and declare it in tests_changed; otherwise fix the code")
         return "\n".join(lines)
 
     def base_failures(self, ids, cap, limit, kind="affected-base"):
@@ -2005,7 +2049,7 @@ class Issuer:
         left the target at (their merge base: the target's head when the round started, step 0), in
         a throwaway worktree base-t<N>, the run kept under runs/<id>/<kind>. Making it
         (devloop.worktree_setup) and the run share budget(cap, limit), `cap` being what is left of
-        the affected run's limit (the unit gate's base run, #64, has no cap of its own). The run is
+        the advisory run's limit (the unit gate's base run, #64, has no cap of its own). The run is
         read as an advisory run (ADVISORY_RUNS): the Verdict's `red` rows ran and failed on the
         base, its `unfinished` ids got no answer there; `.base` is the merge base. Every way of
         getting no answer at all - no merge base, no time, a base worktree that cannot be made, a

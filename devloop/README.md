@@ -578,14 +578,16 @@ another ticket's recorded acceptance cases (`T<n>Acceptance`) is taken first and
 against this cap (L6b). Of those files,
 only as many (most matches first, whole files) run as keep the ids `select` maps them to at 200 or
 fewer (`core/affected.py` `MAX_IDS`; the rest counted by another `affected tests skipped` event).
+This setting does not limit the selected run (#95).
 
 `devloop.affected_tests_seconds` (default `300`, a whole number of seconds >= 1; #59): the time
-limit of that run. It gets less when the issuer has less time left than that plus a margin for
-the merge (180 s, at most a quarter of `devloop.issuer_timeout_seconds`); making the base worktree
-(its `worktree_setup`) and the rerun of its failing ids on the base get what is left of the same
-limit. A run that does not finish in it is not counted against the worker (one `affected tests
-not counted` event). The same margin is kept by the case and unit runs before merging, whose own
-limit is the issuer's time left.
+limit of the affected run and also of the selected run (#95), each with its own full limit. Each
+gets less when the issuer has less time left than that plus a margin for the merge (180 s, at most
+a quarter of `devloop.issuer_timeout_seconds`); making the base worktree (its `worktree_setup`) and
+the rerun of a run's failing ids on the base get what is left of that run's limit. A run that does
+not finish in it is not counted against the worker (one `affected tests not counted` or `selected
+tests not counted` event). The same margin is kept by the case and unit runs before merging, whose
+own limit is the issuer's time left.
 
 `devloop.notify_remind_hours` (default `2`, a number of hours > 0; `null` = no reminders) and
 `devloop.notify_remind_max` (default `3`): while a controller runs, every unread `decision` or `env`
@@ -2210,6 +2212,17 @@ Platform notes:
   round back to the worker as a red unit run does, naming the ids and their last error lines: if
   the ticket deliberately changes that behaviour the worker updates the test and declares it in
   `tests_changed`, otherwise it fixes the code. Like the unit run, it runs in every phase.
+- After the affected run returns no feedback, the issuer feeds every changed non-test path to the
+  project's `select --mode branch` and runs its answer as the selected run (#95). `unmapped` lines
+  are normal for source and data files and are ignored. This answer is not narrowed by generic
+  tokens, `devloop.affected_tests` or `core.affected.MAX_IDS`; ids already covered by the cases,
+  unit run or affected run in this round are dropped. If `select` cannot answer, one `selected tests
+  not run before merging` event records up to 10 paths and why. Otherwise one `selected tests`
+  event records up to 20 ids and 10 paths when any ids remain. The selected run has its own
+  `devloop.affected_tests_seconds` cap, separate from the affected run, and is advisory in exactly
+  the same way: cut, unmeasured, environment and no-time results leave one `selected tests not
+  counted` event; reds are checked on the base under `selected-base`; reds there too leave one
+  `selected tests red on the base too` event; only a counted red sends the round back.
 - devloop calls only `tests.preflight`, the optional `tests.quick`, `tests.run`, `tests.full` and,
   for the worker's unit tests before merging, `tests.select` and the optional `tests.loadable` (it does not use `regression`). `full` is the regression and must run every layer the
   project has (unit tests, a separate verification layer, every browser engine). `tests.quick`, when
