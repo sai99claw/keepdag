@@ -37,7 +37,7 @@ sys.path[:0] = [HERE, os.path.join(os.path.dirname(HERE), "scripts")]
 
 import project_config  # noqa: E402
 import testiface  # noqa: E402  the operational tests keys (#76)
-from core import accounts, agents, availability, cases, codemap, config, cooldown, home_version, merged, osx, phase, rehearse, runnable, sandbox, userdir  # noqa: E402
+from core import accounts, agents, availability, cases, codemap, config, cooldown, home_version, merged, osx, phase, rehearse, runnable, sandbox, testrun, userdir  # noqa: E402
 from core.gitx import Git  # noqa: E402
 from core import chain  # noqa: E402
 from core.pool import Pool  # noqa: E402
@@ -481,6 +481,11 @@ def reported_files(cfg, files):
     return sorted(out)
 
 
+def _tracked_files(root):
+    res = Git(root).run("ls-files", check=False)
+    return [f for f in res.out.splitlines() if f] if res.ok else []
+
+
 def test_file_rows(root):
     """#50: one warning when the project's test files are not test files under the current rules
     (core.cases.is_test_path with test_roots): the files the newest full run reported ids in, else
@@ -490,8 +495,7 @@ def test_file_rows(root):
         cfg = config.Config(root)
     except osx.OSFailure:
         return []
-    res = Git(root).run("ls-files", check=False)
-    files = [f for f in res.out.splitlines() if f] if res.ok else []
+    files = _tracked_files(root)
     roots = cases.test_roots(cfg)
     seen = reported_files(cfg, files)
     if not seen:
@@ -523,8 +527,7 @@ def test_tooling_rows(root):
     helpers, guide = tests.get("helpers"), tests.get("guide")
     if not isinstance(helpers, list) and not isinstance(guide, str):
         return []
-    res = Git(root).run("ls-files", check=False)
-    files = [f for f in res.out.splitlines() if f] if res.ok else []
+    files = _tracked_files(root)
     rows, listed = [], set()
     for entry in helpers if isinstance(helpers, list) else []:
         rel = codemap.repo_rel(entry)
@@ -585,6 +588,85 @@ def guide_rows(root, guide, files):
     return rows
 
 
+SELECT_SAMPLE = 20
+SELECT_TIMEOUT = 15
+SELECT_GATES = "pre-merge unit tests, affected tests, selected run"
+BROWSER_HINT = re.compile(r"\b(playwright|selenium|puppeteer|cypress)\b", re.I)
+BROWSER_PATH_HINT = re.compile(r"(^|[/_.-])(e2e|browser|playwright|selenium|puppeteer|cypress)([/_.-]|$)", re.I)
+
+
+def select_rows(root, timeout=SELECT_TIMEOUT):
+    """#97: warn when tests.select is missing, errors, or maps none of a sample of the project's
+    tracked test files (at most SELECT_SAMPLE, spread over the sorted list) to a test id, naming
+    the pre-merge gates that then skip."""
+    try:
+        cfg = config.Config(root)
+    except osx.OSFailure:
+        return []
+    roots = cases.test_roots(cfg)
+    found = [f for f in _tracked_files(root) if cases.is_test_path(f, roots)]
+    sample = found[::max(1, -(-len(found) // SELECT_SAMPLE))][:SELECT_SAMPLE]
+    if not sample:
+        return []
+    ids, _unmapped, why = testrun.select(cfg, root, sample, timeout=timeout)
+    if ids and why is None:
+        return []
+    tests = cfg.raw.get("tests") if isinstance(cfg.raw.get("tests"), dict) else {}
+    declared = isinstance(tests.get("select"), str) and bool(tests["select"].strip())
+    if why:
+        problem = "tests.select failed on %d sampled test file(s) (%s)" % (len(sample), why)
+    elif not declared:
+        problem = ("tests.select is not set and the built-in select mapped none of %d sampled "
+                   "test file(s) to a test id" % len(sample))
+    else:
+        problem = "tests.select mapped none of %d sampled test file(s) to a test id" % len(sample)
+    return [("warning", "%s: %s will skip" % (problem, SELECT_GATES),
+             "set tests.select in board/config.json to map each changed file on stdin to test ids "
+             "on stdout (devloop/README.md, Test interface)")]
+
+
+def _has_browser_e2e(cfg, root, files):
+    """True when config or tracked test files indicate a browser e2e layer."""
+    loop = cfg.raw.get("devloop") if isinstance(cfg.raw.get("devloop"), dict) else {}
+    rehearse_ids = loop.get("rehearse_ids")
+    if isinstance(rehearse_ids, dict):
+        for k, v in rehearse_ids.items():
+            if BROWSER_PATH_HINT.search(str(k)) or BROWSER_PATH_HINT.search(str(v)):
+                return True
+    tests = cfg.raw.get("tests") if isinstance(cfg.raw.get("tests"), dict) else {}
+    if BROWSER_PATH_HINT.search(json.dumps(tests)):
+        return True
+    roots = cases.test_roots(cfg)
+    test_files = [f for f in files if cases.is_test_path(f, roots)]
+    if any(BROWSER_PATH_HINT.search(f) for f in test_files):
+        return True
+    for rel in test_files[:SELECT_SAMPLE]:
+        try:
+            with open(os.path.join(root, rel), errors="replace") as fh:
+                if BROWSER_HINT.search(fh.read(4096)):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def max_load_rows(root):
+    """#100.2: suggest devloop.max_load_per_cpu when unset on a project with a browser e2e layer."""
+    try:
+        cfg = config.Config(root)
+    except osx.OSFailure:
+        return []
+    if cfg.values.get("max_load_per_cpu") is not None:
+        return []
+    if not _has_browser_e2e(cfg, root, _tracked_files(root)):
+        return []
+    return [("warning",
+             "devloop.max_load_per_cpu is not set while the project has a browser e2e layer: "
+             "parallel runs can slow the browser enough to trip timing",
+             "set devloop.max_load_per_cpu (e.g. 1.5 or 2) in board/config.json "
+             "(devloop/README.md, Host pressure)")]
+
+
 def landed_rows(root):
     """#93: one row on whether every landed ticket's code is in main (core/merged.landed_losses:
     its merged_sha, else its t/<N> head, reachable from main): a warning naming each one that is
@@ -641,7 +723,8 @@ def main(argv):
                                      + (availability_rows(root, probed) if probed else [])
                                      + (login_probe_rows(root, probed) if probed else [])
                                      + branch_config_rows(root)
-                                     + pool_rows(root) + test_file_rows(root) + test_tooling_rows(root))
+                                     + pool_rows(root) + test_file_rows(root) + test_tooling_rows(root)
+                                     + select_rows(root) + max_load_rows(root))
     if not argv:
         return code
     sys.stdout.flush()

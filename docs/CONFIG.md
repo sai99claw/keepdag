@@ -83,7 +83,7 @@ built-in one runs. The command contract (exit codes, `result.json`) is in the do
 | `tests.quick` | string? | exit 0 (nothing checked) | the regression, between preflight and full | Optional fast subset; a red quick ends the regression before `full`. |
 | `tests.run` | string? | the adapter's `run` (see `tests.adapter`) | issuer, regression reruns, rehearsal | Runs the test ids given as arguments. |
 | `tests.full` | string? | the adapter's `full` | the regression | The whole suite. |
-| `tests.select` | string? | `adapter-unittest.py select` | the issuer | Maps changed files (stdin) to test ids. |
+| `tests.select` | string? | `adapter-unittest.py select` | the issuer | Maps changed files (stdin) to test ids (stdout, or `unmapped <path>`; exit 3 when none). Required for pre-merge unit tests, affected tests, and selected run when the built-in adapter does not cover the project's tests. |
 | `tests.loadable` | string? | `adapter-unittest.py loadable` for the unittest adapter, none for others | the issuer | Optional: which test ids each test file (stdin) loads. |
 | `tests.regression` | string? | `scripts/verify.py` (not present in this checkout) | nothing in the loop; only `actl test regression` | Left from an older design; do not set it. |
 
@@ -308,7 +308,7 @@ before it is out of quota or parked. In depth:
 | `devloop.max_same_red_checks` | int | `2` | Same red-check rejection this many rounds in a row sends the ticket to the opener. |
 | `devloop.max_unfinished_rounds` | int? | `2` | A case or unit run cut by the same test limit this many rounds in a row stops the ticket with one page suggesting a larger `tests.timeout_seconds.run`; null = free rounds go on to the round cap. |
 | `devloop.affected_tests` | int | `10` | Existing test files that name changed code, run before merging; `0` = off. |
-| `devloop.affected_tests_seconds` | int | `300` | Time limit of that run. |
+| `devloop.affected_tests_seconds` | int | `300` | Time limit of that run (and the selected run). A browser e2e layer typically needs more than `300` s. |
 
 See [Machine slots](../devloop/README.md#machine-slots), [Time limits](../devloop/README.md#time-limits) and "Groups in parallel" in [devloop/README.md](../devloop/README.md).
 

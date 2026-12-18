@@ -587,7 +587,9 @@ a quarter of `devloop.issuer_timeout_seconds`); making the base worktree (its `w
 the rerun of a run's failing ids on the base get what is left of that run's limit. A run that does
 not finish in it is not counted against the worker (one `affected tests not counted` or `selected
 tests not counted` event). The same margin is kept by the case and unit runs before merging, whose
-own limit is the issuer's time left.
+own limit is the issuer's time left. A project with a browser e2e layer typically needs more than
+the `300` s default (for example `900` or `1200`) so selected and affected browser runs finish
+instead of being cut short.
 
 `devloop.notify_remind_hours` (default `2`, a number of hours > 0; `null` = no reminders) and
 `devloop.notify_remind_max` (default `3`): while a controller runs, every unread `decision` or `env`
@@ -1239,6 +1241,18 @@ subset, which is how g156 missed `test_web_states`), sets `KEEPDAG_TEST_OUT` its
 under `reports_dir`, or the caller's when it is empty), lists the files nothing maps on stderr and
 exits 3 when no test maps at all. The group regression itself runs `tests.full`, which has no
 selection: this is the narrowest run that still covers the files.
+
+What `tests.select` must provide (#97): `scripts/testiface.py select --mode branch` passes changed
+repository-relative paths on stdin (one per line) and reads test ids on stdout (one per line, or
+`unmapped <path>` when a path maps to no test; exit 0 when it answered, or exit 3 when nothing
+maps). Map each changed file—both source files and test files—to the ids of the tests that exercise
+it, so pre-merge unit tests, affected tests, and the selected run can run narrow checks instead of
+skipping. For a project with a browser e2e layer (for example `e2e/*.e2e.mjs` or `browser:<engine>:<module>`
+ids), map changed UI/server files and changed e2e test files to their corresponding e2e test ids
+(e.g. `src/login.mjs` -> `browser:chromium:e2e/login.e2e.mjs` and `e2e/login.e2e.mjs` ->
+`browser:chromium:e2e/login.e2e.mjs`). `actl doctor` and controller startup sample tracked test files
+and warn when `tests.select` is missing, errors, or maps none of them to an id, naming the three
+gates that skip (`pre-merge unit tests`, `affected tests`, `selected run`).
 
 If a test command's `result.json` is missing and a script it names reads the old `TEST_OUT` variable, the
 unmeasured line says so (D-128 renamed it `KEEPDAG_TEST_OUT` and keeps no fallback, #80);

@@ -3,6 +3,7 @@
 The fixture is a copy of KeepDAG in a temp folder, so the pool lies inside a checkout that is
 not the tree under test. Run: cd tests_devloop && python3 -m unittest test_doctor_pool"""
 
+import io
 import json
 import os
 import shutil
@@ -10,12 +11,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from loop_harness import GitIsolatedCase, HOME, LOOP, git
 from core.pool import Pool
 
 sys.path.insert(0, os.path.join(os.path.dirname(LOOP), "scripts"))
 import doctor  # noqa: E402
+import ticket_controller  # noqa: E402
 
 FAKE_AGENT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_agent.py")
 
@@ -322,6 +325,113 @@ class AvailabilityRows(GitIsolatedCase):
         self.assertEqual(text, "devloop.availability (%s) failed: it exited 2: no key; dispatch goes on with "
                          "the stored cooldown records" % probe)
         self.assertIn('{"rows": [...]}', fix)
+
+
+class SelectRows(GitIsolatedCase):
+    """#97: doctor and controller start-up warn when tests.select is missing, errors, or maps
+    the project's tracked test files to no id, naming the three gates that skip."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="select-rows-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.proj = os.path.join(self.tmp, "one")
+        for rel in ("e2e/login.e2e.mjs", "src/app.mjs"):
+            path = os.path.join(self.proj, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write("export default 1;\n")
+        git(self.proj, "init", "-q", "-b", "main")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "init")
+
+    def configure(self, tests):
+        os.makedirs(os.path.join(self.proj, "board"), exist_ok=True)
+        with open(os.path.join(self.proj, "board", "config.json"), "w") as fh:
+            json.dump({"config_version": 2, "tests": tests,
+                       "devloop": {"pool": os.path.join(self.tmp, "pool"),
+                                   "worktrees": os.path.join(self.tmp, "wt"),
+                                   "release": "true", "notify": "true"}}, fh)
+
+    def test_warns_when_select_is_missing_and_builtin_maps_nothing(self):
+        self.configure({"run": "true", "roots": ["e2e"]})
+        rows = doctor.select_rows(self.proj)
+        self.assertEqual(len(rows), 1, rows)
+        sev, text, fix = rows[0]
+        self.assertEqual(sev, "warning")
+        for gate in ("pre-merge unit tests", "affected tests", "selected run"):
+            self.assertIn(gate, text)
+        self.assertIn("tests.select", fix)
+
+    def test_warns_when_select_exits_3_or_errors(self):
+        for cmd in ("exit 3", "exit 2"):
+            self.configure({"run": "true", "roots": ["e2e"], "select": cmd})
+            rows = doctor.select_rows(self.proj)
+            self.assertEqual(len(rows), 1, (cmd, rows))
+            self.assertEqual(rows[0][0], "warning")
+            self.assertIn("pre-merge unit tests, affected tests, selected run", rows[0][1])
+
+    def test_no_row_when_select_maps_test_files(self):
+        self.configure({"run": "true", "roots": ["e2e"],
+                        "select": "%s -c 'import sys; [print(\"browser:chromium:\" + l.strip()) for l in sys.stdin if l.strip()]'" % sys.executable})
+        self.assertEqual(doctor.select_rows(self.proj), [])
+
+    def test_controller_warns_once_at_startup_on_stderr(self):
+        self.configure({"run": "true", "roots": ["e2e"]})
+        Pool(os.path.join(self.tmp, "pool"), remote=None).init()
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, {"KEEPDAG_ROOT": self.proj}), \
+             mock.patch.object(ticket_controller.Controller, "run", return_value=0), \
+             mock.patch.object(sys, "stderr", stderr):
+            rc = ticket_controller.main([])
+        self.assertEqual(rc, 0)
+        self.assertIn("pre-merge unit tests, affected tests, selected run", stderr.getvalue())
+
+
+class MaxLoadRows(GitIsolatedCase):
+    """#100.2: doctor suggests devloop.max_load_per_cpu when unset on a project with a browser e2e layer."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="max-load-rows-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.proj = os.path.join(self.tmp, "one")
+        os.makedirs(os.path.join(self.proj, "tests"))
+        with open(os.path.join(self.proj, "tests", "test_unit.py"), "w") as fh:
+            fh.write("import unittest\n")
+        git(self.proj, "init", "-q", "-b", "main")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "init")
+
+    def configure(self, tests=None, **loop):
+        os.makedirs(os.path.join(self.proj, "board"), exist_ok=True)
+        with open(os.path.join(self.proj, "board", "config.json"), "w") as fh:
+            json.dump({"config_version": 2, "tests": tests or {"run": "true"},
+                       "devloop": dict(loop, pool=os.path.join(self.tmp, "pool"),
+                                       worktrees=os.path.join(self.tmp, "wt"))}, fh)
+
+    def test_no_row_without_browser_layer(self):
+        self.configure()
+        self.assertEqual(doctor.max_load_rows(self.proj), [])
+
+    def test_warns_when_e2e_browser_layer_present_and_unset(self):
+        os.makedirs(os.path.join(self.proj, "e2e"))
+        with open(os.path.join(self.proj, "e2e", "login.e2e.mjs"), "w") as fh:
+            fh.write("import { test } from '@playwright/test';\n")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "e2e")
+        self.configure(tests={"run": "true", "roots": ["e2e"]})
+        rows = doctor.max_load_rows(self.proj)
+        self.assertEqual(len(rows), 1, rows)
+        sev, text, fix = rows[0]
+        self.assertEqual(sev, "warning")
+        self.assertIn("devloop.max_load_per_cpu", text)
+        self.assertIn("devloop.max_load_per_cpu", fix)
+        self.assertIn("Host pressure", fix)
+
+    def test_no_row_when_max_load_per_cpu_is_set(self):
+        self.configure(rehearse_ids={"browser": "browser:chromium:test_login"}, max_load_per_cpu=2)
+        self.assertEqual(doctor.max_load_rows(self.proj), [])
 
 
 if __name__ == "__main__":

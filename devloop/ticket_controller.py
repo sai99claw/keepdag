@@ -97,6 +97,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import doctor  # noqa: E402
 from core import chain, home_version, host, inflight, merged, osx, pages, phase, release_pause, ticketlock  # noqa: E402
 # memory: only the moved code uses it; tests patch ticket_controller.memory.due
 from core import memory  # noqa: E402,F401
@@ -425,6 +426,8 @@ def main(argv=None):
     line, warnings = home_version.check(cfg.home)
     print("ticket_controller: %s" % line, file=sys.stderr)
     for text, _fix in warnings:
+        print("ticket_controller: warning: %s" % text, file=sys.stderr)
+    for _sev, text, _fix in doctor.select_rows(cfg.root):
         print("ticket_controller: warning: %s" % text, file=sys.stderr)
     if not cfg.values.get("notify"):
         print("ticket_controller: devloop.notify is not set: decision and env pages reach you "
