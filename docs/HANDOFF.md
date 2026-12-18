@@ -1079,3 +1079,6 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 沒做的部分寫在 D-156 第 2、5 點(頁上更新重置時間;被拒頁列出基底/分支結果)。
 - worker 額度:codex 到 2026-12-24 04:08、agy-jp 約到 2026-12-23。可用:agy-franksai、agy-office、claude opus。
 - 仍待使用者決定:D-155 第 3 點(KeepDAG 自己 `devloop/*` 對到 87 個模組)。
+
+## 2026-12-18 D-157:#101(直接改)
+- main 含 #101;#101 已結。驗證者寫入邊界先講，越界擋在紅色檢查前且不扣真回合。D-157 第 3 點是主線自己的取捨，使用者可推翻。

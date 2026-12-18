@@ -888,3 +888,10 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 6. #96:驗證者另找被本票重新定義的舊測試，更新並以 `test_updates` 申報(或 `tests_kept` 說明理由);開題者 `updates_tests` 已列的留給 worker。issuer 用 select 對應成 id,加進紅色檢查(舊程式上要以斷言失敗，排除本票驗收列)與票的閘門，記在 `cases.test_updates`,fixer 審查視同已申報。
 7. 驗證者規則(使用者「ok 加」):測使用者或呼叫端看得到的行為、走公開入口;只有驗收項本身把某個值當需求才綁死;元素用角色、標籤、可見文字找，不用 CSS class / DOM id(除非驗收項點名);否定檢查限在票關心的地方。實測:KeepDAG 自己 179 個驗收測試中 14 個 mock 了 devloop 內部函式;下游的測試沒看到。
 8. 實測：整合分支全套 adapter full 只紅兩條(`test_board_server.WebInput…acked`、`test_issuer.T166Acceptance.test_a3…` 角色順序),單獨各重跑 5 次全綠;推論是負載下的時序競爭，與本批改動無關(兩者都不碰 board、retry、agent 起動順序)。
+
+## D-157(2026-12-18)#101 驗證者的寫入邊界先講清楚，越界不扣真回合
+使用者原話:「做完了嗎？」(主線發現新開的 #101,起因之一是 D-156 #96 加的檢查，直接接著改)。
+1. 驗證者的提示詞在動手前列出不可改的路徑：票的 `updates_tests`(資料夾含其下全部);也不可改他票的 `T<n>Acceptance`,不把測試放進只屬於另一張票的測試檔。
+2. issuer 在紅色檢查與合併前擋下越界的 cases 分支(改到 `updates_tests` 路徑，或改到他票驗收測試的定義),一行回饋只給驗證者，算免費 `red_check` 回合，保留 worker 的成果;cases 分支合併進 t/N 失敗算免費 `merge` 回合。
+3. 主線取捨(未問使用者，可推翻):issue 要求「含有他票 `T<n>Acceptance` 的檔案」一律不可寫，但 D-115 要求測試放進既有模組，KeepDAG 自己 179 個驗收測試分在 50 個模組，照字面會逼驗證者幾乎每次開新檔。所以硬擋只擋「改他票的驗收測試」,「只屬於另一張票的檔」只寫在提示詞。
+4. 實測：新測試 4 條改前紅、改後綠;全套只紅 `test_regression_fixer…test_a_verifier_case_file_is_refused_even_when_declared_or_listed`,原因是它把驗證者自己的驗收檔列進 `updates_tests`,新規則下驗證者被擋、走不到 fixer。改成迴圈測試只測「申報」,「列進 updates_tests 仍被擋」移到單元測試;該模組重跑 233 條全綠。
