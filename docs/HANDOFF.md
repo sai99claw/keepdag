@@ -1072,3 +1072,10 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 閘門多一段 selected run:改到的非測試檔 → 專案 `select` → 照跑，不設數量上限，參考性質(同 affected)。
 - 待使用者決定:KeepDAG 自己的對應表 `devloop/*` → 87 個模組，會讓自己的票在閘門多跑一段會被切掉的 run(D-155 第 3 點)。
 - 下游「基底也紅」的觀察沒實測，要確認的檔案列在 D-155 第 4 點，等下游提供資料。
+
+## 2026-12-18 D-156:#96–#100(直接改)+ 驗證者規則
+- main = ebc24be0 之後的文件 commit;#96–#100 已結。全套在 ebc24be0 只紅兩條時序競爭的測試(D-156 第 8 點),那兩個模組整個重跑 394 條全綠。
+- 新行為：驗證者會更新被本票重新定義的舊測試(`test_updates`,紅色檢查);驗證者只測看得到的行為;額度停車頁每條鏈一頁;fixer 被拒頁是審查清單;doctor 警告 `tests.select` 對不到 id 與瀏覽器層沒設 `max_load_per_cpu`。
+- 沒做的部分寫在 D-156 第 2、5 點(頁上更新重置時間;被拒頁列出基底/分支結果)。
+- worker 額度:codex 到 2026-12-24 04:08、agy-jp 約到 2026-12-23。可用:agy-franksai、agy-office、claude opus。
+- 仍待使用者決定:D-155 第 3 點(KeepDAG 自己 `devloop/*` 對到 87 個模組)。

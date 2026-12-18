@@ -877,3 +877,14 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 2. 實測:新測試 `test_gate_selected` 6 條，改前 5 條紅(剩下那條「不重跑」在改前本來就成立),改後全綠;全套(adapter full 三層 227/243/321 OK,`tests/` OK)綠在 1f9ae7ec。
 3. 推論，未實測:KeepDAG 自己的 `tests.unittest.map` 把 `devloop/*` 對到全部 87 個模組，所以 KeepDAG 自己每張改 `devloop/` 的票，閘門會多一段近乎全套、在 300 s 被切掉而不算數的 run。要不要縮小對應表由使用者決定，這次沒改。
 4. issue 裡的另一個觀察(下游閘門上約 20 個 `test_browsers.T<n>Acceptance` 在分支與基底都紅、回歸測試卻綠):本機找不到下游票池，沒實測。讀程式碼(agy-franksai)推論：閘門跑專案的 `tests.run`(`KEEPDAG_TEST_MODE=branch`),回歸測試跑 `tests.full`,瀏覽器層要的伺服器／建置資源可能只有 `full` 準備;其次是閘門與其他測試共用機器、回歸測試獨佔機器。要確認得看下游 `runs/<票>/affected*/result.json`、`run.log` 與 `runs/setup/*.log`。
+
+## D-156(2026-12-18)#96–#100 直接改;驗證者測「看得到的行為」,不測做法
+使用者原話:「看新issue」;codex 額度,使用者:「codex 應該現在不能用才對?」(實測：兩條 codex 線做到一半撞額度，log「try again at Dec 24th, 2026 4:08 AM」);驗證者規則，使用者:「現在驗證常常出現舊的測試case 不合適了 ，我看case 好像會去要求實作的細節關聯? 感覺有點怪」,主線提議四條規則後，使用者:「ok 加」。
+1. 做法同 D-153:四條線(A codex→主線收尾、B agy-franksai、C agy-franksai、D codex→agy-franksai→主線收尾)各自 worktree,主線審 diff、補修、自己驗證新測試改前紅改後綠，整合後跑全套。agy-jp 額度用完(120 小時後重置)。
+2. #99:額度停車頁改成每條鏈一頁(`parked-<role>`,once),該鏈下一次交件或 `login-ok` 自動關。審查時改回原條件：只有需要登入的停車才發頁(codex 改成連純額度停車也發，並改了既有驗收測試 T179 來配合;主線改回，T179 恢復原樣)。「頁上更新重置時間」沒做(pool 沒有原地改頁的方法)。
+3. #100:flaky 修正請求附上之前落地的 flaky 修正(最多 5 張，含改過的測試檔);creator/verifier 指向測試指南的 e2e 等待規則，README 建議指南寫這三條;doctor 在有瀏覽器 e2e 層且沒設 `max_load_per_cpu` 時警告(偵測靠設定與測試檔名/內容的關鍵字，推論，非精確)。
+4. #97:doctor 與 controller 啟動時，平均抽樣最多 20 個測試檔問 `tests.select`,沒設、出錯或全對不到 id 就警告會跳過的三道關;README 寫 `tests.select` 的契約與 e2e 例子;`affected_tests_seconds` 註明瀏覽器層常需要超過 300 s(只改文件，不改預設)。
+5. #98:fixer 改測試被拒的頁改成審查清單(hard_block、每個單位的宣稱與驗收項原文、刪/跳/放寬斷言的機械判斷、授權指令、diff)。「該測試在基底與分支的結果」沒做:auto_fixer 沒有現成的限時跑測試工具，清單不列這一行。含點的名稱:Python 檔只切 `Class.method` 形式;實測審查只把 `.py` 依驗收測試切開，非 Python 檔永遠整檔，所以非 Python 檔的具名授權改成回清楚的錯誤、請授權整個檔(B 原本讓它「被接受」但實際不會生效，主線改掉)。
+6. #96:驗證者另找被本票重新定義的舊測試，更新並以 `test_updates` 申報(或 `tests_kept` 說明理由);開題者 `updates_tests` 已列的留給 worker。issuer 用 select 對應成 id,加進紅色檢查(舊程式上要以斷言失敗，排除本票驗收列)與票的閘門，記在 `cases.test_updates`,fixer 審查視同已申報。
+7. 驗證者規則(使用者「ok 加」):測使用者或呼叫端看得到的行為、走公開入口;只有驗收項本身把某個值當需求才綁死;元素用角色、標籤、可見文字找，不用 CSS class / DOM id(除非驗收項點名);否定檢查限在票關心的地方。實測:KeepDAG 自己 179 個驗收測試中 14 個 mock 了 devloop 內部函式;下游的測試沒看到。
+8. 實測：整合分支全套 adapter full 只紅兩條(`test_board_server.WebInput…acked`、`test_issuer.T166Acceptance.test_a3…` 角色順序),單獨各重跑 5 次全綠;推論是負載下的時序競爭，與本批改動無關(兩者都不碰 board、retry、agent 起動順序)。
