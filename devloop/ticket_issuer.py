@@ -137,7 +137,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import affected as affected_mod  # noqa: E402
 from core import agents, chain, cooldown, envpages, inflight, logtail, memory, merged, osx, pages, phase, promptsize, sandbox, slots, testrun, ticketlock, worktrees  # noqa: E402
-from core.cases import CASE_RE, blob, case_definitions, case_mark, changed_beyond_cases, changed_definitions, is_test_path, test_roots  # noqa: E402,F401
+from core.cases import CASE_RE, blob, case_definitions, case_mark, changed_beyond_cases, changed_definitions, entry_covers, grant_ref, is_test_path, test_roots  # noqa: E402,F401
 from core.config import SIMPLE_CHAINS, Config, pool_for  # noqa: E402
 from core.gitx import Git, GitError, TreeInUse  # noqa: E402
 from core.pool import event, page_in  # noqa: E402
@@ -828,20 +828,24 @@ class Issuer:
             elif refused:
                 problems.append(refused)
             else:
-                ids = [str(x) for x in vh.result["run"]]
-                wrong = self.red_check(ids)
-                kept = None
-                if wrong and getattr(self, "_red", None):
-                    end, kept = self.same_red(wrong)
-                    if end == "revised":
-                        return self.revised_mid_round([], costs), costs
-                if wrong:
-                    if not problems and not getattr(self, "_free", None):
-                        self._free = "red_check"
-                    problems.append("verifier: " + wrong + ("\n" + kept if kept else ""))
+                updates, update_ids, problem = self.verifier_test_updates(vh)
+                if problem:
+                    problems.append(problem)
                 else:
-                    self.save_cases(ids)
-                    t = self.ticket()
+                    ids = list(dict.fromkeys([str(x) for x in vh.result["run"]] + update_ids))
+                    wrong = self.red_check(ids, update_ids) if update_ids else self.red_check(ids)
+                    kept = None
+                    if wrong and getattr(self, "_red", None):
+                        end, kept = self.same_red(wrong)
+                        if end == "revised":
+                            return self.revised_mid_round([], costs), costs
+                    if wrong:
+                        if not problems and not getattr(self, "_free", None):
+                            self._free = "red_check"
+                        problems.append("verifier: " + wrong + ("\n" + kept if kept else ""))
+                    else:
+                        self.save_cases(ids, updates)
+                        t = self.ticket()
         if problems:
             self._verifier_only = self.worker_ok
             return "\n".join(problems), costs
@@ -904,8 +908,53 @@ class Issuer:
                 "(acceptance cases and what they need under the test folders): put these back as they "
                 "are on %s" % (self.cases_branch, ", ".join(bad[:10]), self.target))
 
-    def save_cases(self, ids):
+    def verifier_test_updates(self, vh):
+        """Validate the verifier hand-in's `test_updates` and map their paths to test ids via
+        select. Returns (updates, ids, problem); refuses non-list/non-object entries, missing
+        path/old/acceptance, paths not changed on cases_branch, paths already owned by the
+        worker's `updates_tests`, or paths that select cannot map."""
+        updates = vh.result.get("test_updates")
+        if updates is None:
+            updates = []
+        if not isinstance(updates, list):
+            return [], [], 'verifier hand-in "test_updates" is not a list'
+        if not updates:
+            return [], [], None
+        changed = set(self.repo.out("diff", "--name-only", "%s...%s" % (
+            self.target, self.cases_branch)).splitlines())
+        acceptance = self.ticket().get("acceptance") or []
+        owned = self.ticket().get("updates_tests") or []
+        paths = []
+        for entry in updates:
+            if not isinstance(entry, dict):
+                return [], [], 'verifier hand-in "test_updates" has a non-object entry'
+            path = grant_ref(entry.get("path"))[0]
+            item = entry.get("acceptance")
+            old = entry.get("old")
+            if not path or item not in acceptance or not isinstance(old, str) or not old:
+                return [], [], ("verifier hand-in test_updates entries need path, old, and an acceptance "
+                                "item copied as written")
+            if path not in changed:
+                return [], [], "verifier test_updates path was not changed on the cases branch: %s" % path
+            if any(isinstance(e, dict) and entry_covers(e.get("path"), path) for e in owned):
+                return [], [], ("verifier test_updates path is already in the ticket's updates_tests and belongs "
+                                "to the worker: %s" % path)
+            paths.append(path)
+        if not paths:
+            return [], [], None
+        ids, unmapped, why = self.select(list(dict.fromkeys(paths)))
+        if why:
+            return [], [], "verifier test_updates could not be mapped to test ids: %s" % why
+        if unmapped:
+            return [], [], "verifier test_updates did not map to test ids: %s" % ", ".join(unmapped[:10])
+        if not ids:
+            return [], [], "verifier test_updates selected no test ids"
+        return updates, ids, None
+
+    def save_cases(self, ids, updates=None):
         cases = {"branch": self.cases_branch, "run": ids}
+        if updates:
+            cases["test_updates"] = updates
         self.save(lambda x: (x.__setitem__("cases", cases), event(x, "cases ready")), "cases ready")
 
     def keep_blocked_cases(self, vh):
@@ -918,13 +967,17 @@ class Issuer:
             return
         if self.cases_problem(vh):
             return
-        ids = [str(x) for x in vh.result["run"]]
+        updates, update_ids, problem = self.verifier_test_updates(vh)
+        if problem:
+            return
+        ids = list(dict.fromkeys([str(x) for x in vh.result["run"]] + update_ids))
         try:
-            if self.red_check(ids):
+            wrong = self.red_check(ids, update_ids) if update_ids else self.red_check(ids)
+            if wrong:
                 return
         except Stuck:
             return
-        self.save_cases(ids)
+        self.save_cases(ids, updates)
 
     def revise_hand(self, hand, role):
         """A kind "revise" hand-in of `role` (worker | verifier): the issuer runs the opener's
@@ -2080,10 +2133,12 @@ class Issuer:
         return None, "the run on the base %s (limit %s s, %s): %s" % (
             base[:12], seconds, limit, v.out.detail or v.out.summary())
 
-    def red_check(self, ids):
+    def red_check(self, ids, update_ids=()):
         """The verifier's cases must fail on the code before the ticket - by their assertions,
         not by an error (D-020; checked by running them, D-084 Q10). The verifier's branch is
-        exactly that: the old code plus the cases. Returns what is wrong, or None."""
+        exactly that: the old code plus the cases. `update_ids` (the old tests the verifier updated,
+        #96) must fail there by an assertion too, their rows other than this ticket's cases.
+        Returns what is wrong, or None."""
         mark = case_mark(self.id)
         tree = os.path.join(self.cfg.worktree_root, "red-t%s" % self.id)
         self.check_time()
@@ -2149,6 +2204,23 @@ class Issuer:
                          "ids": [r.get("id") for r in mine if r.get("status") != "fail"]}
             return ("these cases did not fail on the code before the change (each must fail by its "
                     "assertion, not skip or be an expected failure): %s" % ", ".join(other[:10]))
+        passing_updates = []
+        broken_updates = []
+        for ident in update_ids:
+            rows = [r for r in out.rows if r.get("id") and testrun.ids_overlap(str(r["id"]), ident)
+                    and not testrun.is_case_id(r.get("id"), self.id)]
+            if not rows or any(r.get("status") == "error" for r in rows):
+                broken_updates.append(ident)
+            elif not any(r.get("status") == "fail" for r in rows):
+                passing_updates.append(ident)
+        if broken_updates:
+            self._red = {"kind": "update_errors", "ids": broken_updates}
+            return ("updated tests did not fail by an assertion on the code before the change: %s"
+                    % ", ".join(broken_updates[:10]))
+        if passing_updates:
+            self._red = {"kind": "update_passes", "ids": passing_updates}
+            return ("updated tests already pass before the change, so their updates do not prove the ticket: %s"
+                    % ", ".join(passing_updates[:10]))
         return None
 
     def hard_block(self, g, t=None):

@@ -242,7 +242,18 @@ elif role == "verifier":
         elif os.path.exists(passmsg):   # #202: a later round's cases no longer carry the message
             os.unlink(passmsg)
         commit("cases %s" % ticket)
-    hand({"kind": "cases", "run": ["case_%s" % ticket]})
+    result = {"kind": "cases", "run": ["case_%s" % ticket]}
+    if action in ("test_updates", "test_updates_pass"):
+        path = "tests/test_old.py"
+        text = open(path).read()
+        if action == "test_updates":
+            text = text.replace("OLD", "NEW")
+        else:
+            text += "# checked by verifier\n"
+        open(path, "w").write(text)
+        commit("update old test %s" % ticket)
+        result["test_updates"] = [{"path": path + "::OldTest", "acceptance": "a", "old": "OLD"}]
+    hand(result)
 elif role == "reviewer":
     if action in ("edit", "edit_dirty"):   # review item 21: a reviewer that changes the worktree, then passes
         open("reviewer_note.txt", "w").write("the reviewer wrote this")

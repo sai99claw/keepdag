@@ -339,9 +339,11 @@ def group_members(snap, group):
     for ident in group.get("members") or []:
         t = snap.tickets.get(ident) or {}
         if t.get("state") in ("merged", "landed"):
+            updates = list(t.get("updates_tests") or [])
+            updates += list((t.get("cases") or {}).get("test_updates") or [])
             members.append({"id": ident, "title": t.get("title"), "objective": t.get("objective"),
                             "acceptance": t.get("acceptance"), "case_mark": case_mark(ident),
-                            "updates_tests": t.get("updates_tests") or []})
+                            "updates_tests": updates})
     return members
 
 

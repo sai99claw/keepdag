@@ -3573,6 +3573,7 @@ class T166Acceptance(LoopCase):
         step = text.split("\n1. ", 1)[1].split("\n2. ", 1)[0]
         self.assertIn("Helpers that only this ticket's cases use go inside the T7Acceptance class", step)
 
+
     # ------------------------------------------------------------ A6: case_definitions
     SOURCE_A = ("import unittest\n\n\nclass T7Acceptance(unittest.TestCase):\n"
                 "    def test_a(self):\n        self.assertTrue(True)\n")
@@ -3680,6 +3681,67 @@ class T166Acceptance(LoopCase):
         self.assertEqual(t["cases"]["changed"][0]["round"], 2)
         self.assertIn("worker changed 1 acceptance case(s)", [h["event"] for h in t["history"]])
         self.assertIn("self.assertTrue(1)", git(self.proj, "show", "main:cases/test_case_1.py"))
+
+
+class VerifierTestUpdates(LoopCase):
+    """#96: a verifier may update an old test redefined by the ticket, and both sides of the
+    ticket gate prove that update instead of treating it as an undeclared worker test change."""
+
+    def setUp(self):
+        super().setUp()
+        for name in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            del self.env[name]
+        os.makedirs(os.path.join(self.proj, "tests"))
+        with open(os.path.join(self.proj, "label.txt"), "w") as fh:
+            fh.write("OLD\n")
+        with open(os.path.join(self.proj, "tests", "test_old.py"), "w") as fh:
+            fh.write('# expects ["label.txt", "OLD"]\n')
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-qm", "old behaviour and test")
+        self.run_ids = os.path.join(self.tmp, "run-ids.txt")
+        self.env["FAKE_RUN_IDS"] = self.run_ids
+
+    def runs(self):
+        if not os.path.exists(self.run_ids):
+            return []
+        with open(self.run_ids) as fh:
+            return [line.split() for line in fh.read().splitlines()]
+
+    def test_test_updates_run_red_then_green_and_merge_as_declared(self):
+        self.add(1)
+        self.env["FAKE_WORKER_FILES"] = json.dumps({"label.txt": "NEW\n"})
+        self.plan(verifier={"1": ["test_updates"]}, worker={"1": ["write_files"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        log = os.path.join(self.tmp, "wt", "runs", "1", "issuer.log")
+        with open(log) as fh:
+            detail = fh.read()
+        self.assertEqual((t["state"], t["round"]), ("landed", 1), detail)
+        self.assertEqual(t["cases"]["test_updates"], [
+            {"path": "tests/test_old.py::OldTest", "acceptance": "a", "old": "OLD"}])
+        self.assertGreaterEqual(self.runs().count(["case_1", "test_old"]), 2, self.runs())
+        self.assertFalse([h for h in t["history"] if h["event"] == "worker changed existing tests"],
+                         t["history"])
+        self.assertIn('NEW', git(self.proj, "show", "main:tests/test_old.py"))
+
+    def test_a_test_update_that_passes_on_old_code_goes_back_to_the_verifier(self):
+        self.config(max_rounds=1)
+        self.add(1)
+        self.plan(verifier={"1": ["test_updates_pass"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        self.assertEqual((t["state"], t["stuck"]["reason"]), ("stuck", "rounds"), t)
+        self.assertIn("updated tests already pass before the change", t["feedback"][-1])
+        self.assertIn("test_old", t["feedback"][-1])
+
+    def test_verifier_prompt_requires_the_search_declarations_and_e2e_timing(self):
+        with open(os.path.join(LOOP, "prompts", "verifier.md")) as fh:
+            text = " ".join(fh.read().split())
+        for words in ("old values, selectors, strings and files", '"test_updates"', '"tests_kept"',
+                      "leave those tests to the worker", "final state", "shared helper", "deadline"):
+            self.assertIn(words, text)
 
 
 class RebaseConflictUnits(LoopCase):

@@ -48,6 +48,14 @@ with the project's test helpers, call them as listed there instead of reading th
    new `*_units.py` file; test through real entry points, never by building an object with
    `object.__new__` and mocking its internal calls; aim for at most about 400 net new test lines
    per ticket, and when you need more, say why in your hand-in.
+   Assert the behaviour a user or caller sees, not how it is built, so a later ticket that changes
+   something else does not break the case: go through the public entry point; pin an exact value
+   (a size, a count, a text) only when the acceptance item itself states that value as the
+   requirement; find elements by role, label or visible text, not by CSS class or DOM id unless
+   the item names that id; and keep a negative check to the place the ticket is about ("the
+   dialog shows no X"), never "X appears nowhere in the project".
+   Search the existing tests for assertions of the behaviour the ticket changes, using the old values, selectors, strings and files named by its acceptance and outline. For each old test, update it on this branch, never looser than the acceptance item, and declare `"test_updates": [{{"path": "<file>[::<test>]", "acceptance": "<the acceptance item, copied as written, that redefines it>", "old": "<old value>"}}]`; or keep it and declare `"tests_kept": [{{"path": "<file>[::<test>]", "why": "<why the old case still holds>"}}]`. When the ticket already lists a test in `updates_tests`, leave those tests to the worker so two agents do not edit them.
+   Follow the project's e2e timing rules. When its test guide has none: use no fixed sleeps, wait for the final state rather than a loading placeholder, and poll with a deadline through one shared helper.
 2. Run your cases here, on the code before the ticket: each case must fail by its assertion
    (not by an import error or a missing name - assert that a symbol exists first if needed).
    A negative check (hidden, absent, not shown, does not happen) also passes on code that lacks the
@@ -73,6 +81,8 @@ question goes to the user.
 Write JSON to {result_path}, then stop. "run" is the list of ids the test command takes:
 
     {{"kind": "cases", "run": ["tests.test_login"], "files": ["tests/test_login.py"],
+      "test_updates": [{{"path": "tests/test_old_login.py::LoginTest", "acceptance": "the copied acceptance item", "old": "old value"}}],
+      "tests_kept": [{{"path": "tests/test_other_login.py", "why": "why it still holds"}}],
       "note": "what each case asserts"}}
     {{"kind": "revise", "reason": "<why the ticket is wrong>"}}
 

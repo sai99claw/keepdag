@@ -2079,6 +2079,14 @@ Platform notes:
   accepted entries are kept, with their round, in the ticket's `cases.changed` (gone when the cases
   are written again) plus one `worker changed N acceptance case(s)` event; a change it did not
   declare gets the round back. The worker never changes the ticket: a wrong ticket is a `revise`.
+- The verifier also searches for existing tests that assert behaviour the ticket changes. It either
+  keeps each one with a reason, or updates it on the cases branch and declares its path, old value
+  and the acceptance item that redefines it in `test_updates`; tests already named by the opener's
+  `updates_tests` stay with the worker. The issuer maps updated paths through `tests.select`, adds
+  those ids to the red check and the ticket's case gate, and records the declarations under
+  `cases.test_updates`. Each selected updated test must fail on old code and pass on the ticket
+  branch. Because the update came from the cases branch it is not an undeclared worker test edit;
+  later fixer audits treat `cases.test_updates` like the opener's `updates_tests`.
 - A ticket may carry `updates_tests` (#58), written by the opener only: `[{"path": test file or
   path::id, "acceptance": the item of this ticket that redefines the behaviour, "old": the old
   value}]` (path and acceptance non-empty; a hand-in of another shape is refused, a revision of
@@ -2268,8 +2276,10 @@ Platform notes:
   path only, except the files `tests.helpers` names (#72): those are listed in a capped section at the
   end with their public functions, classes and methods, signatures and first docstring lines. The
   verifier's and the worker's prompts also get the project's `tests.guide` text as "How tests are
-  written in this project" (see docs/CONFIG.md, Test tooling for agents). `false` = no map (and no
-  helper section; the guide is still given).
+  written in this project" (see docs/CONFIG.md, Test tooling for agents). A project guide should
+  give its e2e timing rules: no fixed sleeps; wait for the final state, not a loading placeholder;
+  poll with a deadline through one shared helper. `false` = no map (and no helper section; the guide
+  is still given).
 - `revise_effort` (default `"medium"`): the effort the revising opener (`actl new --revise`, and the
   issuer's revise of a worker's or verifier's `revise` hand-in) runs the creator chain with; its
   commands that take an effort get this one instead of their own (the opener of new requests keeps
