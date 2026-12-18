@@ -271,6 +271,22 @@ class TestUnitGrantUnits(GitIsolatedCase):
                                                                       "case": "T9Acceptance"}))
         self.assertIn("the whole file", cases.grant_text("tests/test_suite.py"))
 
+    def test_dot_names_and_non_python_resolve(self):
+        from core import cases
+        self.repo(suite())
+        self.write("e2e/app.spec.ts", "test('T12Acceptance x-3.8-y', () => { expect(1).toBe(1); });\n")
+        self.commit()
+        self.assertEqual(cases.grant_ref("e2e/app.spec.ts::x-3.8-y"), ("e2e/app.spec.ts", "x-3.8-y"))
+        self.assertEqual(cases.grant_ref("e2e/app.spec.ts::T12Acceptance x-3.8-y"),
+                         ("e2e/app.spec.ts", "T12Acceptance x-3.8-y"))
+        self.assertEqual(cases.grant_ref("tests/test_suite.py::x-3.8-y"), ("tests/test_suite.py", "x-3.8-y"))
+        self.assertEqual(cases.grant_ref("tests/test_suite.py::PlainClass.test_a"),
+                         ("tests/test_suite.py", "PlainClass"))
+        why = cases.resolve(self.g, "int/g1", "e2e/app.spec.ts::T12Acceptance x-3.8-y")[1]
+        self.assertIn("grant names the whole file (--allow-test e2e/app.spec.ts)", why)
+        self.assertNotIn("does not parse", why)
+        self.assertEqual(cases.resolve(self.g, "int/g1", "e2e/app.spec.ts"), (("e2e/app.spec.ts", None), None))
+
 
 class EntryCoversUnits(unittest.TestCase):
     """Issue #91: core.cases.entry_covers is the one rule for what an updates_tests,
@@ -548,6 +564,20 @@ class ReadyGroupMainSessionChange(LoopCase):
                 g = self.snap().groups["g1"]
                 self.assertFalse(g.get("allow_tests"), g)
                 self.assertEqual(g["state"], "stuck")
+
+    def test_allow_test_on_a_non_python_case_says_to_grant_the_file(self):
+        tree = os.path.join(self.tmp, "wt", "fix-g1")
+        spec = os.path.join(tree, "e2e", "app.spec.ts")
+        os.makedirs(os.path.dirname(spec), exist_ok=True)
+        with open(spec, "w") as fh:
+            fh.write("test('T7Acceptance x-3.8-y', () => { expect(1).toBe(1); });\n")
+        git(tree, "add", "-A")
+        git(tree, "commit", "-q", "-m", "e2e spec")
+        ref = "e2e/app.spec.ts::T7Acceptance x-3.8-y"
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--allow-test", ref, "--why", "redefined")
+        self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("--allow-test e2e/app.spec.ts", res.stdout + res.stderr)
+        self.assertFalse(self.snap().groups["g1"].get("allow_tests"))
 
 
 class RoundMarkUnits(LoopCase):

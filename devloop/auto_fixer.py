@@ -116,9 +116,11 @@ worktree setup failed (env page), 2 an OS failure, 4 interrupted.
 """
 
 import argparse
+import ast
 import json
 import os
 import re
+import shlex
 import signal
 import sys
 import time
@@ -1128,6 +1130,50 @@ def _marked(rc, path):
                                                             for rev in (rc.old, rc.new)) if res.ok)
 
 
+def _audit_units(g, start, main, cfg=None, members=(), declared=None, member_ids=None, allowed_tests=None,
+                 head=None):
+    """Audit a round and return (refused_lines, allowed, refused_units, rc)."""
+    rc = round_change(g, start, main, cfg, head)
+    if rc is None:
+        return [], [], [], None
+    if member_ids is None:
+        member_ids = [m.get("id") for m in members or []]
+    granted = allowed_tests or []
+    refused, allowed, units = [], [], []
+    after = casediff.case_definitions(rc.git, rc.new, rc.MARK) if rc.cases else {}
+    for (path, name, ident), line in zip(rc.cases, rc.case_lines()):
+        if name is not None and any(casediff.grant_covers(a, (path, name)) for a in granted):
+            why = _never(rc, path, name, after)
+            grant = None if why else {"path": path, "case": name, "case_of": ident, "by": "allow-test"}
+        else:
+            grant, why = case_grant(rc, path, name, ident, members, member_ids, declared, after)
+        if grant is not None:
+            allowed.append(grant)
+        else:
+            refused.append(line + (" (%s)" % why if why else ""))
+            units.append((path, name, ident, why))
+    for path in rc.tests:
+        why = _never(rc, path, None, after)
+        if any(casediff.grant_covers(a, (path, None)) for a in granted):
+            grant = None if why else {"path": path, "case": None, "by": "allow-test"}
+        else:
+            if not why and _marked(rc, path):
+                why = ("a verifier's acceptance case file (it carries a case mark) changed outside its acceptance "
+                       "cases, which needs a person's grant (`tickets ready gN --allow-test %s` or `%s::<test name>`)" % (path, path))
+            grant = None if why else edit_grant(path, members, declared)
+        if why:
+            refused.append(rc.test_line(path, why, counted=True))
+            units.append((path, None, None, why))
+        elif grant is None:
+            msg = ("test file changed, and no member ticket lists it in updates_tests "
+                   "or is named for it in test_updates with one of its acceptance items")
+            refused.append(rc.test_line(path, msg, counted=True))
+            units.append((path, None, None, msg))
+        else:
+            allowed.append(grant)
+    return refused, allowed, units, rc
+
+
 def audit_round(g, start, main, cfg=None, members=(), declared=None, member_ids=None, allowed_tests=None,
                 head=None):
     """A round's commits (start..HEAD, or start..`head`) checked against D-110, issue #58 and Q1:
@@ -1141,41 +1187,7 @@ def audit_round(g, start, main, cfg=None, members=(), declared=None, member_ids=
     ids) are the group's tickets, whose own cases are never the agent's. Only the round's own changes
     count (round_change): what a merge took unchanged from main is main's, a conflict resolved with
     lines of its own and main's lines a merge dropped are the fixer's."""
-    rc = round_change(g, start, main, cfg, head)
-    if rc is None:
-        return [], []
-    if member_ids is None:
-        member_ids = [m.get("id") for m in members or []]
-    granted = allowed_tests or []
-    refused, allowed = [], []
-    after = casediff.case_definitions(rc.git, rc.new, rc.MARK) if rc.cases else {}
-    for (path, name, ident), line in zip(rc.cases, rc.case_lines()):
-        if name is not None and any(casediff.grant_covers(a, (path, name)) for a in granted):
-            why = _never(rc, path, name, after)
-            grant = None if why else {"path": path, "case": name, "case_of": ident, "by": "allow-test"}
-        else:
-            grant, why = case_grant(rc, path, name, ident, members, member_ids, declared, after)
-        if grant is not None:
-            allowed.append(grant)
-        else:
-            refused.append(line + (" (%s)" % why if why else ""))
-    for path in rc.tests:
-        why = _never(rc, path, None, after)
-        if any(casediff.grant_covers(a, (path, None)) for a in granted):
-            grant = None if why else {"path": path, "case": None, "by": "allow-test"}
-        else:
-            if not why and _marked(rc, path):
-                why = ("a verifier's acceptance case file (it carries a case mark) changed outside its acceptance "
-                       "cases, which needs a person's grant (`tickets ready gN --allow-test %s` or `%s::<test name>`)" % (path, path))
-            grant = None if why else edit_grant(path, members, declared)
-        if why:
-            refused.append(rc.test_line(path, why, counted=True))
-        elif grant is None:
-            refused.append(rc.test_line(path, "test file changed, and no member ticket lists it in updates_tests "
-                                              "or is named for it in test_updates with one of its acceptance items",
-                                        counted=True))
-        else:
-            allowed.append(grant)
+    refused, allowed, _, _ = _audit_units(g, start, main, cfg, members, declared, member_ids, allowed_tests, head)
     return refused, allowed
 
 
@@ -1289,36 +1301,205 @@ def keep_clean_commits(pool, g, gid, branch, rnd, start, main, kind, cfg=None, m
     return text + ". The decision below is about what is still red at %s's new head." % branch
 
 
+REFUSAL_DIFF_LINES = 15
+REFUSAL_DIFF_CHARS = 800
+_HUNK_HDR_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_ASSERT_RE = re.compile(r"\b(?:assert\w*|expect)\s*\(|\bassert\b")
+_SKIP_ANY_RE = re.compile(SKIP_RE.pattern + r"|\b(?:test|it|describe)\.skip\s*\(|\bx(?:it|test|describe)\s*\(")
+_STRONG_MATCHER_RE = re.compile(r"\b(?:assertEqual|assert_equal|assertDictEqual|assertListEqual|toBe|toEqual|toStrictEqual)\b")
+_WEAK_MATCHER_RE = re.compile(r"\b(?:assertIn|assertTrue|assertIsNotNone|assertIsInstance|toContain|toBeTruthy|toBeDefined)\b")
+_TOL_RE = re.compile(r"\b(abs_tol|rel_tol|delta|atol|rtol|places)\s*=\s*([0-9]+(?:\.[0-9]+)?)")
+
+
+def _unit_claim(path, name, members, declared):
+    """Member ticket and acceptance item claimed for (path, name), quoted word for word, or 'none claimed'."""
+    by_id = {str(m.get("id")): m for m in members or []}
+    for entry in declared if isinstance(declared, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        match = casediff.grant_ref(entry) == (path, name) if name else casediff.entry_covers(entry.get("path"), path)
+        if not match:
+            continue
+        tid = str(entry.get("ticket") or "").lstrip("#").strip()
+        raw_acc = entry.get("acceptance")
+        m = by_id.get(tid)
+        acc = acceptance_item(m, raw_acc) if m else None
+        if acc is not None:
+            return '#%s "%s"' % (tid, acc)
+        if isinstance(raw_acc, str) and raw_acc.strip():
+            return '#%s "%s"' % (tid or "?", raw_acc.strip())
+    for m in members or []:
+        for entry in m.get("updates_tests") or []:
+            if isinstance(entry, dict) and casediff.entry_covers(entry.get("path"), path):
+                acc = str(entry.get("acceptance") or "").strip()
+                return '#%s "%s"' % (m.get("id"), acc) if acc else '#%s (updates_tests)' % m.get("id")
+    return "none claimed"
+
+
+def _def_span(git, rev, path, name):
+    """(start_line, end_line) of Python def/class `name` in rev:path, or None."""
+    res = git.run("show", "%s:%s" % (rev, path), check=False)
+    if not res.ok:
+        return None
+    try:
+        tree = ast.parse(res.out)
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+            return node.lineno, getattr(node, "end_lineno", node.lineno)
+    return None
+
+
+def _unit_hunks(git, start, head, path, name):
+    """Unified diff hunks of (path, name) between start and head, as a list of lines."""
+    patch = git.out("diff", "--no-renames", "-U2", start, head, "--", path)
+    lines = patch.splitlines()
+    idx = next((i for i, l in enumerate(lines) if l.startswith("@@ ")), None)
+    if idx is None:
+        return []
+    hunks, cur = [], []
+    for l in lines[idx:]:
+        if l.startswith("@@ ") and cur:
+            hunks.append(cur)
+            cur = [l]
+        else:
+            cur.append(l)
+    if cur:
+        hunks.append(cur)
+    if name is None or not path.endswith(".py"):
+        return [l for h in hunks for l in h]
+    new_span = _def_span(git, head, path, name)
+    old_span = _def_span(git, start, path, name)
+    if not new_span and not old_span:
+        return [l for h in hunks for l in h]
+    kept = []
+    for h in hunks:
+        m = _HUNK_HDR_RE.match(h[0])
+        if not m:
+            continue
+        o1, oc = int(m.group(1)), int(m.group(2) or 1)
+        n1, nc = int(m.group(3)), int(m.group(4) or 1)
+        o_hit = old_span and not (o1 + max(oc, 1) - 1 < old_span[0] or o1 > old_span[1])
+        n_hit = new_span and not (n1 + max(nc, 1) - 1 < new_span[0] or n1 > new_span[1])
+        if o_hit or n_hit:
+            kept.extend(h)
+    return kept or [l for h in hunks for l in h]
+
+
+def _cap_hunk(hunk_lines):
+    """The hunk lines indented for a page, cut at REFUSAL_DIFF_LINES lines / REFUSAL_DIFF_CHARS."""
+    if not hunk_lines:
+        return "(no diff)"
+    cut = hunk_lines[:REFUSAL_DIFF_LINES]
+    text = "\n".join("    " + l for l in cut)
+    truncated = len(hunk_lines) > REFUSAL_DIFF_LINES
+    if len(text) > REFUSAL_DIFF_CHARS:
+        text = text[:REFUSAL_DIFF_CHARS - 16].rstrip()
+        truncated = True
+    return text + ("\n    ... (truncated)" if truncated else "")
+
+
+def _edit_flags(rc, hunk_lines, path, why):
+    """Mechanical deletes/skips/loosens summary, or 'not detected'."""
+    if hunk_lines:
+        plus = [l[1:] for l in hunk_lines if l.startswith("+") and not l.startswith("+++")]
+        minus = [l[1:] for l in hunk_lines if l.startswith("-") and not l.startswith("---")]
+    else:
+        plus, minus = rc.lines(path, "+"), rc.lines(path, "-")
+    flags = []
+    if why and any(k in why for k in ("gone", "deleted", "removes a test")):
+        flags.append("deletes test/case")
+    rem_a = sum(1 for l in minus if _ASSERT_RE.search(l))
+    add_a = sum(1 for l in plus if _ASSERT_RE.search(l))
+    if rem_a > add_a:
+        flags.append("deletes assertion (%d removed vs %d added)" % (rem_a, add_a))
+    if any(_SKIP_ANY_RE.search(l) for l in plus):
+        flags.append("skips test")
+    if any(_STRONG_MATCHER_RE.search(l) for l in minus) and any(_WEAK_MATCHER_RE.search(l) for l in plus):
+        flags.append("loosens matcher")
+    old_tol, new_tol = {}, {}
+    for l in minus:
+        for k, v in _TOL_RE.findall(l):
+            old_tol.setdefault(k, []).append(float(v))
+    for l in plus:
+        for k, v in _TOL_RE.findall(l):
+            new_tol.setdefault(k, []).append(float(v))
+    for k in set(old_tol) & set(new_tol):
+        if (k == "places" and min(new_tol[k]) < max(old_tol[k])) or (
+                k != "places" and max(new_tol[k]) > min(old_tol[k])):
+            flags.append("loosens tolerance (%s)" % k)
+            break
+    return ", ".join(flags) if flags else "not detected"
+
+
+def _round_hard_hits(cfg, rc, git, start, head):
+    """board/config.json hard_block hits (mergegate.hard_hits) of the round's own added lines."""
+    if cfg is None or (not cfg.hard_paths and not cfg.hard_patterns):
+        return []
+    paths = sorted(rc.own) if rc.own is not None else casediff._names(
+        git.out("diff", "--name-only", "--no-renames", "-z", start, head))
+    edits = {p: rc.lines(p, "+") for p in paths}
+    return mergegate.hard_hits(cfg, edits)
+
+
+def _refusal_checklist(gid, rc, g, start, head, cfg, members, declared, units):
+    """#98: (text, refs) for the refusal page: the round's hard_block hits, then per refused unit
+    its claim (_unit_claim), deletes/skips/loosens flags (_edit_flags), grant command and diff."""
+    hits = _round_hard_hits(cfg, rc, g, start, head)
+    hb_line = ("hard_block: " + "; ".join(hits[:10]) + (" (+%d more)" % (len(hits) - 10) if len(hits) > 10 else "")
+               if hits else "hard_block: none")
+    lines = [hb_line, "Review checklist (%d refused unit(s)):" % len(units)]
+    refs = []
+    for path, name, _, why in units:
+        ref = path + ("::" + name if name else "")
+        refs.append(ref)
+        hunk = _unit_hunks(g, start, head, path, name)
+        lines.extend([
+            "- %s%s" % (ref, " (%s)" % why if why else ""),
+            "  claim: %s" % _unit_claim(path, name, members, declared),
+            "  flags: %s" % _edit_flags(rc, hunk, path, why),
+            "  grant: actl tickets ready %s --allow-test %s" % (gid, shlex.quote(ref)),
+            "  diff:\n%s" % _cap_hunk(hunk),
+        ])
+    return "\n".join(lines), refs
+
+
 def refuse_test_changes(pool, g, gid, branch, rnd, start, main, cfg=None, members=(), declared=None,
                         member_ids=None, allowed_tests=None):
-    """Issue #36 / D-110 / #58 / Q1: check a `done` round against its real diff (audit_round). When
-    it changed a case, or a test the rules do not allow, keep the round's HEAD under
-    refs/devloop/refused/<gid>-r<rnd>, put `branch` back on `start`, write one decision page and
-    return True (the group stops). Case and test changes the rules allow are recorded
-    (record_test_edits)."""
-    found, allowed = audit_round(g, start, main, cfg, members, declared, member_ids, allowed_tests)
+    """Issue #36 / D-110 / #58 / Q1 / #98: check a `done` round against its real diff (audit_round).
+    When it changed a case, or a test the rules do not allow, keep the round's HEAD under
+    refs/devloop/refused/<gid>-r<rnd>, put `branch` back on `start`, write one decision page with
+    the review checklist and return True (the group stops). Case and test changes the rules allow
+    are recorded (record_test_edits)."""
+    found, allowed, units, rc = _audit_units(g, start, main, cfg, members, declared, member_ids, allowed_tests)
     if not found:
         if allowed:
             record_test_edits(pool, gid, rnd, allowed)
         return False
     head = g.sha("HEAD")
     ref = "refs/devloop/refused/%s-r%d" % (gid, rnd)
+    checklist, refs = _refusal_checklist(gid, rc, g, start, head, cfg, members, declared, units)
     reset_to(g, branch, start)
     g.run("update-ref", ref, head)
+    grant_cmd = "actl tickets ready %s %s" % (gid, " ".join("--allow-test %s" % shlex.quote(r) for r in refs))
     pool.report("decision", gid, chain.with_behind(
         "group %s: fix round %d refused: its commits change acceptance cases or tests, which the fixer may "
         "not change (only an old test a member ticket's acceptance item redefines, listed in that ticket's "
         "updates_tests or declared in test_updates; what a merge took unchanged from main is main's, but a "
-        "conflict resolved in a test file counts): %s; %s is back on %s, the round's HEAD %s is kept under %s"
-        % (gid, rnd, "; ".join(found[:10]), branch, start[:12], head[:12], ref), pool.snapshot(), gid),
-        **pages.ask("%s: the fixer changed cases or tests, which it may not do: run the fix again?" % gid,
-                    [pages.option("group-ready", "the next fixer starts from the branch before this round",
+        "conflict resolved in a test file counts): %s; %s is back on %s, the round's HEAD %s is kept under %s\n%s"
+        % (gid, rnd, "; ".join(found[:10]), branch, start[:12], head[:12], ref, checklist), pool.snapshot(), gid),
+        **pages.ask("%s: fix round %d changed %d protected test unit(s): grant, fix in code, or cancel?"
+                    % (gid, rnd, len(units)),
+                    [pages.option("group-ready", "fix in code: the next fixer starts from the branch before this round",
                                   "Fix again in code. Change no acceptance case, and a test only where a "
                                   "member ticket's acceptance item redefines what it asserts (listed in "
                                   "updates_tests or declared in test_updates); if another test is wrong, hand "
                                   "in a decision."),
-                     pages.option("group-cancel", "the group's tickets are cancelled")],
-                    "a fixer's change to a case or test is never landed"))
+                     pages.option("group-cancel", "cancel: the group's tickets are cancelled"),
+                     pages.option("ack", "nothing is granted by this answer; to let the next fixer rewrite "
+                                         "the tests, run: %s" % grant_cmd)],
+                    "fix in code unless the checklist shows a member ticket legitimately redefines that test"))
     return True
 
 
