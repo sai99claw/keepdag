@@ -80,6 +80,26 @@ class CreatorRuleAndCap(HomeInTmp):
                      "`updates_tests`", "`needs_verifier`"):
             self.assertIn(kept, flat)
 
+    def test_flaky_fix_notes_point_at_the_e2e_timing_rules(self):
+        text = " ".join(self.read(os.path.join(LOOP, "prompts", "creator.md")).split())
+        self.assertIn('When the request starts with "Flaky cases in group"', text)
+        for words in ("no fixed sleeps", "final state", "loading placeholder", "deadline", "shared helper"):
+            self.assertIn(words, text)
+
+    def test_verifier_asserts_behaviour_not_how_it_is_built(self):
+        text = " ".join(self.read(os.path.join(LOOP, "prompts", "verifier.md")).split())
+        for words in ("Assert the behaviour a user or caller sees, not how it is built",
+                      "only when the acceptance item itself states that value as the requirement",
+                      "by role, label or visible text, not by CSS class or DOM id",
+                      "never \"X appears nowhere in the project\""):
+            self.assertIn(words, text)
+
+    def test_readme_recommends_the_e2e_timing_rules_for_tests_guide(self):
+        text = " ".join(self.read(os.path.join(LOOP, "README.md")).split())
+        self.assertIn("A project guide should give its e2e timing rules", text)
+        for words in ("no fixed sleeps", "final state", "loading placeholder", "deadline", "shared helper"):
+            self.assertIn(words, text)
+
     def test_the_opener_prompt_names_the_default_cap(self):
         self.request(0)
         body = self.section(self.read(self.prompts()[-1]), "## Tickets per request")

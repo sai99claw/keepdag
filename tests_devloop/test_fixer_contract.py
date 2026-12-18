@@ -30,6 +30,21 @@ def case_7(t7="'hello'", t8="1"):
     return CASE_7 % (t7, t8)
 
 
+class VerifierUpdateGrants(unittest.TestCase):
+    """#96: a verifier's recorded test updates become member grants for a later fixer."""
+
+    def test_group_members_combines_opener_and_verifier_updates(self):
+        import auto_fixer
+        ticket = {"id": "1", "state": "merged", "acceptance": [ITEM],
+                  "updates_tests": [{"path": "tests/test_opened.py", "acceptance": ITEM, "old": "a"}],
+                  "cases": {"test_updates": [
+                      {"path": "tests/test_found.py::OldTest", "acceptance": ITEM, "old": "b"}]}}
+        snap = mock.Mock(tickets={"1": ticket})
+        members = auto_fixer.group_members(snap, {"members": ["1"]})
+        self.assertEqual([e["path"] for e in members[0]["updates_tests"]],
+                         ["tests/test_opened.py", "tests/test_found.py::OldTest"])
+
+
 class CaseGrantUnits(GitIsolatedCase):
     """Q1 (A.0): auto_fixer.audit_round grants a rewrite of a case of a ticket that is not a member
     of the group, per case mark, when test_updates names that case, a member and that member's

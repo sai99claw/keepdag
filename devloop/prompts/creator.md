@@ -102,6 +102,7 @@ Every ticket gets a DAG entry with two fields:
   chain, ordered among themselves by their tickets' dependencies, so a ticket of an existing group
   must not depend on a ticket of a new group: that makes the group order a cycle and the hand-in
   is refused. Say in the ticket's `notes` why this group. A fix ticket the controller asked for (a request that starts with "Flaky cases in group" or "Release red at landing") follows the same rule: the earliest open group in the chain with no parallel risk for it, a new group only when none fits.
+  When the request starts with "Flaky cases in group", point the fix ticket's notes at the project's test guide e2e timing rules: no fixed sleeps, wait for the final state rather than a loading placeholder, and poll with a deadline through one shared helper.
 
 # Your hand-in
 
