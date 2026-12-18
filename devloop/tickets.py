@@ -686,15 +686,18 @@ def _waits_on(mark, keys, name):
 
 def _close_parked_env_pages(tx, keys, name, by):
     """Inside login-ok's write: ack the unread env pages of the tickets whose 'parked' mark waits on
-    a command login-ok just cleared (the issuer's 'handed off ... parked' page). Returns their names."""
+    a command login-ok just cleared (the issuer's 'handed off ... parked' page: one per parked chain,
+    "parked-<role>" (#99), or, from an older devloop, one per ticket). Returns their names."""
     done = []
     for ident, t in sorted(tx.data.tickets.items()):
         if not _waits_on(t.get("parked"), keys, name):
             continue
+        refs = {str(ident), "parked-%s" % (t.get("parked") or {}).get("role")}
         env = [n for n, row in tx.data.inbox.items()
-               if row.get("kind") == "env" and str(row.get("ref")) == str(ident)]
-        if env:
-            done += close_pages(tx, ident, by, names=env)
+               if row.get("kind") == "env" and str(row.get("ref")) in refs and not row.get("acked")]
+        for ref in sorted(refs):
+            if env:
+                done += close_pages(tx, ref, by, names=env)
     return done
 
 
