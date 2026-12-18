@@ -1,4 +1,5 @@
-"""Login and credit env pages that close by themselves once their account works again (issue #79).
+"""Login and credit env pages that close by themselves once their account works again (issue #79),
+and the parked-chain page (parked_ref, #99) once that chain writes a hand-in again.
 
 A login failure pages "login-<key>" (cooldown.login_key: an account id or a program's basename), a
 no-credit failure "credit-<who>" (a wrapper member, an account id or the program's basename), in the
@@ -29,6 +30,11 @@ from . import accounts, cooldown, osx
 
 BY = "devloop (account works again)"
 PREFIXES = ("login-", "credit-", "human-")
+
+
+def parked_ref(role):
+    """The ref of the one env page a parked chain of `role` gets (ticket_issuer.long_wait_off, #99)."""
+    return "parked-" + str(role)
 
 
 def refs_of_argv(argv):

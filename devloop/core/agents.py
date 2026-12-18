@@ -1309,15 +1309,16 @@ class Pending:
 
     def _close_pages(self):
         """Issue #79: this attempt wrote a hand-in, so its account works: its open login and credit
-        pages close by themselves (envpages.close: a look at the local inbox first, no pool write
-        when none is open)."""
+        pages, and its chain's parked page (#99), close by themselves (envpages.close: a look at the
+        local inbox first, no pool write when none is open)."""
         if self.cfg is None:
             return
         from . import envpages
         what = " ".join(str(x) for x in (self.chain_role or self.role, "ticket %s" % self.ticket if self.ticket else None,
                                          "of %s" % getattr(self.cfg, "name", None) if getattr(self.cfg, "name", None)
                                          else None) if x)
-        envpages.close(self.cfg, envpages.refs_of_argv(self.chain_argv),
+        refs = envpages.refs_of_argv(self.chain_argv) + [envpages.parked_ref(self.chain_role or self.role)]
+        envpages.close(self.cfg, refs,
                        "%s completed a run (%s) with a hand-in, so the account works again"
                        % (command_name(self.chain_argv), what))
 

@@ -2645,7 +2645,9 @@ class Issuer:
         """agents.LongWait: hand the ticket off by itself with the LongWait row, the 'parked' mark
         and, when a parked command needs a login and this project's pool holds no unread
         "login-<key>" page for it (agents._park_login writes that page only in the project whose
-        run parked the account, and it closes by itself, F-13), one env page."""
+        run parked the account, and it closes by itself, F-13), one env page per parked chain
+        ("parked-<role>", once: every later handoff while it is unread writes nothing, #99), which a
+        hand-in of that chain closes (envpages.parked_ref)."""
         reason = "every %s command is parked: %s" % (
             exc.role, "; ".join(cooldown.part(p["command"], p["state"], p["until"]) for p in exc.parked))
         until = time.strftime(cooldown.FMT, time.gmtime(exc.until)) if exc.until is not None else None
@@ -2654,8 +2656,9 @@ class Issuer:
                               "commands": [p["command"] for p in exc.parked]})
         logins = ["login-" + p["command"] for p in exc.parked if p["state"] == "needs_login"]
         if logins and envpages.unread(self.pool.path, logins) != set(logins):
-            self.pool.report("env", self.id, "#%s was handed off: %s\nit starts again by itself when one "
-                             "of them is free" % (self.id, reason))
+            self.pool.report("env", envpages.parked_ref(exc.role),
+                             "#%s was handed off: %s\nit starts again by itself when one of them is free"
+                             % (self.id, reason), once=True)
 
     def interrupted_costs(self):
         """Stop the running agents and return every cost row of the interrupted round: the rows

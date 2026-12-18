@@ -4418,6 +4418,36 @@ class FlakyFixUnits(LoopCase):
         self.assertEqual((ev["opened"], ev["already_open"]), (["12"], {"b": "10", "c": "10"}))
         self.assertIn("already open", ev["event"])
 
+    def test_request_lists_five_newest_landed_flaky_fixes(self):
+        calls = []
+        for ident in range(1, 7):
+            self.add(ident, state="landed", request="Flaky cases in group g0: old",
+                     objective="fix pattern %s" % ident,
+                     history=[{"event": "worker changed existing tests",
+                               "tests": [{"test": "tests/test_%s.py" % ident, "why": "timing"}]}])
+        self.add(7, state="cancelled", request="Flaky cases in group g0: cancelled", objective="cancelled")
+        self.add(8, state="landed", request="another request", objective="not flaky")
+        hist = [{"event": "flaky: a", "flaky": [{"id": "a", "message": "m"}]}]
+        ctl, g = self.ctl_with(hist, calls, (["9"], None))
+        self.assertEqual(ctl.flaky_fix(g, "abc"), "#9")
+        request = calls[0][1]
+        lines = request.split("\n")
+        heading = "Earlier landed flaky fixes in this pool (newest first):"
+        self.assertEqual(lines[lines.index(heading) + 1:lines.index(heading) + 6], [
+            "- #6: fix pattern 6; test files: tests/test_6.py",
+            "- #5: fix pattern 5; test files: tests/test_5.py",
+            "- #4: fix pattern 4; test files: tests/test_4.py",
+            "- #3: fix pattern 3; test files: tests/test_3.py",
+            "- #2: fix pattern 2; test files: tests/test_2.py",
+        ])
+
+    def test_request_has_no_earlier_section_without_landed_flaky_fixes(self):
+        calls = []
+        hist = [{"event": "flaky: a", "flaky": [{"id": "a", "message": "m"}]}]
+        ctl, g = self.ctl_with(hist, calls, (["2"], None))
+        ctl.flaky_fix(g, "abc")
+        self.assertNotIn("Earlier landed flaky fixes", calls[0][1])
+
 
 class FixGroupLine(LoopCase):
     """#155: the controller's flaky and release fix requests end with FIX_GROUP_LINE."""

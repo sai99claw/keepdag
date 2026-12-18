@@ -533,7 +533,9 @@ controller holds it `ready` until a command of that chain is free. `no_credit` r
 a chain parked only by them waits for the earliest re-check and is never handed off. A park that
 needs a login also writes one `env` page, unless this project's inbox already holds an unread
 `login-<key>` page for each command that needs one (F-13: that page closes by itself; it is written
-only in the project whose run parked the account). Only issuers hand off; auto_fixer and memory_keeper keep
+only in the project whose run parked the account). That page is one per parked chain
+(`parked-<role>`), not one per ticket or handoff: while it is unread, later handoffs of the same
+chain write nothing, and the chain's next hand-in closes it by itself (#99). Only issuers hand off; auto_fixer and memory_keeper keep
 waiting.
 
 `devloop.no_credit_recheck_hours` (default `6`, a number of hours > 0; #33): a command whose run

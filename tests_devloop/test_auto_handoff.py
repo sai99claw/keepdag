@@ -276,9 +276,37 @@ class T179Acceptance(LoopCase):
         t = self.snap().ticket("1")
         self.assert_handed(t, reason, None, began)
         self.assertEqual(self.worker_rows(t), [], t.get("cost"))
-        pages = self.env_pages("1")
+        pages = self.env_pages("parked-worker_simple")
         self.assertEqual(len(pages), 1, pages)
         self.assertEqual(pages[0]["text"], "#1 was handed off: " + reason + self.PAGE_TAIL)
+
+    def test_issue99_parked_pages_are_once_per_chain(self):
+        import ticket_issuer
+        from core import agents
+        issuer = ticket_issuer.Issuer.__new__(ticket_issuer.Issuer)
+        issuer.pool = self.pool
+        issuer.hand_off = lambda *args, **kwargs: None
+        parked = [{"command": "agy.sh", "state": "needs_login", "until": None}]
+        for ident in range(1, 7):
+            issuer.id = str(ident)
+            issuer.long_wait_off(agents.LongWait(None, None, parked, "worker_simple"), [])
+        issuer.id = "7"
+        issuer.long_wait_off(agents.LongWait(None, None, parked, "verifier"), [])
+        self.assertEqual(len(self.env_pages("parked-worker_simple")), 1)
+        self.assertEqual(len(self.env_pages("parked-verifier")), 1)
+
+    def test_issue99_a_hand_in_closes_its_chain_page(self):
+        from core import agents
+        from core.config import Config
+        page = self.pool.report("env", "parked-worker_simple", "parked")
+        pending = agents.Pending.__new__(agents.Pending)
+        pending.cfg = Config(self.proj)
+        pending.chain_role = "worker_simple"
+        pending.role = "worker"
+        pending.ticket = "1"
+        pending.chain_argv = ["agy.sh", "--model", "m"]
+        pending._close_pages()
+        self.assertIs(self.snap().inbox[page].get("acked"), True)
 
     def test_item3_the_row_of_a_run_that_hit_the_login_is_added_once(self):
         self.assert_new_names()
@@ -311,6 +339,7 @@ class T179Acceptance(LoopCase):
         self.assert_handed(t, "every worker_simple command is parked: agy.sh m until %s" % until, until, began)
         self.assertEqual(self.worker_rows(t), [], t.get("cost"))
         self.assertEqual(self.env_pages("1"), [])
+        self.assertEqual(self.env_pages("parked-worker_simple"), [])
 
     def test_item3_a_near_quota_reset_waits(self):
         self.assert_new_names()
@@ -354,7 +383,7 @@ class T179Acceptance(LoopCase):
         self.assertNotIn("waiting", t)
         self.assertEqual(self.worker_rows(t), [], t.get("cost"))
         pages = [(n, r) for n, r in self.snap().inbox.items()
-                 if r.get("kind") == "env" and str(r.get("ref")) == "1"]
+                 if r.get("kind") == "env" and str(r.get("ref")) == "parked-worker_simple"]
         self.assertEqual(len(pages), 1, pages)
         name, page = pages[0]
         self.assertEqual(page["text"], "#1 was handed off: every worker_simple command is parked: agy.sh needs a "
