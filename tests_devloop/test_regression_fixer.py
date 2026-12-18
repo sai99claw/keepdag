@@ -1160,11 +1160,13 @@ class RedefinedTestUpdates(LoopCase):
                                      "acceptance": "the label reads whatever the fixer likes"}])
         self.assert_refused(g, "tests/expect_label.txt: test file changed")
 
-    def test_a_verifier_case_file_is_refused_even_when_declared_or_listed(self):
+    def test_a_verifier_case_file_is_refused_even_when_declared(self):
+        # #101: a ticket listing its own case file in updates_tests never reaches the fixer (the
+        # verifier may not write a listed path); RedefinedTestUpdatesUnits covers the listed case
         case = ("import unittest\n\n\nclass T1Acceptance(unittest.TestCase):\n"
                 "    def test_it(self):\n        self.assertTrue(True)\n")
         g = self.run_group(
-            verifier="py_cases", updates_tests=self.LISTED + [{"path": "cases/test_case_1.py", "acceptance": self.ITEM}],
+            verifier="py_cases", updates_tests=self.LISTED,
             files={"tests/expect_label.txt": "New label\n",
                    "cases/test_case_1.py": case + "\n\ndef helper():\n    return 1\n"},
             declare=[{"path": "cases/test_case_1.py", "ticket": "1", "acceptance": "1"}])
@@ -1313,6 +1315,21 @@ class RedefinedTestUpdatesUnits(GitIsolatedCase):
         self.assertEqual(self.audit([{"path": "./t/test_other.py", "ticket": "#1", "acceptance": 2}]),
                          ([], [{"path": "t/test_other.py", "ticket": "1", "acceptance": "two", "by": "declared"}]))
         self.assertEqual(self.audit([{"path": "t/test_other.py", "ticket": "1", "acceptance": 3}])[1], [])
+
+    def test_a_case_file_listed_and_declared_is_still_refused(self):
+        self.write("cases/test_case_1.py", "import unittest\n\n\nclass T1Acceptance(unittest.TestCase):\n"
+                   "    def test_it(self):\n        self.assertTrue(True)\n")
+        self.start = self.commit()
+        with open(os.path.join(self.tmp, "cases", "test_case_1.py"), "a") as fh:
+            fh.write("\n\ndef helper():\n    return 1\n")
+        self.commit()
+        members = [dict(self.MEMBERS[0], updates_tests=self.MEMBERS[0]["updates_tests"]
+                        + [{"path": "cases/test_case_1.py", "acceptance": "labels are sorted by name"}])]
+        refused, allowed = self.fixer.audit_round(self.g, self.start, "main", None, members,
+                                                  [{"path": "cases/test_case_1.py", "ticket": "1", "acceptance": 1}])
+        self.assertEqual(allowed, [])
+        self.assertTrue(any(r.startswith("cases/test_case_1.py: a verifier's acceptance case file") for r in refused),
+                        refused)
 
     def test_a_deletion_a_skip_and_a_removed_test_are_never_allowed(self):
         for text, why in (
