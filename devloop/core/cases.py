@@ -10,6 +10,7 @@ from .gitx import GitError
 
 # the ticket id inside a case name that carries some ticket's case mark
 CASE_RE = re.compile(r"T([0-9]+)Acceptance")
+_PY_DOTTED_RE = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
 
 
 def case_mark(ident):
@@ -46,15 +47,18 @@ def case_definitions(git, rev, mark):
 
 def grant_ref(entry):
     """(path, name or None) of a test reference or grant: "path", "path::Name" or {"path", "case"};
-    `/`-separated, no leading ./, a name cut to its class or function ("Plain.test_a" is "Plain")."""
+    `/`-separated, no leading ./, a Python dotted path ("Plain.test_a") cut to its top-level name."""
     if isinstance(entry, dict):
         path, _, name = str(entry.get("path") or "").partition("::")
         name = entry.get("case") or name
     else:
         path, _, name = str(entry or "").partition("::")
     path = path.strip().replace("\\", "/")
-    name = str(name or "").strip().split(".")[0].split("::")[0].strip() or None
-    return (path[2:] if path.startswith("./") else path), name
+    path = path[2:] if path.startswith("./") else path
+    name = str(name or "").strip() or None
+    if name and path.endswith(".py") and _PY_DOTTED_RE.fullmatch(name):
+        name = name.split(".", 1)[0]
+    return path, name
 
 
 def grant_covers(grant, unit):
@@ -96,7 +100,8 @@ def grant_text(grant):
 
 def resolve(git, rev, entry):
     """(grant_ref(entry), why): why is None when the grant names something at rev (a sha or
-    branch): the file exists there, and a case-mark name is defined in it; else why it does not."""
+    branch): the file exists there, and a case-mark name is defined in it (a Python file: the
+    audit splits only those by case, #98); else why it does not."""
     path, name = ref = grant_ref(entry)
     if not path:
         return ref, "a grant needs a path (PATH or PATH::Name), not %r" % (entry,)
@@ -105,6 +110,9 @@ def resolve(git, rev, entry):
         return ref, "%s is not on %s" % (path, rev)
     if name is None or not CASE_RE.search(name):
         return ref, None
+    if not path.endswith(".py"):
+        return ref, ("%s is not a Python file: devloop checks a fixer's changes there file by file, so a "
+                     "grant names the whole file (--allow-test %s), not a case in it" % (path, path))
     try:
         tree = ast.parse(shown.out)
     except SyntaxError:

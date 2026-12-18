@@ -986,7 +986,14 @@ one decision page lists what was found (`group-ready` fixes again from the old h
 lines counted against it (#63, `RoundChange.counted`): how many, and up to 3 of them (each cut to 60
 characters) with where each came from - `commit <sha12>`, `merge <sha12>` (for a number line, why it
 is not a sum of both sides' changes: the shape counts at base / ours / theirs, or the numbers), or
-`merge <sha12>: dropped a line main added`.
+`merge <sha12>: dropped a line main added`. The page is a review checklist for the main session
+(#98): the round's `hard_block` hits, then per refused test unit the member ticket and acceptance
+item its declaration claims (quoted, or `none claimed`), whether the edit deletes, skips or loosens
+an assertion as far as a plain look at the diff tells (fewer asserts, a skip marker, a weaker
+matcher, a wider tolerance; else `not detected`), the `actl tickets ready gN --allow-test PATH::Name`
+that grants it, and its diff (capped). Its third option, `ack`, grants nothing: the grant is that
+command. A grant names a case only in a Python file; the audit takes any other test file as a whole,
+so a grant there names the file (`--allow-test PATH`, refused with that hint otherwise).
 
 Cases of landed tickets (Q1, D-148 draft). A case of a ticket that is not a member of the group
 (it already landed) may be rewritten when an acceptance item of a member redefines what it asserts:

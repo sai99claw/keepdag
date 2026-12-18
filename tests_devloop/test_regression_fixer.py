@@ -704,7 +704,7 @@ class FixerDiffAudit(LoopCase):
         self.assertEqual(rows[0]["ref"], "g1", rows)
         self.assertIn("fix round 1 refused", rows[0]["text"])
         self.assertIn(what, rows[0]["text"])
-        self.assertEqual([o["action"] for o in rows[0]["options"]], ["group-ready", "group-cancel"])
+        self.assertEqual([o["action"] for o in rows[0]["options"]], ["group-ready", "group-cancel", "ack"])
         self.assertNotIn("cases_changed", g)
         self.assertNotIn("tests_changed", g)
         tree = os.path.join(self.tmp, "wt", "fix-g1")
@@ -982,6 +982,96 @@ class FixerDiffAuditUnits(GitIsolatedCase):
         line = self.refusal()
         self.assertIn(" - counted 2 line(s): -'pass' (commit %s); +'assert 0' (commit %s)" % (sha[:12], sha[:12]),
                       line)
+
+
+class RefusalChecklistUnits(GitIsolatedCase):
+    """#98: refuse_test_changes writes a review checklist with diff hunk, claim, mechanical
+    deletes/skips/loosens flags, hard_block hits, base/HEAD result, and grant/fix/cancel options."""
+
+    def setUp(self):
+        super().setUp()
+        import auto_fixer
+        from core import pages
+        from core.gitx import Git
+        self.fixer = auto_fixer
+        self.pages = pages
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.g = Git(self.tmp)
+        git(self.tmp, "init", "-q", "-b", "main")
+        self.write("tests/test_a.py",
+                   "class T9Acceptance:\n    def test_ok(self):\n        self.assertEqual(1, 1)\n\n"
+                   "def test_plain():\n    assert 1 == 1\n")
+        self.start = self.commit()
+        git(self.tmp, "checkout", "-q", "-b", "int/g1")
+
+    def write(self, path, text):
+        full = os.path.join(self.tmp, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as fh:
+            fh.write(text)
+
+    def commit(self):
+        git(self.tmp, "add", "-A")
+        git(self.tmp, "commit", "-q", "-m", "c")
+        return git(self.tmp, "rev-parse", "HEAD")
+
+    def refuse(self, cfg=None, members=None, declared=None):
+        reports = []
+        snap = type("S", (), {"groups": {"g1": {"id": "g1", "members": ["1"]}}, "tickets": {}})()
+        pool = type("P", (), {
+            "report": lambda _self, kind, ref, text, **kw: reports.append((kind, ref, text, kw)),
+            "snapshot": lambda _self: snap,
+        })()
+        members = members if members is not None else [{"id": "1", "acceptance": ["new behaviour"]}]
+        ok = self.fixer.refuse_test_changes(pool, self.g, "g1", "int/g1", 1, self.start, "main",
+                                            cfg=cfg, members=members, declared=declared, member_ids=["1"])
+        self.assertTrue(ok)
+        self.assertEqual(len(reports), 1)
+        return reports[0]
+
+    def test_checklist_includes_claim_diff_flags_hard_block_and_options(self):
+        self.write("tests/test_a.py",
+                   "class T9Acceptance:\n    def test_ok(self):\n        self.assertIn(1, [1, 2])\n\n"
+                   "def test_plain():\n    assert 1 == 1\n")
+        self.write("cfg/secret.py", "TOKEN = 'x'\n")
+        self.commit()
+        cfg = type("C", (), {"raw": {}, "hard_paths": ("cfg/",), "hard_patterns": ()})()
+        declared = [{"path": "tests/test_a.py::T9Acceptance", "ticket": "1",
+                     "acceptance": "other item not on ticket"}]
+        kind, ref, text, kw = self.refuse(cfg=cfg, declared=declared)
+        self.assertEqual((kind, ref), ("decision", "g1"))
+        self.assertIn("hard_block: path cfg/secret.py", text)
+        self.assertIn("Review checklist (1 refused unit(s)):", text)
+        self.assertIn('claim: #1 "other item not on ticket"', text)
+        self.assertIn("flags: loosens matcher", text)
+        self.assertIn("grant: actl tickets ready g1 --allow-test tests/test_a.py::T9Acceptance", text)
+        self.assertIn("-        self.assertEqual(1, 1)", text)
+        self.assertIn("+        self.assertIn(1, [1, 2])", text)
+        self.assertEqual([o["action"] for o in kw["options"]], ["group-ready", "group-cancel", "ack"])
+        self.assertIn("actl tickets ready g1 --allow-test tests/test_a.py::T9Acceptance", kw["options"][2]["consequence"])
+        self.assertEqual(self.pages.problems("g1", kw), [])
+
+    def test_checklist_detects_deletes_skips_and_none_claimed(self):
+        self.write("tests/test_a.py",
+                   "class T9Acceptance:\n    def test_ok(self):\n        self.assertEqual(1, 1)\n\n"
+                   "@unittest.skip('later')\ndef test_plain():\n    pass\n")
+        self.commit()
+        _, _, text, _ = self.refuse()
+        self.assertIn("hard_block: none", text)
+        self.assertIn("claim: none claimed", text)
+        self.assertIn("deletes assertion (1 removed vs 0 added)", text)
+        self.assertIn("skips test", text)
+
+    def test_checklist_flags_not_detected_when_neutral_and_caps_large_diff(self):
+        extra = "\n".join("    x%d = %d" % (i, i) for i in range(25))
+        self.write("tests/test_a.py",
+                   "class T9Acceptance:\n    def test_ok(self):\n        self.assertEqual(1, 1)\n\n"
+                   "def test_plain():\n%s\n    assert 1 == 1\n" % extra)
+        self.commit()
+        _, _, text, _ = self.refuse()
+        self.assertIn("flags: not detected", text)
+        self.assertIn("... (truncated)", text)
 
 class RedefinedTestUpdates(LoopCase):
     """Issue #58: ticket #1's acceptance redefines a label an old test (tests/expect_label.txt, a
