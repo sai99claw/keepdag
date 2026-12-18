@@ -1082,3 +1082,8 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 
 ## 2026-12-18 D-157:#101(直接改)
 - main 含 #101;#101 已結。驗證者寫入邊界先講，越界擋在紅色檢查前且不扣真回合。D-157 第 3 點是主線自己的取捨，使用者可推翻。
+
+## 2026-12-18 D-158:自家流程直接改;測試對應表縮小
+- 使用者授權:KeepDAG 自己的改動與流程直接改，不開票、不問。
+- `board/config.json` 拿掉 `devloop/*`、`tests_devloop/*` 兩列：新測試模組不用再加進 map(舊的 syncmap 步驟作廢)。
+- 沒有待使用者決定的事。worker 額度:codex 到 12-24 04:08、agy-jp 約到 12-23。

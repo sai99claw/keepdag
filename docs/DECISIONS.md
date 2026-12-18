@@ -895,3 +895,10 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 2. issuer 在紅色檢查與合併前擋下越界的 cases 分支(改到 `updates_tests` 路徑，或改到他票驗收測試的定義),一行回饋只給驗證者，算免費 `red_check` 回合，保留 worker 的成果;cases 分支合併進 t/N 失敗算免費 `merge` 回合。
 3. 主線取捨(未問使用者，可推翻):issue 要求「含有他票 `T<n>Acceptance` 的檔案」一律不可寫，但 D-115 要求測試放進既有模組，KeepDAG 自己 179 個驗收測試分在 50 個模組，照字面會逼驗證者幾乎每次開新檔。所以硬擋只擋「改他票的驗收測試」,「只屬於另一張票的檔」只寫在提示詞。
 4. 實測：新測試 4 條改前紅、改後綠;全套只紅 `test_regression_fixer…test_a_verifier_case_file_is_refused_even_when_declared_or_listed`,原因是它把驗證者自己的驗收檔列進 `updates_tests`,新規則下驗證者被擋、走不到 fixer。改成迴圈測試只測「申報」,「列進 updates_tests 仍被擋」移到單元測試;該模組重跑 233 條全綠。
+
+## D-158(2026-12-18)KeepDAG 自己的開發流程直接改;測試對應表不再一改全跑
+使用者原話:「講中文 你需要我決定什麼 ，我們這邊的開發流程你可以直接改 不用跟跟隨keepdag」。
+1. 之後 KeepDAG 自己的改動與開發流程設定，主線直接改(worker 在 worktree、主線審、跑一次全套、fast-forward main),不開票、不拿自家流程設定問使用者。
+2. 實測：自家 `tests.unittest.map` 的 `devloop/*` 與 `tests_devloop/*` 兩列都列全部 88 個模組(2026-12-01 8aedcc14 加的，沒寫理由),任何一個檔都選到整套：票的合併前單元測試等於跑全套,#95 的 selected run 再跑一次直到 300 s 被切。
+3. 拿掉這兩列：測試檔只選自己的模組，`devloop/` 原始碼不對應(selected run 不選;affected run 照舊用 grep 找)。全套只在組的回歸測試跑。D-155 第 3 點就此了結。
+4. 實測:bd0713fe 全套綠(adapter full rc 0,`tests/` OK)。之前「map 要列出每個 tests_devloop 模組」的同步步驟不再需要。
