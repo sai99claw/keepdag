@@ -3744,6 +3744,102 @@ class VerifierTestUpdates(LoopCase):
             self.assertIn(words, text)
 
 
+class VerifierOwnershipAndMerge(LoopCase):
+    """#101: verifier prompt boundary, ownership gate before red_check/merge, and free rounds."""
+
+    def setUp(self):
+        super().setUp()
+        for name in [k for k in self.env if k.startswith("DEVLOOP_")]:
+            del self.env[k]
+        os.makedirs(os.path.join(self.proj, "tests"))
+        with open(os.path.join(self.proj, "tests", "test_old.py"), "w") as fh:
+            fh.write("OLD = 1\n")
+        with open(os.path.join(self.proj, "tests", "test_shared.py"), "w") as fh:
+            fh.write("import unittest\n\n\nclass T99Acceptance(unittest.TestCase):\n"
+                     "    def test_other(self):\n        self.assertTrue(True)\n")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-qm", "seed tests")
+
+    def _verifier_prompt(self, r=1):
+        with open(os.path.join(self.tmp, "wt", "runs", "1", "r%d-verifier" % r, "prompt.md")) as fh:
+            return " ".join(fh.read().split())
+
+    def _round_two_feedback(self, role="verifier"):
+        with open(os.path.join(self.tmp, "wt", "runs", "1", "r2-%s" % role, "prompt.md")) as fh:
+            text = fh.read()
+        start = text.index("## Feedback from earlier rounds") + len("## Feedback from earlier rounds")
+        end = text.index("## What earlier agents learned", start)
+        return [line for line in text[start:end].splitlines() if line.strip()]
+
+    def test_verifier_prompt_lists_updates_tests_and_none_without_them(self):
+        self.add(1, updates_tests=[{"path": "tests/test_old.py", "acceptance": "a", "old": "OLD"},
+                                    {"path": "tests/golden/", "acceptance": "a", "old": "OLD"}])
+        self.plan(verifier={"1": ["ok"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        prompt = self._verifier_prompt()
+        self.assertIn("tests/test_old.py, tests/golden/", prompt)
+        self.assertIn("T<n>Acceptance", prompt)
+
+        self.add(2)
+        self.plan(verifier={"2": ["ok"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        with open(os.path.join(self.tmp, "wt", "runs", "2", "r1-verifier", "prompt.md")) as fh:
+            prompt2 = " ".join(fh.read().split())
+        self.assertIn("**`updates_tests` paths (worker-owned; do not edit, create, or delete):** none", prompt2)
+
+    def test_changing_updates_tests_is_refused_free_without_rerunning_worker(self):
+        self.config(max_rounds=1)
+        self.add(1, updates_tests=[{"path": "tests/test_old.py", "acceptance": "a", "old": "OLD"}])
+        self.plan(verifier={"1": ["touch_owned", "revert_owned"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        self.assertEqual((t["state"], t["round"]), ("landed", 2), t)
+        fed = [(h.get("round"), h.get("free")) for h in t["history"] if h["event"] == "feedback"]
+        self.assertEqual(fed, [(1, "red_check")])
+        self.assertTrue(any(h["event"] == "verifier changes refused" and h["paths"] == ["tests/test_old.py"]
+                            for h in t["history"]), t["history"])
+        lines = self._round_two_feedback("verifier")
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("tests/test_old.py", lines[0])
+        self.assertIn("updates_tests", lines[0])
+        roles = [(c["role"], c["round"]) for c in t["cost"]]
+        self.assertEqual(roles, [("worker", 1), ("verifier", 1), ("verifier", 2)])
+
+    def test_changing_other_ticket_case_refused_but_adding_own_to_shared_allowed(self):
+        self.config(max_rounds=1)
+        self.add(1)
+        self.plan(verifier={"1": ["touch_other_case", "add_own_to_shared"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        self.assertEqual((t["state"], t["round"]), ("landed", 2), t)
+        fed = [(h.get("round"), h.get("free")) for h in t["history"] if h["event"] == "feedback"]
+        self.assertEqual(fed, [(1, "red_check")])
+        self.assertTrue(any(h["event"] == "verifier changes refused"
+                            and h["paths"] == ["tests/test_shared.py::T99Acceptance"]
+                            for h in t["history"]), t["history"])
+        lines = self._round_two_feedback("verifier")
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("tests/test_shared.py::T99Acceptance", lines[0])
+        self.assertIn("T1Acceptance", git(self.proj, "show", "main:tests/test_shared.py"))
+
+    def test_cases_merge_conflict_is_a_free_merge_round(self):
+        self.config(max_rounds=1)
+        self.add(1)
+        self.plan(worker={"1": ["conflict_cases", "resolve_cases"]}, verifier={"1": ["ok"]})
+        res = self.controller()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        t = self.snap().ticket("1")
+        self.assertEqual((t["state"], t["round"]), ("landed", 2), t)
+        fed = [(h.get("round"), h.get("free")) for h in t["history"] if h["event"] == "feedback"]
+        self.assertEqual(fed, [(1, "merge")])
+        lines = self._round_two_feedback("worker")
+        self.assertIn("merging the verifier's branch t/1-cases into t/1 failed", "\n".join(lines))
+
+
 class RebaseConflictUnits(LoopCase):
     """Issuer.rebase_round (D-098, #138) when a replay fails: a conflict restarts the branch at
     its start point and keeps its old head; any other failure is an environment stop."""

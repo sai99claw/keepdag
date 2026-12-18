@@ -826,6 +826,8 @@ class Issuer:
                     return self.revised_mid_round([], costs), costs
                 problems.append(text)
             elif refused:
+                if getattr(self, "_ownership_refused", False) and not problems and not getattr(self, "_free", None):
+                    self._free = "red_check"
                 problems.append(refused)
             else:
                 updates, update_ids, problem = self.verifier_test_updates(vh)
@@ -858,6 +860,7 @@ class Issuer:
         if cases.get("branch") and not g.is_ancestor(cases["branch"], "HEAD"):
             ok, why = g.merge(cases["branch"])
             if not ok:
+                self._free = "merge"
                 return ("merging the verifier's branch %s into %s failed (%s); merge it "
                         "yourself and resolve" % (cases["branch"], self.branch, why)), costs
         if r >= 2 and had_cases and cases.get("branch") and not cases_thrown_out(self.ticket()):
@@ -894,19 +897,40 @@ class Issuer:
 
     def cases_problem(self, vh):
         """What is wrong with the verifier's cases hand-in `vh` before its red check, or None. A
-        branch that changes files that are not tests is refused with one event."""
+        branch that changes non-test files, worker-owned `updates_tests` paths, or another ticket's
+        acceptance cases is refused with one event."""
+        self._ownership_refused = False
         if vh.kind != "cases" or not vh.result.get("run"):
             return "verifier hand-in has no \"run\" list of case ids"
         if self.repo.out("rev-list", "--count", "%s..%s" % (self.target, self.cases_branch)) == "0":
             return "verifier committed nothing on %s" % self.cases_branch
         bad = self.verifier_non_tests()
-        if not bad:
+        if bad:
+            self.save(lambda x: event(x, "verifier changes refused", paths=bad[:20]),
+                      "verifier changed non-test files")
+            return ("verifier: %s changes files that are not tests: %s; the verifier writes only test files "
+                    "(acceptance cases and what they need under the test folders): put these back as they "
+                    "are on %s" % (self.cases_branch, ", ".join(bad[:10]), self.target))
+        owned = self.verifier_owned_tests()
+        other = self.verifier_other_cases()
+        if not owned and not other:
             return None
-        self.save(lambda x: event(x, "verifier changes refused", paths=bad[:20]),
-                  "verifier changed non-test files")
-        return ("verifier: %s changes files that are not tests: %s; the verifier writes only test files "
-                "(acceptance cases and what they need under the test folders): put these back as they "
-                "are on %s" % (self.cases_branch, ", ".join(bad[:10]), self.target))
+        self._ownership_refused = True
+        refused = owned + other
+        self.save(lambda x: event(x, "verifier changes refused", paths=refused[:20]),
+                  "verifier changed worker-owned tests or other tickets' cases")
+        if owned and other:
+            return ("verifier: %s changes worker-owned updates_tests (%s) and another ticket's "
+                    "acceptance cases (%s); leave updates_tests to the worker and never change another "
+                    "ticket's T<n>Acceptance cases: put these back as they are on %s"
+                    % (self.cases_branch, ", ".join(owned[:10]), ", ".join(other[:10]), self.target))
+        if owned:
+            return ("verifier: %s changes worker-owned updates_tests (%s); leave updates_tests to "
+                    "the worker: put these back as they are on %s"
+                    % (self.cases_branch, ", ".join(owned[:10]), self.target))
+        return ("verifier: %s changes another ticket's acceptance cases (%s); never change another "
+                "ticket's T<n>Acceptance cases: put these back as they are on %s"
+                % (self.cases_branch, ", ".join(other[:10]), self.target))
 
     def verifier_test_updates(self, vh):
         """Validate the verifier hand-in's `test_updates` and map their paths to test ids via
@@ -1286,6 +1310,30 @@ class Issuer:
         out = self.repo.out("diff", "--name-only", "%s...%s" % (self.target, self.cases_branch))
         roots = test_roots(self.cfg)
         return sorted(p for p in out.splitlines() if p and not is_test_path(p, roots))
+
+    def verifier_owned_tests(self):
+        """The paths the verifier's branch changed since it left the target that are covered by an
+        `updates_tests` entry of this ticket (`core.cases.entry_covers`), sorted."""
+        owned = self.ticket().get("updates_tests") or []
+        if not owned:
+            return []
+        out = self.repo.out("diff", "--name-only", "%s...%s" % (self.target, self.cases_branch))
+        return sorted(p for p in out.splitlines() if p and any(entry_covers(e, p) for e in owned))
+
+    def verifier_other_cases(self):
+        """`path::name` for every other ticket's `T<n>Acceptance` definition in `.py` files whose
+        AST changed between the merge base and `cases_branch`, sorted."""
+        res = self.repo.run("merge-base", self.target, self.cases_branch, check=False)
+        if not res.ok or not res.out.strip():
+            return []
+        base, head = res.out.strip(), self.repo.sha(self.cases_branch)
+        if not head:
+            return []
+        own = case_mark(self.id)
+        before = case_definitions(self.repo, base, "Acceptance")
+        after = case_definitions(self.repo, head, "Acceptance")
+        return ["%s::%s" % (path, name) for path, name in changed_definitions(before, after)
+                if name is not None and CASE_RE.search(name) and own not in name]
 
     def reviewer_changes(self, g, reviewed, r, loose=()):
         """The reviewer only reads: when its run left the ticket worktree on another commit, with
@@ -2299,6 +2347,7 @@ class Issuer:
                    "test can check, and leave the look and feel to the user." if t.get("verify") == "manual" else "")),
             "memory": agents.MEMORY_MARK,
             "project_memory": memory.project_path(self.cfg),
+            "updates_tests": _updates_tests_text(t),
         }
         left = self.left()
         timeout = min(self.cfg.agent_timeout_seconds, left)
@@ -2765,6 +2814,12 @@ def rounds_text(t):
                 ", %d red check rejection" % c if c else "",
                 ", %d unfinished test run" % f if f else "",
                 "\n".join((t.get("feedback") or [])[-1:])))
+
+
+def _updates_tests_text(t):
+    """Comma-separated off-limits updates_tests paths (entry_covers form), or 'none'."""
+    paths = list(dict.fromkeys(p for p in (grant_ref(e)[0] for e in (t.get("updates_tests") or [])) if p))
+    return ", ".join(paths) if paths else "none"
 
 
 def complexity(t):

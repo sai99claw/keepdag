@@ -36,6 +36,11 @@ with the project's test helpers, call them as listed there instead of reading th
 <<devloop:test-guide>>
 ## How to work
 
+Before you write anything, note what you must not change at all:
+- **`updates_tests` paths (worker-owned; do not edit, create, or delete):** {updates_tests}
+  (A path ending in `/` is a folder: everything under it is off-limits.) Leave those tests to the worker — never put your cases in them and never include them in `test_updates`.
+- **Other tickets' acceptance cases:** never edit or delete another ticket's `T<n>Acceptance` class or function, and do not put your cases into a file that holds only one other ticket's acceptance cases (that ticket's own case file). Adding a new `{case_mark}` class of your own to an existing test module for the behaviour (even if that module also holds other tickets' cases) is fine.
+
 1. For each acceptance item (unless the test_plan gives it to the implementer), write a case that
    asserts it. Put cases in the existing test modules of the test layer that covers the change, next to the code they cover - never one new file per ticket.
    Name every case with **{case_mark}**: the mark must appear in the id of every acceptance
@@ -54,7 +59,7 @@ with the project's test helpers, call them as listed there instead of reading th
    requirement; find elements by role, label or visible text, not by CSS class or DOM id unless
    the item names that id; and keep a negative check to the place the ticket is about ("the
    dialog shows no X"), never "X appears nowhere in the project".
-   Search the existing tests for assertions of the behaviour the ticket changes, using the old values, selectors, strings and files named by its acceptance and outline. For each old test, update it on this branch, never looser than the acceptance item, and declare `"test_updates": [{{"path": "<file>[::<test>]", "acceptance": "<the acceptance item, copied as written, that redefines it>", "old": "<old value>"}}]`; or keep it and declare `"tests_kept": [{{"path": "<file>[::<test>]", "why": "<why the old case still holds>"}}]`. When the ticket already lists a test in `updates_tests`, leave those tests to the worker so two agents do not edit them.
+   Search the existing tests for assertions of the behaviour the ticket changes, using the old values, selectors, strings and files named by its acceptance and outline. For each old test, update it on this branch, never looser than the acceptance item, and declare `"test_updates": [{{"path": "<file>[::<test>]", "acceptance": "<the acceptance item, copied as written, that redefines it>", "old": "<old value>"}}]`; or keep it and declare `"tests_kept": [{{"path": "<file>[::<test>]", "why": "<why the old case still holds>"}}]`. Skip any path listed in `updates_tests` above — leave those tests to the worker so two agents do not edit them.
    Follow the project's e2e timing rules. When its test guide has none: use no fixed sleeps, wait for the final state rather than a loading placeholder, and poll with a deadline through one shared helper.
 2. Run your cases here, on the code before the ticket: each case must fail by its assertion
    (not by an import error or a missing name - assert that a symbol exists first if needed).

@@ -70,7 +70,7 @@ if action == "nothing":
 
 if role == "worker":
     branch = "t/%s-cases" % ticket
-    if git("rev-parse", "--verify", "--quiet", branch, check=False).returncode == 0:
+    if action != "conflict_cases" and git("rev-parse", "--verify", "--quiet", branch, check=False).returncode == 0:
         git("merge", "--no-edit", branch, check=False)
     if action == "blocked":
         hand({"kind": "blocked", "text": "need the user"})
@@ -114,6 +114,11 @@ if role == "worker":
         text = open(path).read()
         open(path, "w").write(text + "\n\nclass T%sAcceptance(unittest.TestCase):\n"
                               "    def test_it(self):\n        pass\n" % ticket)
+    if action == "conflict_cases":
+        os.makedirs("cases", exist_ok=True)
+        open("cases/case_%s.txt" % ticket, "w").write("worker-conflict\n")
+    if action == "resolve_cases":
+        git("checkout", "--theirs", "cases/case_%s.txt" % ticket, check=False)
     if action == "red":
         open("red.txt", "w").write("x")
     if action == "unred" and os.path.exists("red.txt"):   # #51: a ticket that fixes what a member broke
@@ -218,6 +223,18 @@ elif role == "verifier":
         open("cases/case_%s.txt" % ticket, "w").write("case")
         if action == "touch_src":   # review item 21: the verifier also changes a file that is no test
             open("app_verifier.txt", "w").write("not a test")
+        if action == "touch_owned":
+            open("tests/test_old.py", "a").write("# verifier touched owned\n")
+        if action == "revert_owned":
+            git("checkout", "HEAD~1", "--", "tests/test_old.py")
+        if action == "touch_other_case":
+            text = open("tests/test_shared.py").read().replace("self.assertTrue(True)", "self.assertTrue(1)")
+            open("tests/test_shared.py", "w").write(text)
+        if action == "add_own_to_shared":
+            git("checkout", "HEAD~1", "--", "tests/test_shared.py", check=False)
+            with open("tests/test_shared.py", "a") as fh:
+                fh.write("\n\nclass T%sAcceptance(unittest.TestCase):\n"
+                         "    def test_own(self):\n        self.assertTrue(True)\n" % ticket)
         for kind in ("weak", "error", "unnamed", "skip", "xfail"):   # #166: skip, xfail
             marker = "cases/case_%s.%s" % (ticket, kind)
             if action == kind:

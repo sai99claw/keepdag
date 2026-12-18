@@ -2105,7 +2105,14 @@ Platform notes:
 - The verifier also searches for existing tests that assert behaviour the ticket changes. It either
   keeps each one with a reason, or updates it on the cases branch and declares its path, old value
   and the acceptance item that redefines it in `test_updates`; tests already named by the opener's
-  `updates_tests` stay with the worker. The issuer maps updated paths through `tests.select`, adds
+  `updates_tests` are listed in the verifier's prompt as off-limits (using `entry_covers` semantics
+  for files and `/` folders) and stay with the worker. The verifier also never edits another
+  ticket's `T<n>Acceptance` cases or puts its cases into another ticket's own case file (adding a
+  new class to a shared module is fine). Before the red check and before any merge, `cases_problem`
+  refuses a cases branch that changes an `updates_tests` path or another ticket's `T<n>Acceptance`
+  definition (`case_definitions`) with one `verifier changes refused` event, one feedback line to
+  the verifier only, and a free `red_check` round (keeping the worker's work); a failed merge of
+  `t/<N>-cases` into `t/<N>` is a free `merge` round (#101). The issuer maps updated paths through `tests.select`, adds
   those ids to the red check and the ticket's case gate, and records the declarations under
   `cases.test_updates`. Each selected updated test must fail on old code and pass on the ticket
   branch. Because the update came from the cases branch it is not an undeclared worker test edit;
