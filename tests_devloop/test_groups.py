@@ -1,7 +1,6 @@
 """integration groups: membership, ready / cancel of a group, rulings on a group"""
 
 import calendar
-import glob
 import html
 import io
 import json
@@ -1399,22 +1398,28 @@ class DagEditUnits(LoopCase):
         self.assertEqual(res.stdout.strip().splitlines()[-1], "chain: g2, g1")
         self.assertEqual(self.snap().tickets["1"]["history"][-1]["by"], "main-session")
 
-    def test_item9_test_map(self):
-        with open(os.path.join(HOME, "board", "config.json")) as fh:
-            rows = json.load(fh)["tests"]["unittest"]["map"]
-        chained = [r for r in rows if "test_chain" in r["ids"]]
-        self.assertTrue(any(r["match"] == "devloop/*" for r in chained))
-        self.assertTrue(any(r["match"] == "tests_devloop/*" for r in chained))
-        for r in chained:
-            self.assertIn("test_dag_edit", r["ids"], r["match"])
+    def _select_branch(self, path):
+        env = dict(os.environ, KEEPDAG_ROOT=HOME, KEEPDAG_CODE_ROOT=HOME)
+        return subprocess.run(
+            [sys.executable, os.path.join(HOME, "scripts", "adapter-unittest.py"), "select", "--mode", "branch"],
+            input=path + "\n", cwd=HOME, env=env, capture_output=True, text=True, timeout=30,
+        )
 
-    def test_a_devloop_change_selects_every_devloop_test_module(self):
+    def test_devloop_test_file_selects_own_module(self):
+        for path, expected in (("tests_devloop/test_issuer.py", ["test_issuer"]),
+                               ("tests_devloop/test_groups.py", ["test_groups"])):
+            res = self._select_branch(path)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout.splitlines(), expected)
+
+    def test_devloop_source_file_is_unmapped(self):
         with open(os.path.join(HOME, "board", "config.json")) as fh:
-            rows = json.load(fh)["tests"]["unittest"]["map"]
-        modules = sorted(os.path.basename(f)[:-3] for f in glob.glob(os.path.join(HOME, "tests_devloop", "test_*.py")))
-        for match in ("devloop/*", "tests_devloop/*"):
-            row = next(r for r in rows if r["match"] == match)
-            self.assertEqual(sorted(row["ids"]), modules, match)
+            matches = [r["match"] for r in json.load(fh)["tests"]["unittest"]["map"]]
+        self.assertNotIn("devloop/*", matches)
+        self.assertNotIn("tests_devloop/*", matches)
+        res = self._select_branch("devloop/ticket_issuer.py")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.splitlines(), ["unmapped devloop/ticket_issuer.py"])
 
 class ChainGateUnits(LoopCase):
     """#117 acceptance 2, 6, 7, 8 (the implementer's): what the controller starts for a group in
