@@ -1087,3 +1087,9 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 使用者授權:KeepDAG 自己的改動與流程直接改，不開票、不問。
 - `board/config.json` 拿掉 `devloop/*`、`tests_devloop/*` 兩列：新測試模組不用再加進 map(舊的 syncmap 步驟作廢)。
 - 沒有待使用者決定的事。worker 額度:codex 到 12-24 04:08、agy-jp 約到 12-23。
+
+## 2026-12-19 D-159:ponytail 規則進 worker / fixer 提示詞(直接改)
+- worker 與 fixer 提示詞多了「先重用、標準庫、既有套件，最後才寫最少的程式」與不可省清單;出處註在 README 角色表下。
+- Context Mode 不裝、不搬(D-159 第 3 點)。使用者的好 repo 清單在 `~/ai_workspace/good-repos.md`。
+- agy 模型名去掉「4」:`Gemini Hydrogen (Medium)`、`Gemini Carbon (High)`;使用者全域 CLAUDE.md 與 local-subagents skill 還寫舊名。
+- worker 額度:codex 到 12-24 04:08、agy-jp 約到 12-23。沒有待使用者決定的事。

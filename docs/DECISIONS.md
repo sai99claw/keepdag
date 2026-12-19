@@ -902,3 +902,10 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 2. 實測：自家 `tests.unittest.map` 的 `devloop/*` 與 `tests_devloop/*` 兩列都列全部 88 個模組(2026-12-01 8aedcc14 加的，沒寫理由),任何一個檔都選到整套：票的合併前單元測試等於跑全套,#95 的 selected run 再跑一次直到 300 s 被切。
 3. 拿掉這兩列：測試檔只選自己的模組，`devloop/` 原始碼不對應(selected run 不選;affected run 照舊用 grep 找)。全套只在組的回歸測試跑。D-155 第 3 點就此了結。
 4. 實測:bd0713fe 全套綠(adapter full rc 0,`tests/` OK)。之前「map 要列出每個 tests_devloop 模組」的同步步驟不再需要。
+
+## D-159(2026-12-19)worker 與 fixer 提示詞吸收 ponytail「最少程式」規則
+使用者原話:「這邊還有啥事要做嗎？ Context Mode Ponytail 這2個repo 我感覺不錯 能吸收它們嗎？」;主線建議吸收 ponytail、Context Mode 只借做法後，使用者:「把你建議吸收的吸收 直接做」。
+1. `worker.md` 第 1 步、`fixer.md`「Make the tests…」段加規則：寫新程式前依序停在第一個成立的——驗收不需要(不寫)、專案已有(重用)、標準庫、專案已有的套件(不新增套件)、一個運算式或幾行——最後才寫最少的程式。為了變小也不可省：信任邊界的輸入驗證、防資料遺失的錯誤處理、安全檢查、無障礙。worker 留的捷徑加 `shortcut:` 註解。改寫自 ponytail(MIT,https://github.com/DietrichGebert/ponytail),README 角色表下註明出處;不搬原文。
+2. 效果是推論：ponytail 自家基準(不給 shell、只量寫出來的碼)行數 -53%、成本 -26%、隱藏檢查 87/90 對 86/90;KeepDAG 上沒量過。之後可比對 `actl tickets usage` 的每票 token 與 diff 大小。
+3. Context Mode 不吸收程式也不安裝：ELv2、需 Node 24;它的 hook 掛在使用者層級，會攔到 KeepDAG 起的 `claude -p` worker。KeepDAG 已有 #71 的 `large_read_bytes`、`bash_max_output`。
+4. 實測：新測試 `test_request_usage…test_worker_and_fixer_write_the_least_code` 改前紅、改後綠;agy-franksai 做，主線審 diff 並驗證。agy 的模型名已改成 `Gemini Hydrogen (Medium)`(去掉「4」,舊名回 invalid model selection)。
