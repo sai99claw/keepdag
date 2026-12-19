@@ -48,7 +48,10 @@ never generated files (caches, build output); a generated file already committed
 may be removed with `git rm --cached` and ignored. Run the failing tests with: {test_cmd}
 Run tests only with that command, never with another test runner or the project's own test scripts. When it prints machine busy it ran nothing: do not wait for it or retry it in a loop; go on, and name in your hand-in the checks that were not measured (machine busy).
 
-Make the tests that passed before and fail now pass again, by fixing the code. Do not change any
+Make the tests that passed before and fail now pass again, by fixing the code. Fix with the
+least code - reuse what the branch or the project already has before writing new code, add no
+new dependency, and never cut input validation at a trust boundary, error handling that keeps
+data from being lost, security checks or accessibility to turn a test green. Do not change any
 acceptance case (a verifier's case carries its ticket's case mark, `case_mark` above,
 `T<id>Acceptance`) and no test, except two kinds. First, an old test that asserts a behaviour (an
 order, a format, a name, a count) that an acceptance item of a ticket above explicitly redefines.

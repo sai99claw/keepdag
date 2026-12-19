@@ -94,6 +94,26 @@ class CreatorRuleAndCap(HomeInTmp):
                       "never \"X appears nowhere in the project\""):
             self.assertIn(words, text)
 
+    def test_worker_and_fixer_write_the_least_code(self):
+        worker = " ".join(self.read(os.path.join(LOOP, "prompts", "worker.md")).split())
+        for words in ("standard library",
+                      "a dependency the project already has",
+                      "never add a new dependency",
+                      "trust boundary",
+                      "data from being lost",
+                      "security checks",
+                      "accessibility",
+                      "shortcut:"):
+            self.assertIn(words, worker)
+
+        fixer = " ".join(self.read(os.path.join(LOOP, "prompts", "fixer.md")).split())
+        for words in ("add no new dependency",
+                      "trust boundary",
+                      "data from being lost",
+                      "security checks",
+                      "accessibility"):
+            self.assertIn(words, fixer)
+
     def test_readme_recommends_the_e2e_timing_rules_for_tests_guide(self):
         text = " ".join(self.read(os.path.join(LOOP, "README.md")).split())
         self.assertIn("A project guide should give its e2e timing rules", text)

@@ -1592,6 +1592,8 @@ chain instead (D-116, see Shared chain and role settings). The column below is t
 | `consolidator` | `memory_keeper.py`, started by `ticket_controller.py` in `consolidate()` | when a memory file has 5 lessons waiting, or its oldest lesson is 3 days old, at most once per 24 h per file | opus medium (no fable by default, D-116) | hand-in `memory`: the new text of one memory file and the lessons it dropped; `memory_keeper.py` writes the file |
 | `consolidator_peer` | `memory_keeper.py` | only when `unlimited_tokens` is on, to review the consolidator's draft | opus medium | hand-in `review` (agree or change, notes) kept in `memory/discussions/` |
 
+The `worker` (and `worker_simple`) and `fixer` prompts carry the least-code ladder and the never-cut list, adapted from [ponytail](https://github.com/DietrichGebert/ponytail) (MIT).
+
 ## Accounts and keys
 
 Every agy, claude and codex account devloop may run on has one folder in the accounts registry,

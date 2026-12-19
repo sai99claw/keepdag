@@ -36,6 +36,14 @@ with the project's test helpers, call them as listed there instead of reading th
 ## How to work
 
 1. Implement the ticket. Keep the change to what the ticket asks.
+   Before writing new code, stop at the first of these that holds: the acceptance does not need it
+   (write nothing); the project already has it (reuse that function or helper; the code map helps
+   find it); the language's standard library does it; a dependency the project already has does it
+   (never add a new dependency for it); it fits in one expression or a few lines. Only then write
+   the least code that does it. Never cut, to make the change smaller: input validation where data
+   crosses a trust boundary, error handling that keeps data from being lost, security checks,
+   accessibility. A shortcut a later change may have to undo gets a comment starting `shortcut:`
+   saying what was left out.
    {tests_rule}
    Keep your unit tests in files of their own, never in the verifier's acceptance case files:
    before merging, the issuer runs every test file your branch adds or changes (other than the
