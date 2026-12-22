@@ -840,8 +840,8 @@ class Wrapper(LoopCase):
         self.assertEqual(availability.score(rows, a), 0.1)
         self.assertEqual(availability.by_score([a, b], rows)[0], [1, 0])
 
+    # ---------------------------------------------------------------- a model name the CLI refuses
 
-class InvalidModelTests(Wrapper):
     def test_measured_outputs_fall_through_without_cooldown(self):
         cases = [
             ("claude", [
