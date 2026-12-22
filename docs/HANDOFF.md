@@ -1093,3 +1093,9 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - Context Mode 不裝、不搬(D-159 第 3 點)。使用者的好 repo 清單在 `~/ai_workspace/good-repos.md`。
 - agy 模型名去掉「4」:`Gemini Hydrogen (Medium)`、`Gemini Carbon (High)`;使用者全域 CLAUDE.md 與 local-subagents skill 還寫舊名。
 - worker 額度:codex 到 12-24 04:08、agy-jp 約到 12-23。沒有待使用者決定的事。
+
+## 2026-12-22 D-160:模型名失效換手、記錄實際版本(直接改)
+- 出新模型時怎麼做：`devloop/README.md`「When a new model comes out」。Claude Code 已在 2.1.354。
+- 已知未修：(1)KeepDAG 的 CI 從 12-06 起在 Linux 連續紅，最近一次是 `test_signal_group_on_zombie_group_returns_false`,python 3.8 那格另有兩條(其一是缺 bwrap);(2)`test_53_a_failing_slow…` 探測期限 1 s,約 2/10 紅。
+- 大型擴充：使用者要的是現成的 AI 總控台(看進度、看回應、下指令、給授權、app + 網頁、專案互通、多環境派工),正在比較 Paseo 與 Orca,還沒決定，什麼都沒裝。
+- 使用者不用 GitHub 付費服務。worker 額度:codex 到 12-24 04:08、agy-jp 約 12-23、agy-office 約 12-27。

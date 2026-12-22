@@ -909,3 +909,11 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 2. 效果是推論：ponytail 自家基準(不給 shell、只量寫出來的碼)行數 -53%、成本 -26%、隱藏檢查 87/90 對 86/90;KeepDAG 上沒量過。之後可比對 `actl tickets usage` 的每票 token 與 diff 大小。
 3. Context Mode 不吸收程式也不安裝：ELv2、需 Node 24;它的 hook 掛在使用者層級，會攔到 KeepDAG 起的 `claude -p` worker。KeepDAG 已有 #71 的 `large_read_bytes`、`bash_max_output`。
 4. 實測：新測試 `test_request_usage…test_worker_and_fixer_write_the_least_code` 改前紅、改後綠;agy-franksai 做，主線審 diff 並驗證。agy 的模型名已改成 `Gemini Hydrogen (Medium)`(去掉「4」,舊名回 invalid model selection)。
+
+## D-160(2026-12-22)模型名失效換下一個指令;記錄實際模型版本
+使用者原話:「現在有新模型了， keepdag 要如何處理？  使用者要怎用到新的？」;主線建議更新 CLI 並補兩個洞後，使用者:「Ok 都做」。
+1. 實測:`--model opus` 由 CLI 解讀，Claude Code 2.1.349 是 `claude-opus-5-5`,2.1.354 是 `claude-opus-5-6`(sonnet 同時變 5.6)。已 `claude update` 到 2.1.354。設定維持別名，不寫死版本(模型記憶與 `model_tiers` 以別名為鍵)。
+2. CLI 拒絕模型名(claude、agy 的實測字句;codex 沒量到，不猜):跳過、換鏈上下一個指令，不寫冷卻檔，發一張 env 頁 `model-<冷卻鍵>`。鏈上其他指令只是在等額度時照舊等;全都不能跑時票停成 env,不耗回合(worker、驗證者、覆核)。fixer、merger、開題者走各自原本的失敗路徑。
+3. claude 的 cost 列多 `models_used`,看板顯示成 `opus (claude-opus-5-6)`;`model` 欄不變。
+4. 實測：新測試改前紅、改後綠;用真的 claude 跑「不存在的名稱 → opus」成功交件。全套 3608 綠 3 紅:`test_53_a_failing_slow…`(兩份，第二份是重複繼承，已拿掉)單獨跑在分支與 main 各 10 次都紅 2 次(探測期限 1 s);`RedCheck…without_the_ticket_mark` 是角色順序，單獨 10 次全綠。三條都與本次改動無關，沒有修。
+5. 使用者:「GitHub 不要付款 我沒打算用他的服務」:之後的規劃不依賴 GitHub Actions。
