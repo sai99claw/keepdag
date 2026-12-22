@@ -246,7 +246,7 @@ Roles: `creator` (the opener), `worker`, `worker_simple`, `verifier`, `verifier_
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
 | `devloop.agents` | object | `{"default": [<one claude command on opus>]}` | Agent chains. `default` is the shared chain every role runs; `devloop.agents.<role>` gives one role its own chain, run exactly as written. |
-| `devloop.agents.default` | chain | one claude command, `--model opus` | A command (list of strings), or a list of commands, `{"rotate": [...]}` tiers and accounts entries `{"accounts": ["claude/*", ...], "model": ..., "effort": ...}`. Every command must name its model. |
+| `devloop.agents.default` | chain | one claude command, `--model opus` | A command (list of strings), or a list of commands, `{"rotate": [...]}` tiers and accounts entries `{"accounts": ["claude/*", ...], "model": ..., "effort": ...}`. Every command must name its model. See [When a new model comes out](../devloop/README.md#when-a-new-model-comes-out). |
 | `devloop.roles` | object | creator `xhigh`, every other role `medium`; `worker_simple` and `verifier_simple` `"model": "sonnet"` | Per role: `{"effort": "low"\|"medium"\|"high"\|"xhigh"\|"max"}`, plus `"model"` (or null) for the two simple roles. Shapes the shared chain only. |
 | `devloop.revise_effort` | string? | `"medium"` | Effort of the opener when it revises a ticket (`actl new --revise`); null = the chain's own. |
 | `devloop.model_tiers` | list | `["fable", "opus", "sonnet", "haiku"]` | Model ladder, highest first: a run's subagents get the model one below its own. |

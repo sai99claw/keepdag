@@ -761,6 +761,8 @@ class Issuer:
             if h.too_large is not None:      # D-147: its adapter refused the prompt; nothing else takes it
                 self.prompt_stuck(h.role, h.too_large)
             costs.append(h.cost)
+            if h.bad_model:
+                raise Stuck("env", h.why)
             if h.stopped:
                 return self.revised_mid_round([work, ver], costs), costs
             memory.collect(self.pool, h, "#%s r%d %s" % (self.id, r, h.role))
@@ -882,6 +884,8 @@ class Issuer:
             if rh.too_large is not None:         # D-147
                 self.prompt_stuck("reviewer", rh.too_large)
             costs.append(rh.cost)
+            if rh.bad_model:
+                raise Stuck("env", rh.why)
             self.pending = []
             touched = self.reviewer_changes(g, reviewed, r, loose)
             if rh.stopped:

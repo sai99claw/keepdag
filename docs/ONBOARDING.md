@@ -79,4 +79,4 @@ actl doctor --rehearse  # 在全新的 worktree 裡試跑測試
 actl tickets init       # 建票庫與本地記憶
 ```
 
-每個步驟的細節、要注意什麼，照 [QUICKSTART-AGENT.md](QUICKSTART-AGENT.md);每個設定鍵(型別、預設值、作用)在 [CONFIG.md](CONFIG.md);指令與流程的完整說明在 [devloop/README.md](../devloop/README.md)。
+每個步驟的細節、要注意什麼，照 [QUICKSTART-AGENT.md](QUICKSTART-AGENT.md);每個設定鍵(型別、預設值、作用)在 [CONFIG.md](CONFIG.md);新模型出來時怎麼更新在 [When a new model comes out](../devloop/README.md#when-a-new-model-comes-out);指令與流程的完整說明在 [devloop/README.md](../devloop/README.md)。

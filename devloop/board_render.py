@@ -560,7 +560,7 @@ def render_timeline(history, rows, t=None):
                 if text:
                     parts.append("<q>%s</q>" % e(text))
         else:
-            parts = ["<b>%s</b>" % e(item.get("role") or UNKNOWN), e(item.get("model") or UNKNOWN),
+            parts = ["<b>%s</b>" % e(item.get("role") or UNKNOWN), e(cost_value(item, "model")),
                      e(seconds_text(item.get("seconds"))), e(item.get("outcome") or UNKNOWN)]
         out.append('<li data-kind="%s" data-at="%s"><time>%s</time> %s</li>' % (
             e(kind), e(at or ""), e(at or UNKNOWN), " · ".join(parts)))

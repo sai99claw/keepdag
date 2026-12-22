@@ -84,8 +84,17 @@ instead. A caller that passes `quota_waits_only` (memory_keeper, #49) waits on a
 only while one of its records is a quota record: a chain parked only by no_credit or needs_login
 records is not waited (re-running nothing) and finish() raises LongWait with `until` None.
 
+A run that fails the same way with a MODEL_SIGNS phrase instead (checked after login, credit and
+quota) has an invalid or unavailable model: nothing is written to the cooldown file, the first
+such failure sends one env page "model-<cooldown key>" (closed by a hand-in of the same command
+via _close_pages), and the chain falls through with outcome MODEL_OUTCOME ("model not available")
+and a fresh clock. When no command is left, the run waits for the chain's parked commands as a
+parked chain does; with none parked it ends with a Hand (bad_model=True) whose why names every
+refused model.
+
 Cost (D-045, D-084): every run records role, model, effort, seconds, tokens (input, output, cache
-read, cache write), dollars, session id, outcome and run dir. A run that was stopped (timeout)
+read, cache write), dollars, session id, outcome and run dir (and for claude runs with modelUsage,
+"models_used": sorted keys of modelUsage). A run that was stopped (timeout)
 prints no usage; its tokens are then read from the CLI's transcript (D-076 #124). A codex log
 (`exec --json` turn.completed events) is summed, and its dollars come from devloop.prices[model]
 or stay unknown; a claude row keeps the CLI's own total_cost_usd. A run its
@@ -121,6 +130,8 @@ LOGIN_SIGNS = ("not logged in", "please run /login", "run /login", "claude auth 
                "sign in again", "log in again", "reached its time limit", "refresh token has expired",
                "no codex credentials", "run codex login")
 CREDIT_SIGNS = ("credit balance is too low", "credit balance too low")
+MODEL_SIGNS = ("issue with the selected model", "invalid model selection", "is not recognized as a known model")
+MODEL_OUTCOME = "model not available"
 NO_CREDIT_RECHECK_HOURS = 6   # default of devloop.no_credit_recheck_hours
 # issue #79: the fell_back_from outcome of a login failure the re-probe cleared (the command ran again)
 RELOGIN_OUTCOME = "login failed, re-probed ok"
@@ -139,8 +150,9 @@ class Hand:
     """What came back from one agent run."""
 
     def __init__(self, role, result, rc, timed_out, log, cost, why=None, cooling=None, stopped=False,
-                 argv=None, timing=None, too_large=None, running=None):
+                 argv=None, timing=None, too_large=None, running=None, bad_model=False):
         self.role, self.result, self.rc, self.timed_out = role, result, rc, timed_out
+        self.bad_model = bad_model
         # a timed-out run: running_text() of the processes it had started that still ran when it
         # was stopped (None = not recorded)
         self.running = running
@@ -1071,8 +1083,12 @@ class Pending:
             again = self._login_cleared() if login else None
             login = login and not again
             parked = "needs login" if login else "no credit" if credit and not out_of_quota else None
+            model_bad = (result is None and not timed_out and not login and not credit
+                         and not out_of_quota and _says_model(self.log, rc))
             if login:
                 self._park_login()
+            if model_bad:
+                self._page_model()
             if result is not None and self.chain_argv is not None:
                 cooldown.credit_ok(self.chain_argv)
                 self._close_pages()
@@ -1081,11 +1097,12 @@ class Pending:
             if again:
                 self.chain.insert(0, self.chain_argv)
                 self.popped -= 1     # the same command, at the same index of the chain
-            if (parked or out_of_quota or again) and self.chain:
+            if (parked or out_of_quota or again or model_bad) and self.chain:
                 ran = (self.argv, self.log, self.attempt_started, len(self.tried))
+                outcome = parked or again or (MODEL_OUTCOME if model_bad else "out of quota")
                 self.tried.append({"command": command_name(self.argv, True), "model": model_of(self.argv),
-                                   "outcome": parked or again or "out of quota"})
-                if out_of_quota:     # #90: its time does not count against the next command
+                                   "outcome": outcome})
+                if out_of_quota or model_bad:     # #90: its time does not count against the next command
                     self.started = time.time()
                     self.waited_before = self.waited
                 try:
@@ -1100,7 +1117,18 @@ class Pending:
                 self.argv, self.log, self.attempt_started, n = ran
                 del self.tried[n:]
                 if self.slot_why:        # or no slot came free for the next one (#35)
-                    return self._slot_hand(self._cost(result, rc, timed_out, out_of_quota, outcome=parked))
+                    return self._slot_hand(self._cost(result, rc, timed_out, out_of_quota,
+                                                      outcome=parked or (MODEL_OUTCOME if model_bad else None)))
+            if model_bad:
+                self._release()
+                cost = self._cost(result, rc, timed_out, out_of_quota, outcome=MODEL_OUTCOME)
+                now = time.time()
+                waiting = [argv for argv in self.full_chain if self._block(argv, now) is not None]
+                if waiting and self.on_quota is not None:    # another command comes back: wait for it
+                    self._wait_parked(cost, waiting)
+                    continue
+                return Hand(self.role, None, rc, False, self.log, cost, why=self._model_why(),
+                            argv=self.argv, bad_model=True)
             if (parked or out_of_quota) and self.on_quota is not None:
                 self._wait_for_quota(parked)
                 continue
@@ -1317,7 +1345,8 @@ class Pending:
         what = " ".join(str(x) for x in (self.chain_role or self.role, "ticket %s" % self.ticket if self.ticket else None,
                                          "of %s" % getattr(self.cfg, "name", None) if getattr(self.cfg, "name", None)
                                          else None) if x)
-        refs = envpages.refs_of_argv(self.chain_argv) + [envpages.parked_ref(self.chain_role or self.role)]
+        refs = (envpages.refs_of_argv(self.chain_argv)
+                + [envpages.model_ref(self.chain_argv), envpages.parked_ref(self.chain_role or self.role)])
         envpages.close(self.cfg, refs,
                        "%s completed a run (%s) with a hand-in, so the account works again"
                        % (command_name(self.chain_argv), what))
@@ -1376,6 +1405,41 @@ class Pending:
                 pool_for(self.cfg).report("env", "credit-" + who, what, once=True)
             except Exception as exc:
                 print("agents: cannot write the no-credit page for %s (%s)" % (who, exc), file=sys.stderr)
+
+    def _page_model(self):
+        """A refused-model failure sends one env page per command key (once=True); nothing is
+        written to the cooldown file."""
+        if self.cfg is None:
+            return
+        argv = self.chain_argv or self.argv
+        key = cooldown.key(argv)
+        model = model_of(argv) or "unknown"
+        line = model_line(cli_error(self.log)[0])
+        text = (
+            "%s: model %s was refused\n%s\n"
+            "fix the model name in board/config.json devloop.agents (or the account's registry file), "
+            "then ack this page; until then every run skips this command; "
+            "to list names: claude: use an alias such as opus; agy: run the CLI with a wrong --model: "
+            "agy prints the list"
+            % (key, model, line)
+        )
+        from . import envpages
+        from .config import pool_for
+        try:
+            pool_for(self.cfg).report("env", envpages.model_ref(argv), text, once=True)
+        except Exception as exc:
+            print("agents: cannot write the model page for %s (%s)" % (key, exc), file=sys.stderr)
+
+    def _model_why(self):
+        models = []
+        for t in self.tried:
+            if t.get("outcome") == MODEL_OUTCOME and t.get("model") and t["model"] not in models:
+                models.append(t["model"])
+        cur = model_of(self.argv)
+        if cur and cur not in models:
+            models.append(cur)
+        names = ", ".join(models) if models else "unknown"
+        return "%s did not run: model not available (%s)" % (self.chain_role or self.role, names)
 
     def _cool(self):
         """An out-of-quota run cools its command machine-wide: until a minute after the reset its
@@ -1632,9 +1696,9 @@ def _plain_lines(tail, cut):
 
 
 def _says_trouble(text, at):
-    """`text` holds a LOGIN_SIGNS or CREDIT_SIGNS phrase, or says quota (_says_quota_text)."""
+    """`text` holds a LOGIN_SIGNS, CREDIT_SIGNS or MODEL_SIGNS phrase, or says quota (_says_quota_text)."""
     low = text.lower()
-    return any(sign in low for sign in LOGIN_SIGNS + CREDIT_SIGNS) or _says_quota_text(text, at)
+    return any(sign in low for sign in LOGIN_SIGNS + CREDIT_SIGNS + MODEL_SIGNS) or _says_quota_text(text, at)
 
 
 def _says_quota(log, rc=None):
@@ -1660,6 +1724,22 @@ def _says_credit(log, rc):
         return False
     low = cli_error(log, rc)[0].lower()
     return any(sign in low for sign in CREDIT_SIGNS)
+
+
+def _says_model(log, rc):
+    """A run with a non-zero exit code whose CLI error text holds a MODEL_SIGNS phrase."""
+    if not rc:
+        return False
+    low = cli_error(log, rc)[0].lower()
+    return any(sign in low for sign in MODEL_SIGNS)
+
+
+def model_line(text, limit=200):
+    """The first line of `text` that holds a MODEL_SIGNS phrase, at most `limit` characters."""
+    for line in text.splitlines():
+        if any(sign in line.lower() for sign in MODEL_SIGNS):
+            return line.strip()[:limit]
+    return text.strip()[:limit]
 
 
 def credit_line(text, limit=200):
@@ -1936,12 +2016,42 @@ def usage_from_log(log, price=None):
                        cache_write_tokens=usage.get("cache_creation_input_tokens"),
                        usd=data.get("total_cost_usd"), session_id=data.get("session_id"))
             models = data.get("modelUsage")
+            if isinstance(models, dict) and models:
+                out["models_used"] = sorted(str(k) for k in models)
             if (isinstance(models, dict) and models
                     and all(isinstance(e, dict) and all(isinstance(e.get(k), int) and not isinstance(e.get(k), bool)
                                                         for k in _MODEL_USAGE) for e in models.values())):
                 out.update({t: sum(e[k] for e in models.values()) for t, k in zip(TOKENS, _MODEL_USAGE)})
             break
     return out
+
+
+def model_version(model, models_used):
+    """The version of the run's own `model` from `models_used`: the entry containing `model` as a
+    dash-separated word ("opus" -> "claude-opus-5-6"), else the only entry, else None. Returns None
+    if several match or `models_used` is empty/missing."""
+    if not models_used:
+        return None
+    if model:
+        word = str(model).lower()
+        hits = [m for m in models_used if word in str(m).lower().split("-")]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            return None
+    return models_used[0] if len(models_used) == 1 else None
+
+
+def model_text(row):
+    """`row["model"]` with its resolved version from `models_used` when known and different, e.g.
+    "opus (claude-opus-5-6)"."""
+    model = row.get("model")
+    if not model:
+        return None
+    ver = model_version(model, row.get("models_used"))
+    if ver and ver != model:
+        return "%s (%s)" % (model, ver)
+    return str(model)
 
 
 def _transcript_folder(cwd, config_dir=None):

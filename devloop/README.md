@@ -1998,6 +1998,16 @@ Platform notes:
     basename | account id>` removes it at once after you add credit.
   - A `needs_human` record written by an older devloop no longer parks anything and is dropped at
     the next write of the cooldown file.
+- Refused / invalid model: a run that ends with no hand-in, not timed out and a non-zero exit
+  code, whose CLI error text (never the agent's own output) holds one of `agents.MODEL_SIGNS`
+  ("issue with the selected model" for claude, "invalid model selection" / "is not recognized as a
+  known model" for agy and its adapter; codex's wording was not measured), falls through to the next
+  command of the chain with `fell_back_from` outcome `model not available` and a fresh clock, after
+  login, credit and quota. Nothing is written to the cooldown file; the first such failure sends one
+  env page `model-<cooldown key>` (closed by a hand-in of that command; after renaming the model,
+  ack it). When no command is left, the run waits for the chain's parked commands (quota, login,
+  credit) as a parked chain does; with none parked it ends with a `Hand` (`bad_model=True`) whose `why` names every refused model (a ticket
+  round stops as `stuck (env)` with a page, without burning `max_rounds`).
 - Availability probe (#53, D-119, `devloop.availability`, core/availability.py): a stored quota
   `until` can be stale (a weekly window refilled early, a wrapper parked for a member that is not
   the first to come back). With `devloop.availability` set to a shell command, devloop runs it
@@ -2326,7 +2336,9 @@ Platform notes:
   `null` = no cap. Every ticket the opener writes records `request_id` (one per `actl new --request`,
   also on that request's opener pages), so its cost can be summed per request.
 - Cost rows: role, model, effort, round, seconds, tokens (input, output, cache read and write),
-  dollars, session id, outcome; a claude row's token counts are the sums of its result's
+  dollars, session id, outcome; a claude row also records `models_used` (the sorted keys of its
+  result's `modelUsage`, omitted when unknown; `agents.model_version` resolves the run's own model
+  from it, shown as `opus (claude-opus-5-6)` on the board); a claude row's token counts are the sums of its result's
   `modelUsage` (every model the run used, its subagents included) when every entry has the four
   counts, else its `usage`; `subagent_input_tokens`, `subagent_output_tokens`,
   `subagent_cache_read_tokens` and `subagent_cache_write_tokens` are the part its subagents spent,
@@ -2357,6 +2369,16 @@ Platform notes:
   依需求 and 每次執行的輪數與 context.
 - `unlimited_tokens: true`: memory consolidation becomes a two-model discussion (draft, review by
   `consolidator_peer`, one more draft if asked), kept in the pool under `memory/discussions/` (not in the memory folder; a draft the review left unchanged is shown once there). The merger's role memory file is read by the merger (`memory.READERS`/`PROMPTS`).
+
+### When a new model comes out
+
+Claude aliases (`opus`, `sonnet`) are resolved by the installed CLI, so run `claude update`, check
+with `claude -p --model opus --output-format json "hi"` and read `modelUsage`; new agent runs use it
+with no controller restart. Do not configure a full version name, because model memory
+(`memory/model/opus.md`) and `devloop.model_tiers` go by the alias; to pin a version, set
+`ANTHROPIC_DEFAULT_OPUS_MODEL` in the environment the controller starts with (agent runs inherit
+it). `agy` and `codex` have no alias: change the name in `devloop.agents` or the account's registry
+file.
 
 ## Porting from project wrappers
 

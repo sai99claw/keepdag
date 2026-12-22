@@ -37,6 +37,11 @@ def parked_ref(role):
     return "parked-" + str(role)
 
 
+def model_ref(argv):
+    """The ref of the one env page a command whose model was refused gets."""
+    return "model-" + cooldown.key(argv)
+
+
 def refs_of_argv(argv):
     """The page refs a hand-in of `argv` answers: PREFIXES with its account id (an adapter
     command) and with its program's basename."""

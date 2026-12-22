@@ -518,6 +518,50 @@ class UsageNumbers(HomeInTmp):
         self.assertRegex(html, r'<tr data-role="verifier"><td>verifier</td><td class="n">1</td><td class="n">1</td>'
                                r'<td class="n">40</td><td class="n">40</td><td class="n">162,000</td>')
 
+    def test_models_used_and_model_version_display(self):
+        from core import agents
+        import board_data, board_render
+        claude_log = os.path.join(self.tmp, "claude.log")
+        with open(claude_log, "w") as fh:
+            fh.write(json.dumps({
+                "type": "result",
+                "total_cost_usd": 0.5,
+                "session_id": "s1",
+                "usage": {"input_tokens": 10, "output_tokens": 5,
+                          "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+                "modelUsage": {
+                    "claude-opus-5-6": {"inputTokens": 8, "outputTokens": 4,
+                                        "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0},
+                    "claude-haiku-4-5": {"inputTokens": 2, "outputTokens": 1,
+                                         "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0},
+                },
+            }) + "\n")
+        u = agents.usage_from_log(claude_log)
+        self.assertEqual(u["models_used"], ["claude-haiku-4-5", "claude-opus-5-6"])
+
+        codex_log = os.path.join(self.tmp, "codex.log")
+        with open(codex_log, "w") as fh:
+            fh.write(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10, "cached_input_tokens": 0,
+                                                                      "output_tokens": 5}}) + "\n")
+        self.assertNotIn("models_used", agents.usage_from_log(codex_log))
+        self.assertNotIn("models_used", agents.usage_from_log(os.path.join(self.tmp, "missing.log")))
+
+        self.assertEqual(agents.model_version("opus", ["claude-haiku-4-5", "claude-opus-5-6"]), "claude-opus-5-6")
+        self.assertEqual(agents.model_version("sonnet", ["claude-opus-5-6"]), "claude-opus-5-6")
+        self.assertIsNone(agents.model_version("sonnet", ["claude-haiku-4-5", "claude-opus-5-6"]))
+        self.assertIsNone(agents.model_version("opus", ["claude-opus-5-5", "claude-opus-5-6"]))
+        self.assertIsNone(agents.model_version("opus", None))
+
+        row = {"role": "worker", "model": "opus", "models_used": ["claude-haiku-4-5", "claude-opus-5-6"],
+               "seconds": 12, "outcome": "done"}
+        self.assertEqual(board_data.cost_value(row, "model"), "opus (claude-opus-5-6)")
+        self.assertIn("opus (claude-opus-5-6)", board_render.render_cost_table([row]))
+        self.assertIn("opus (claude-opus-5-6)", board_render.render_timeline([], [row]))
+        same = {"role": "worker", "model": "claude-opus-5-6", "models_used": ["claude-opus-5-6"]}
+        self.assertEqual(board_data.cost_value(same, "model"), "claude-opus-5-6")
+        old = {"role": "worker", "model": "opus", "seconds": 12, "outcome": "done"}
+        self.assertEqual(board_data.cost_value(old, "model"), "opus")
+
 
 if __name__ == "__main__":
     unittest.main()

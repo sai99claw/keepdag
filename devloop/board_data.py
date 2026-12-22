@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import chain as chainmod  # noqa: E402
 from core import dag as dagmod  # noqa: E402
-from core import logtail, memory, osx  # noqa: E402
+from core import agents, logtail, memory, osx  # noqa: E402
 from core import pages as pagemod  # noqa: E402
 from core import phase as phasemod  # noqa: E402
 from core.config import aggressive_parallel_now  # noqa: E402
@@ -875,6 +875,8 @@ def subagent_tokens(row):
 
 def cost_value(row, key):
     """One cell of the cost table; 未知 for a value nobody recorded, never 0."""
+    if key == "model":
+        return agents.model_text(row) or UNKNOWN
     if key == "subagent":
         v = subagent_tokens(row)
         return UNKNOWN if v is None else format(v, ",")

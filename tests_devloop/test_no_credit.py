@@ -839,3 +839,129 @@ class Wrapper(LoopCase):
         self.assertEqual(availability.score(rows, b), 0.7)
         self.assertEqual(availability.score(rows, a), 0.1)
         self.assertEqual(availability.by_score([a, b], rows)[0], [1, 0])
+
+
+class InvalidModelTests(Wrapper):
+    def test_measured_outputs_fall_through_without_cooldown(self):
+        cases = [
+            ("claude", [
+                'echo \'{"type":"result","is_error":true,"api_error_status":404,'
+                '"result":"There\\x27s an issue with the selected model (claude-opus-9-9). '
+                'It may not exist or you may not have access to it. Run --model to pick a different model."}\'',
+                "exit 1",
+            ]),
+            ("agy_plain", [
+                'echo \'error: invalid model selection (--model "x" --effort ""): '
+                'model x is not recognized as a known model or custom model in settings\'',
+                "exit 1",
+            ]),
+            ("agy_adapter", [
+                'echo \'{"type": "turn.started"}\'',
+                'echo \'{"type": "error", "message": "error: invalid model selection (--model \\"x\\" ...)"}\'',
+                "exit 1",
+            ]),
+        ]
+        for label, lines in cases:
+            with self.subTest(case=label):
+                bad = self.exe("bad_" + label, lines)
+                hand = self.go([bad], [self.done], name="run_" + label)
+                self.assertEqual(hand.kind, "done")
+                self.assertEqual(hand.cost["fell_back_from"][0]["outcome"], agents.MODEL_OUTCOME)
+                self.assertEqual(self.records(), {})
+
+    def test_page_sent_once_and_closed_by_hand_in(self):
+        bad = self.exe("bad_once", [
+            'echo \'error: invalid model selection (--model "m" --effort ""): model m is not recognized\'',
+            "exit 1",
+        ])
+        ref = "model-" + cooldown.key([bad] + M)
+        hand1 = self.go([bad], [self.done], name="run1")
+        hand2 = self.go([bad], [self.done], name="run2")
+        self.assertEqual((hand1.kind, hand2.kind), ("done", "done"))
+        pages = self.pages(ref)
+        self.assertEqual(len(pages), 1)
+        self.assertFalse(pages[0]["acked"])
+        for needle in ("bad_once m", "model m was refused", "invalid model selection",
+                       "board/config.json devloop.agents", "run the CLI with a wrong --model: agy prints the list",
+                       "use an alias such as opus"):
+            self.assertIn(needle, pages[0]["text"])
+        # A hand-in of the same command closes the page via _close_pages
+        with open(bad, "w") as fh:
+            fh.write('#!/bin/sh\ncat >/dev/null\necho \'{"kind": "done"}\' > "$DEVLOOP_RESULT"\n')
+        os.chmod(bad, 0o755)
+        hand3 = self.go([bad], name="run3")
+        self.assertEqual(hand3.kind, "done")
+        self.assertTrue(self.pages(ref)[0]["acked"])
+
+    def test_quota_wins_and_agent_output_or_exit_zero_not_matched(self):
+        # Quota wins over invalid model text
+        quota = self.exe("quota_wins", [
+            'echo \'error: invalid model selection (--model "m")\'',
+            'echo "usage limit reached. Resets in 2h"',
+            "exit 1",
+        ])
+        hand = self.go([quota], [self.done], name="run_quota")
+        self.assertEqual(hand.kind, "done")
+        self.assertEqual(hand.cost["fell_back_from"][0]["outcome"], "out of quota")
+        self.assertIn("quota_wins m", self.records())
+        self.assertEqual(self.pages("model-" + cooldown.key([quota] + M)), [])
+
+        # Agent writing the phrase in its own output (agy-out|) with exit 1 is not matched
+        before = self.runs(self.done)
+        agent_out = self.exe("agent_out", [
+            'echo \'{"type": "turn.started"}\'',
+            'echo \'agy-out| error: invalid model selection (--model "m")\'',
+            "exit 1",
+        ])
+        hand = self.go([agent_out], [self.done], name="run_agent_out")
+        self.assertIsNone(hand.result)
+        self.assertEqual(self.runs(self.done), before)
+        self.assertEqual(self.pages("model-" + cooldown.key([agent_out] + M)), [])
+
+        # Exit 0 without hand-in is not matched
+        exit_zero = self.exe("exit_zero", [
+            'echo \'error: invalid model selection (--model "m")\'',
+            "exit 0",
+        ])
+        hand = self.go([exit_zero], [self.done], name="run_exit_zero")
+        self.assertIsNone(hand.result)
+        self.assertEqual(self.pages("model-" + cooldown.key([exit_zero] + M)), [])
+
+        # [claude-code:unrecognized_model] marker alone is not matched
+        marker = self.exe("marker", ['echo "[claude-code:unrecognized_model]" >&2', "exit 1"])
+        hand = self.go([marker], [self.done], name="run_marker")
+        self.assertIsNone(hand.result)
+
+    def test_only_command_refused_stops_ticket_as_env_without_burning_rounds(self):
+        bad = self.exe("only_bad", [
+            'echo \'{"type":"result","is_error":true,"api_error_status":404,'
+            '"result":"There\\x27s an issue with the selected model (bad-m). '
+            'It may not exist or you may not have access to it."}\'',
+            "exit 1",
+        ])
+        cmd = [bad, "--model", "bad-m"]
+        self.config(agents={"default": [cmd], "worker": [cmd], "worker_simple": [cmd]}, max_rounds=2)
+        self.add(1)
+        self.controller()
+        t = self.snap().ticket("1")
+        self.assertEqual(t["state"], "stuck")
+        self.assertEqual(t["stuck"]["reason"], "env")
+        self.assertIn("bad-m", t["stuck"]["text"])
+        self.assertLess(t["round"], 2)
+        self.assertEqual(len(self.pages("model-" + cooldown.key(cmd))), 1)
+
+    def test_a_refused_model_waits_for_a_command_that_is_only_out_of_quota(self):
+        """The rest of the chain comes back at its reset, so the run waits instead of ending."""
+        bad = self.exe("bad_first", ['echo \'error: invalid model selection (--model "m")\'', "exit 1"])
+        for order in ("refused first", "refused last"):
+            with self.subTest(order=order):
+                chain = [[bad], [self.done]] if order == "refused first" else [[self.done], [bad]]
+                self.chain("worker", *chain)
+                cooldown.record_quota([self.done] + M, time.time() + 4, "usage limit reached", "p", "worker")
+                waits = []
+                hand = agents.start(Config(self.proj), "worker", "go", self.proj,
+                                    os.path.join(self.tmp, "wait_" + order.split()[1]), 30,
+                                    on_quota=lambda what, **k: waits.append(what)).finish()
+                self.assertEqual(hand.kind, "done")
+                self.assertFalse(hand.bad_model)
+                self.assertEqual(waits, ["wait", "over"])
