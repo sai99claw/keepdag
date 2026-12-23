@@ -14,6 +14,8 @@ All notable changes to KeepDAG are recorded here. The format follows
   waits up to 300 s for a place before it says machine busy.
 - What a finished test run or agent run left behind (a browser, a driver, an emulator, in any session)
   is stopped, a search left in the background included. Gradle, Kotlin and adb daemons are shared by later runs and stay.
+- macOS: a regression or release that outlived a controller restart is no longer declared dead when the system
+  clock was adjusted meanwhile; the boot is told by `kern.bootsessionuuid`, not `kern.boottime` (#104).
 - Claude agents may not search the whole machine or home folder (`grep -r ... /`, `find ~`): such a search
   runs for hours, and on macOS each protected folder it meets opens a permission request. Every agent's
   prompt says so too (Codex and agy have no such hook), and the memory consolidator is told the full

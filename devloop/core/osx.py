@@ -217,7 +217,8 @@ def boot_id():
     except OSError:
         pass
     if platform.system() == "Darwin":
-        res = run([_bin("sysctl", "/usr/sbin/sysctl"), "-n", "kern.boottime"], timeout=10)
+        # not kern.boottime: it moves whenever the system clock is adjusted (#104)
+        res = run([_bin("sysctl", "/usr/sbin/sysctl"), "-n", "kern.bootsessionuuid"], timeout=10)
         if res.ok:
             return res.out.strip()
     return "unknown"
@@ -467,17 +468,29 @@ def stamp():
     return {"pid": os.getpid(), "host": host(), "boot": boot_id(), "started": now()}
 
 
+def _older_than_stamp(st):
+    """True when the process with the stamp's pid already ran when the stamp was written, so there was
+    no reboot in between: a pid given out again after one starts later."""
+    try:
+        res = run([_bin("ps", "/bin/ps"), "-o", "lstart=", "-p", str(int(st.get("pid")))], timeout=10,
+                  env=dict(os.environ, LC_ALL="C"))
+        return time.mktime(time.strptime(res.out.strip())) <= _epoch(st.get("started")) + 5
+    except (OSFailure, TypeError, ValueError):
+        return False
+
+
 def stamp_dead(st, grace_seconds=0):
     """True when the process a stamp describes is certainly gone.
 
-    Same host and boot: ask the kernel. Another boot on this host: gone. Another host:
-    we cannot ask, so it counts as gone only after `grace_seconds` past its start.
+    Same host and boot: ask the kernel. Another boot on this host: gone (a stamp from before #104
+    holds macOS's kern.boottime, which proves nothing: the process's own start time decides). Another
+    host: we cannot ask, so it counts as gone only after `grace_seconds` past its start.
     """
     if not st:
         return True
     if st.get("host") == host():
         if st.get("boot") != boot_id():
-            return True
+            return not (str(st.get("boot")).startswith("{ sec =") and _older_than_stamp(st))
         return not alive(st.get("pid"))
     return grace_seconds > 0 and age(st.get("started")) > grace_seconds
 
