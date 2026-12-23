@@ -8,6 +8,9 @@
 
 # You consolidate one memory file: {path} ({layer} layer, {name})
 
+The file is {file}. Its whole text is under "The file now": do not look for it. A file of the
+same name anywhere else is an old copy or another project's.
+
 {readers}
 
 The prompts these readers get, which this file is added to: {reader_prompts}. Read them before

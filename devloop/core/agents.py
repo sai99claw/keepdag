@@ -244,12 +244,17 @@ CODE_MAP_MARK = "<<devloop:code-map>>"
 TEST_GUIDE_MARK = "<<devloop:test-guide>>"
 
 
+# In every role's prompt (render; the opener's adds it itself): only claude has the hook that refuses such a search (hooks/large_read.py)
+SEARCH_LINE = ("Search only inside this project and the folders this prompt names, never the whole disk or home folder "
+               "(no `find /`, `grep -r ... /`, `~`); a file that is not there is reported as missing, not hunted for.")
+
+
 def render(name, values):
-    """Fill a prompt template; unknown {names} are left as written."""
+    """Fill a prompt template and end it with SEARCH_LINE; unknown {names} are left as written."""
     class Keep(dict):
         def __missing__(self, key):
             return "{" + key + "}"
-    return string.Formatter().vformat(raw(name), (), Keep(values))
+    return string.Formatter().vformat(raw(name), (), Keep(values)).rstrip("\n") + "\n\n" + SEARCH_LINE + "\n"
 
 
 # ---------------------------------------------------------------- commands

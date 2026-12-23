@@ -14,7 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from loop_harness import LOOP, LoopCase, git  # noqa: E402
-from core import memory, osx  # noqa: E402
+from core import agents, memory, osx  # noqa: E402
 
 
 def stamp(seconds_ago):
@@ -197,6 +197,8 @@ class KeeperBalance(LoopCase):
             prompt = fh.read()
         self.assertIn("## What earlier consolidators learned", prompt)
         self.assertIn("- a consolidator principle from #8", prompt)
+        self.assertIn("The file is %s." % os.path.join(self.proj, ".devloop", "memory", "role", "worker.md"), prompt)
+        self.assertIn(agents.SEARCH_LINE, prompt)
         self.assertNotIn("<<devloop:memory>>", prompt)
         self.assertIn("never\n  read it whole", prompt)
 

@@ -1742,7 +1742,8 @@ every other program, is left alone). The denial reason tells the agent to find t
 ask a helper subagent for the fact, followed by the run's delegate line (which the prompt keeps too).
 The same hook denies a `Bash` that searches the whole machine or home folder (`grep -r`, `rg`, or
 `find` without `-maxdepth`, on `/`, `/Users`, `~` or `/Volumes`), inside a subagent too: such a search
-runs for hours, and on macOS every protected folder it meets opens a permission request.
+runs for hours, and on macOS every protected folder it meets opens a permission request. Codex and agy
+have no hook: for them the rule is the line `agents.SEARCH_LINE` in every role's prompt.
 Other calls made inside a subagent (the hook input has an `agent_id`) are allowed: a helper reading for a
 fact is what the denial asks for. A path that cannot be stat'ed and any input the script cannot read
 are allowed. Each denial appends one JSON line `{"at", "tool", "path", "bytes", "limit"}` to

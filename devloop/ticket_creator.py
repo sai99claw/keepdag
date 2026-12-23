@@ -744,6 +744,7 @@ def open_sections(cfg, snap, request, via):
         "## What earlier openers learned\n\n%s\n\nProject memory (design reasons and invariants): %s" % (
             agents.MEMORY_MARK,
             memory.project_path(cfg)),
+        agents.SEARCH_LINE,
         "## Reference ticket\n\n```json\n%s\n```" % example(),
         phase_section(cfg, snap),
         required_section(cfg),

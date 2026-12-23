@@ -15,7 +15,9 @@ All notable changes to KeepDAG are recorded here. The format follows
 - What a finished test run or agent run left behind (a browser, a driver, an emulator, in any session)
   is stopped, a search left in the background included. Gradle, Kotlin and adb daemons are shared by later runs and stay.
 - Claude agents may not search the whole machine or home folder (`grep -r ... /`, `find ~`): such a search
-  runs for hours, and on macOS each protected folder it meets opens a permission request.
+  runs for hours, and on macOS each protected folder it meets opens a permission request. Every agent's
+  prompt says so too (Codex and agy have no such hook), and the memory consolidator is told the full
+  path of its file, which it had been searching the disk for.
 - Issuer affected run (L6b): files holding a recorded acceptance case of another ticket are taken
   before the `devloop.affected_tests` cap and do not count against it; the basenames of the non-test
   files the branch changed are grep tokens too (still dropped when more than 20 test files name them).

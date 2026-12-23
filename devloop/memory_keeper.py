@@ -188,7 +188,7 @@ def _keep(cfg, pool, layer, name, cur, costs, check=None):
         "No lesson waits for this file: it was not consolidated for devloop.memory_reweigh_days (%s "
         "days), so this run re-weighs the file as it stands." % cfg.values.get("memory_reweigh_days"))
     values = {
-        "layer": layer, "name": name, "path": path,
+        "layer": layer, "name": name, "path": path, "file": memory.file_path(cfg, path),
         "current": memory.read(cfg, path) or memory.seed_text(cfg, layer, name),
         "lessons": json.dumps([{"text": r.get("text"), "source": r.get("source"), "at": r.get("at")}
                                for r in rows.values()], indent=2, ensure_ascii=False),

@@ -15,6 +15,8 @@ readers below is not worth what it costs them, or a rare but critical line cut.
 
 ## The file before
 
+(the whole text of {file}; a file of the same name anywhere else is an old copy or another project's)
+
 {current}
 
 ## The lessons
