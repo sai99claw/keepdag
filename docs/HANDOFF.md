@@ -1111,3 +1111,8 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 使用者 2026-12-24:「agy 帳號在這台電腦上的暱稱 要改掉」:公開的文件與測試檔一律寫 `agy-a`、`agy-b`、`agy-c`,不寫本機帳號的真名。舊的 git 紀錄沒有改寫。
 - 待量:D-161 上線後的 swap 與 SSD 寫入。
 - 2026-12-24(995bf2cb):`osx.processes_named` 不再用 3.9 的 `str.removeprefix`(這台沒有 3.8,沒實跑);`test_53…` 與額度等待的計時測試放寬期限(30 個忙碌程序下，舊的 8 次紅 1 次、新的 0 次)。全套 3585 綠、2 略過。
+
+## 2026-12-24 D-163:#104(直接改，73bbb7dc)
+- #103(tccd 開檔數用盡時 controller 在外接碟遇到 EPERM 就停)還沒處理。
+- 在這台手動跑全套時，先佔一個 `~/.keepdag/machine/slots/test-<i>` 再跑;沒佔的話不算進上限，推論 12-24 02:38 有個下游專案的全套因此逾時。
+- 待使用者:README 第六版能不能公開;該下游專案的 `tests.timeout_seconds.full` 要不要從 3600 調到 5400(它平常就要 48–62 分鐘)。
