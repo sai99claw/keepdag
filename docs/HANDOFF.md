@@ -486,7 +486,7 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
   - 冷卻表以帳號(指令)為單位，第二階段的額度台直接讀它。
 
 **2.2 登入過期和額度用完分開處理**
-- **問題**:T 實測，agy office 兩天內過期兩次。現在被當成額度用完、換下一個指令，所以沒人知道，只是默默改用比較貴的 Claude。
+- **問題**:T 實測，agy b 兩天內過期兩次。現在被當成額度用完、換下一個指令，所以沒人知道，只是默默改用比較貴的 Claude。
 - **做法**
   - 認得各 CLI 的「沒有登入、憑證過期」訊息，開題者要收集實際的錯誤文字。
   - 冷卻表記成 `needs_login`:不是等重置時間，而是等人處理。
@@ -1001,7 +1001,7 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 這個雲端 session 的使用者層級設定(`~/.claude/settings.json` 的 language、`~/.claude/CLAUDE.md` 的台灣正體中文與 git 規則)只在容器裡，Mac 要自己設。
 
 ## 2026-12-06 issue #84 看板 14 項(直接模式 D-107,Mac 本機 session)
-- 分三條線由本機 worker 在 worktree 做(codex sol 額度用完到 12/10 15:37,改由 agy-jp 做 A、B,agy-franksai 做 C),主線逐項驗收後合入 `fix84`。
+- 分三條線由本機 worker 在 worktree 做(codex sol 額度用完到 12/10 15:37,改由 agy-c 做 A、B,agy-a 做 C),主線逐項驗收後合入 `fix84`。
   A(1–4、12):`open_tickets(page=)`、`_report_and_ack`、頁的 `cause`、卡片上的「回答並交代」表單、`POST /request` 帶 `--page`、`_due_reminders` 依 `request_id` 停提醒。
   B(5–10):ack 接受 `/`、`metrics` 只算給使用者且主體未結束的頁、收件匣未讀印頁名並可網頁知道了(只在檢視層隱藏已結束的頁，不動收件匣)、只有 ack 的卡不放輸入框、
   `waiting_cards` 跳過主體已落地/取消的頁、`audience: main` 的頁唯讀不計數。C(11、13、14):依序模式用 `chain.start_wait` 顯示「等 gK 落地」、
@@ -1020,7 +1020,7 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
   3. `Controller.tick`:被接手的 issuer 在同一輪中把最後一張票改成 merged,`advance_groups` 沒看到、結尾判定沒事做 → 沒有 --forever 的 run 結束、組停在 open(main 上 T176 約 20% 紅)。open 但不該留著的組算忙碌，下一輪關掉。#118 第 9 項的測試改成用「卡在前一組後面的 ready 票」表達原意，另加一個測試記錄新規則。
   4. `adapter-unittest.py wait_child`:輪詢固定睡 0.5 秒會超過 deadline;改成不超過剩餘時間。
 - 測試自己的問題(T):`/proc` 讀取改用 `loop_harness.proc_started/proc_argv`(Linux 讀 /proc、macOS 用 ps);`/private` 路徑比對用 realpath;T214 自建 PATH(不假設機器沒裝 codex);T66 用固定時間(跨午夜會紅);T180/T31/T30 的計時(T31、T30 把 issuer 時限放寬並寫明理由)。
-- worker:agy-jp、agy-franksai(codex 額度到 12/10)。一次 agy 在 headless 模式被拒絕讀檔、沒做事就結束，重跑就好，原因不明。
+- worker:agy-c、agy-a(codex 額度到 12/10)。一次 agy 在 headless 模式被拒絕讀檔、沒做事就結束，重跑就好，原因不明。
 
 ## 2026-12-07 角色衝突稽核 + T 實測：第一波(L1 L4 L6-0 L10)直接模式合入
 - 來源與裁示見 D-148。計畫全文(Fable):`/private/tmp/claude-501/s/120626063713/scratchpad/neon/plan.md`,裁示與 T 的補充：同目錄 `addendum.md`(scratchpad 可能被清，要緊的都已寫進 D-148 與本節)。
@@ -1077,7 +1077,7 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - main = ebc24be0 之後的文件 commit;#96–#100 已結。全套在 ebc24be0 只紅兩條時序競爭的測試(D-156 第 8 點),那兩個模組整個重跑 394 條全綠。
 - 新行為：驗證者會更新被本票重新定義的舊測試(`test_updates`,紅色檢查);驗證者只測看得到的行為;額度停車頁每條鏈一頁;fixer 被拒頁是審查清單;doctor 警告 `tests.select` 對不到 id 與瀏覽器層沒設 `max_load_per_cpu`。
 - 沒做的部分寫在 D-156 第 2、5 點(頁上更新重置時間;被拒頁列出基底/分支結果)。
-- worker 額度:codex 到 2026-12-24 04:08、agy-jp 約到 2026-12-23。可用:agy-franksai、agy-office、claude opus。
+- worker 額度:codex 到 2026-12-24 04:08、agy-c 約到 2026-12-23。可用:agy-a、agy-b、claude opus。
 - 仍待使用者決定:D-155 第 3 點(KeepDAG 自己 `devloop/*` 對到 87 個模組)。
 
 ## 2026-12-18 D-157:#101(直接改)
@@ -1086,19 +1086,19 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 ## 2026-12-18 D-158:自家流程直接改;測試對應表縮小
 - 使用者授權:KeepDAG 自己的改動與流程直接改，不開票、不問。
 - `board/config.json` 拿掉 `devloop/*`、`tests_devloop/*` 兩列：新測試模組不用再加進 map(舊的 syncmap 步驟作廢)。
-- 沒有待使用者決定的事。worker 額度:codex 到 12-24 04:08、agy-jp 約到 12-23。
+- 沒有待使用者決定的事。worker 額度:codex 到 12-24 04:08、agy-c 約到 12-23。
 
 ## 2026-12-19 D-159:ponytail 規則進 worker / fixer 提示詞(直接改)
 - worker 與 fixer 提示詞多了「先重用、標準庫、既有套件，最後才寫最少的程式」與不可省清單;出處註在 README 角色表下。
 - Context Mode 不裝、不搬(D-159 第 3 點)。使用者的好 repo 清單在 `~/ai_workspace/good-repos.md`。
 - agy 模型名去掉「4」:`Gemini Hydrogen (Medium)`、`Gemini Carbon (High)`;使用者全域 CLAUDE.md 與 local-subagents skill 還寫舊名。
-- worker 額度:codex 到 12-24 04:08、agy-jp 約到 12-23。沒有待使用者決定的事。
+- worker 額度:codex 到 12-24 04:08、agy-c 約到 12-23。沒有待使用者決定的事。
 
 ## 2026-12-22 D-160:模型名失效換手、記錄實際版本(直接改)
 - 出新模型時怎麼做：`devloop/README.md`「When a new model comes out」。Claude Code 已在 2.1.354。
 - 已知未修：(1)KeepDAG 的 CI 從 12-06 起在 Linux 連續紅，最近一次是 `test_signal_group_on_zombie_group_returns_false`,python 3.8 那格另有兩條(其一是缺 bwrap);(2)`test_53_a_failing_slow…` 探測期限 1 s,約 2/10 紅。
 - 大型擴充：使用者要的是現成的 AI 總控台(看進度、看回應、下指令、給授權、app + 網頁、專案互通、多環境派工),正在比較 Paseo 與 Orca,還沒決定，什麼都沒裝。
-- 使用者不用 GitHub 付費服務。worker 額度:codex 到 12-24 04:08、agy-jp 約 12-23、agy-office 約 12-27。
+- 使用者不用 GitHub 付費服務。worker 額度:codex 到 12-24 04:08、agy-c 約 12-23、agy-b 約 12-27。
 
 ## 2026-12-23 D-161:測試全機上限、收尾、擋全機搜尋(直接改，e8630447)
 - 這台 16 GB，預設上限是 2 組;專案不用改設定。要調就在 `board/config.json` 設 `devloop.max_test_runs`。
@@ -1108,5 +1108,5 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 ## 2026-12-23 D-162:全機搜尋根因(直接改，1d85c78c)
 - 使用者的 tccd 已於 20:25 重啟，卡住的檔案都放掉了;兩個 controller 在 21:00 前都換到 D-161 的版本，這一版等它們自己重啟。
 - README 第五版在 `readme-v2`(ab08b249，worktree `wt-readme`):Neon 與 Opus 審過、逐條查證後改好，預覽已傳給使用者。等使用者說可以：rebase 到 main、跑全套、fast-forward、推送、收掉 worktree。
-- 待使用者：公開文件裡的帳號代號(`agy-office` 等)要不要改成通用名稱。
+- 使用者 2026-12-24:「agy 帳號在這台電腦上的暱稱 要改掉」:公開的文件與測試檔一律寫 `agy-a`、`agy-b`、`agy-c`,不寫本機帳號的真名。舊的 git 紀錄沒有改寫。
 - 待量:D-161 上線後的 swap 與 SSD 寫入。

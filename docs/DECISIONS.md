@@ -725,7 +725,7 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 
 ## D-141(2026-12-06)issue #79:登入失敗先重探一次;帳號能用了，login/credit 頁自己關
 使用者原話：無(由使用者的 T 主線代為提出;直接模式 D-107)
-1. 實測(T 回報):`login-agy/jp` 一分鐘後就好了;幾張 login/credit 頁在帳號恢復後還掛著，`login-ok` 回「not waiting」關不掉。
+1. 實測(T 回報):`login-agy/c` 一分鐘後就好了;幾張 login/credit 頁在帳號恢復後還掛著，`login-ok` 回「not waiting」關不掉。
 2. `devloop.login_reprobe_seconds`(預設 60,null = 照舊立刻標記):登入失敗先等(不佔 slot、不算時限),每次 run 重探一次:
    有 `devloop.availability` 且有這個帳號的 row → 照 probe;沒有 probe、probe 失敗或沒有這個帳號 → 同一個指令再跑一次當重探。
    再失敗(或 probe 說不 ok)才標記並發頁，頁上寫重探過。主線審查時退回一次(實測：第一版只有設了 probe 才重探，T 沒設)。
@@ -876,11 +876,11 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 1. 實作:affected run 沒有退回後，把票改到的非測試檔交給專案的 `select --mode branch`,它回的 id 當作「selected」run 跑。不套 `GENERIC_FILES`、`affected_tests`、`MAX_IDS`(專案的明確答案，大小由專案負責);時限是另一份 `devloop.affected_tests_seconds`;重跑基底、不算數的規則與 affected run 相同;這一輪 cases/unit/已跑完的 affected id 不重跑。事件:`selected tests`、`selected tests not run before merging`、`selected tests not counted`、`selected tests red on the base too`。
 2. 實測:新測試 `test_gate_selected` 6 條，改前 5 條紅(剩下那條「不重跑」在改前本來就成立),改後全綠;全套(adapter full 三層 227/243/321 OK,`tests/` OK)綠在 1f9ae7ec。
 3. 推論，未實測:KeepDAG 自己的 `tests.unittest.map` 把 `devloop/*` 對到全部 87 個模組，所以 KeepDAG 自己每張改 `devloop/` 的票，閘門會多一段近乎全套、在 300 s 被切掉而不算數的 run。要不要縮小對應表由使用者決定，這次沒改。
-4. issue 裡的另一個觀察(下游閘門上約 20 個 `test_browsers.T<n>Acceptance` 在分支與基底都紅、回歸測試卻綠):本機找不到下游票池，沒實測。讀程式碼(agy-franksai)推論：閘門跑專案的 `tests.run`(`KEEPDAG_TEST_MODE=branch`),回歸測試跑 `tests.full`,瀏覽器層要的伺服器／建置資源可能只有 `full` 準備;其次是閘門與其他測試共用機器、回歸測試獨佔機器。要確認得看下游 `runs/<票>/affected*/result.json`、`run.log` 與 `runs/setup/*.log`。
+4. issue 裡的另一個觀察(下游閘門上約 20 個 `test_browsers.T<n>Acceptance` 在分支與基底都紅、回歸測試卻綠):本機找不到下游票池，沒實測。讀程式碼(agy-a)推論：閘門跑專案的 `tests.run`(`KEEPDAG_TEST_MODE=branch`),回歸測試跑 `tests.full`,瀏覽器層要的伺服器／建置資源可能只有 `full` 準備;其次是閘門與其他測試共用機器、回歸測試獨佔機器。要確認得看下游 `runs/<票>/affected*/result.json`、`run.log` 與 `runs/setup/*.log`。
 
 ## D-156(2026-12-18)#96–#100 直接改;驗證者測「看得到的行為」,不測做法
 使用者原話:「看新issue」;codex 額度,使用者:「codex 應該現在不能用才對?」(實測：兩條 codex 線做到一半撞額度，log「try again at Dec 24th, 2026 4:08 AM」);驗證者規則，使用者:「現在驗證常常出現舊的測試case 不合適了 ，我看case 好像會去要求實作的細節關聯? 感覺有點怪」,主線提議四條規則後，使用者:「ok 加」。
-1. 做法同 D-153:四條線(A codex→主線收尾、B agy-franksai、C agy-franksai、D codex→agy-franksai→主線收尾)各自 worktree,主線審 diff、補修、自己驗證新測試改前紅改後綠，整合後跑全套。agy-jp 額度用完(120 小時後重置)。
+1. 做法同 D-153:四條線(A codex→主線收尾、B agy-a、C agy-a、D codex→agy-a→主線收尾)各自 worktree,主線審 diff、補修、自己驗證新測試改前紅改後綠，整合後跑全套。agy-c 額度用完(120 小時後重置)。
 2. #99:額度停車頁改成每條鏈一頁(`parked-<role>`,once),該鏈下一次交件或 `login-ok` 自動關。審查時改回原條件：只有需要登入的停車才發頁(codex 改成連純額度停車也發，並改了既有驗收測試 T179 來配合;主線改回，T179 恢復原樣)。「頁上更新重置時間」沒做(pool 沒有原地改頁的方法)。
 3. #100:flaky 修正請求附上之前落地的 flaky 修正(最多 5 張，含改過的測試檔);creator/verifier 指向測試指南的 e2e 等待規則，README 建議指南寫這三條;doctor 在有瀏覽器 e2e 層且沒設 `max_load_per_cpu` 時警告(偵測靠設定與測試檔名/內容的關鍵字，推論，非精確)。
 4. #97:doctor 與 controller 啟動時，平均抽樣最多 20 個測試檔問 `tests.select`,沒設、出錯或全對不到 id 就警告會跳過的三道關;README 寫 `tests.select` 的契約與 e2e 例子;`affected_tests_seconds` 註明瀏覽器層常需要超過 300 s(只改文件，不改預設)。
@@ -908,7 +908,7 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 1. `worker.md` 第 1 步、`fixer.md`「Make the tests…」段加規則：寫新程式前依序停在第一個成立的——驗收不需要(不寫)、專案已有(重用)、標準庫、專案已有的套件(不新增套件)、一個運算式或幾行——最後才寫最少的程式。為了變小也不可省：信任邊界的輸入驗證、防資料遺失的錯誤處理、安全檢查、無障礙。worker 留的捷徑加 `shortcut:` 註解。改寫自 ponytail(MIT,https://github.com/DietrichGebert/ponytail),README 角色表下註明出處;不搬原文。
 2. 效果是推論：ponytail 自家基準(不給 shell、只量寫出來的碼)行數 -53%、成本 -26%、隱藏檢查 87/90 對 86/90;KeepDAG 上沒量過。之後可比對 `actl tickets usage` 的每票 token 與 diff 大小。
 3. Context Mode 不吸收程式也不安裝：ELv2、需 Node 24;它的 hook 掛在使用者層級，會攔到 KeepDAG 起的 `claude -p` worker。KeepDAG 已有 #71 的 `large_read_bytes`、`bash_max_output`。
-4. 實測：新測試 `test_request_usage…test_worker_and_fixer_write_the_least_code` 改前紅、改後綠;agy-franksai 做，主線審 diff 並驗證。agy 的模型名已改成 `Gemini Hydrogen (Medium)`(去掉「4」,舊名回 invalid model selection)。
+4. 實測：新測試 `test_request_usage…test_worker_and_fixer_write_the_least_code` 改前紅、改後綠;agy-a 做，主線審 diff 並驗證。agy 的模型名已改成 `Gemini Hydrogen (Medium)`(去掉「4」,舊名回 invalid model selection)。
 
 ## D-160(2026-12-22)模型名失效換下一個指令;記錄實際模型版本
 使用者原話:「現在有新模型了， keepdag 要如何處理？  使用者要怎用到新的？」;主線建議更新 CLI 並補兩個洞後，使用者:「Ok 都做」。
