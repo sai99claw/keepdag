@@ -1107,6 +1107,7 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 
 ## 2026-12-23 D-162:全機搜尋根因(直接改，1d85c78c)
 - 使用者的 tccd 已於 20:25 重啟，卡住的檔案都放掉了;兩個 controller 在 21:00 前都換到 D-161 的版本，這一版等它們自己重啟。
-- README 第五版在 `readme-v2`(ab08b249，worktree `wt-readme`):Neon 與 Opus 審過、逐條查證後改好，預覽已傳給使用者。等使用者說可以：rebase 到 main、跑全套、fast-forward、推送、收掉 worktree。
+- README 第六版在 `readme-v2`(worktree `wt-readme`):使用者嫌長，README 只留重點，其餘搬到 `docs/RESULTS*.md`、`docs/GUIDE*.md`;預覽已傳給使用者。分支只剩文件與圖。等使用者說可以：rebase 到 main、跑全套、fast-forward、推送、收掉 worktree。
 - 使用者 2026-12-24:「agy 帳號在這台電腦上的暱稱 要改掉」:公開的文件與測試檔一律寫 `agy-a`、`agy-b`、`agy-c`,不寫本機帳號的真名。舊的 git 紀錄沒有改寫。
 - 待量:D-161 上線後的 swap 與 SSD 寫入。
+- 2026-12-24(995bf2cb):`osx.processes_named` 不再用 3.9 的 `str.removeprefix`(這台沒有 3.8,沒實跑);`test_53…` 與額度等待的計時測試放寬期限(30 個忙碌程序下，舊的 8 次紅 1 次、新的 0 次)。全套 3585 綠、2 略過。
