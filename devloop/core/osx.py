@@ -10,6 +10,7 @@ import fcntl
 import json
 import locale
 import os
+import re
 import platform
 import shutil
 import signal
@@ -451,11 +452,11 @@ def processes_named(name):
                                   ",".join(str(pid) for pid, _ in found)],
                                  capture_output=True, text=True, timeout=5)
             pid = None
-            for line in res.stdout.splitlines():
-                if line.startswith("p") and line.removeprefix("p").isdigit():
-                    pid = int(line.removeprefix("p"))
-                elif line.startswith("n") and pid is not None:
-                    cwds[pid] = line.removeprefix("n")
+            for field, value in re.findall(r"^([pn])(.*)$", res.stdout, re.M):
+                if field == "p" and value.isdigit():
+                    pid = int(value)
+                elif field == "n" and pid is not None:
+                    cwds[pid] = value
         except (OSError, subprocess.SubprocessError):
             pass
     return sorted((pid, cmd, cwds.get(pid)) for pid, cmd in found)
