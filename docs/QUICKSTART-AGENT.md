@@ -134,10 +134,9 @@ release script and not from the main checkout.
 - `explore`: the project is still finding its requirements (prototype, early design). Workers merge
   straight to main, no verifier or regression; releases paused.
 - `iterate`: the usual case, a project under active development with tests. The full loop.
-- `stable`: a production system people depend on. Today it is `iterate` plus a reviewer on every
-  ticket, nothing more. Planned, not built yet (https://github.com/sai99claw/keepdag/issues/48):
-  the user approving each landing, staged release with rollback, flaky tests blocking landing, a
-  daily spend cap, the sandbox on by default.
+- `stable`: a production system people depend on. It is `iterate` plus a reviewer on every
+  ticket, agents in a sandbox when `devloop.sandbox` is unset, and `devloop.release_stages` when it is
+  set. It does not ask the user before each landing, and there is no daily spend cap.
 Pick from what you read; ask the user only if it is truly unclear (e.g. it is in production but
 changes fast).
 

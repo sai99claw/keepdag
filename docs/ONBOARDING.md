@@ -31,7 +31,7 @@
 |---|---|---|
 | `explore` 需求探索期 | 還在想要做什麼、原型 | 主線記住你說的話，開題者開票排 DAG,worker 做完直接進 main。不跑驗證者、regression、fixer、整理者。發版預設暫停(要發就 `actl tickets release gN`) |
 | `iterate` 快速迭代期 | 一般開發中、有測試 | 完整流程：驗證者、regression、fixer、記憶整理 |
-| `stable` 穩定運行期 | 已上線、有人在用 | 目前只多一件：每張票都覆核(不只複雜的票)。其餘照 `iterate`。規劃中([#48](https://github.com/sai99claw/keepdag/issues/48),還沒做):每組落地前要你點頭、staging→健康檢查→prod 並自動退回、偶發測試擋落地、每日花費上限、沙盒預設開啟 |
+| `stable` 穩定運行期 | 已上線、有人在用 | 照 `iterate`,再加上：每張票都覆核;沒設 `devloop.sandbox` 時 agent 預設在沙盒裡跑;有設 `devloop.release_stages` 就分段發版。落地前不會另外問你，也沒有每日花費上限 |
 
 切換階段：跟主線說就好，它會跑
 ```sh

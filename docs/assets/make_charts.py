@@ -59,7 +59,7 @@ THEMES = {
         "green_fill_op": "0.13",
         "orange": "#f0883e",
         "band": "#152336",
-        "hm0": "#161b22",
+        "hm0": "#262c36",
         "hm0_stroke": "#21262d",
         "hm1": "#0e4429",
         "hm2": "#006d32",
@@ -74,8 +74,8 @@ FOOTER_LEFT = {
     "zh": "個人有限的 token 額度，一台 M4 Mac mini",
 }
 FOOTER_RIGHT = {
-    "en": "53 days · one production web + Android app",
-    "zh": "53 天 · 一個上線中的網頁 + Android App",
+    "en": "53 days (54 calendar dates) · one production web + Android app",
+    "zh": "53 天（橫跨 54 個日期）· 一個上線中的網頁 + Android App",
 }
 
 
@@ -358,10 +358,10 @@ def build_unblocks(lang, theme, rows):
     end_str = f"{end_pt[2]:.1f}"
 
     if lang == "en":
-        title = "Human unblocks fell from 12 to 2 per 100 active hours"
+        title = f"Human unblocks per 100 active hours: {start_str} at first, {end_str} at the end"
         subtitle = (
-            f"54 days of tickets landed on main ({total_landed} total) "
-            "with trailing 14-day human unblocks per 100 active hours."
+            f"Bars: tickets landed per day ({total_landed} in all). Line: unblocks over the last 14 days, "
+            f"which rose to {peak_str} on day {dec_peak[1]}."
         )
         aria = "Daily tickets landed on main with trailing 14-day human unblocks per 100 active hours"
         leg_bars = "Tickets landed / day (left axis)"
@@ -372,13 +372,13 @@ def build_unblocks(lang, theme, rows):
         cards = [
             ("35.9 tickets", "merged per human unblock", "21.5 active h avg · 24 unblocks"),
             ("13 days", "longest stretch without an unblock", "115 active hours, 175 tickets merged"),
-            (f"{start_str} → {end_str}", "unblocks / 100 active h", f"14-day rate (Dec high {peak_str})"),
+            (f"{start_str} → {end_str}", "unblocks / 100 active h", f"over 14 days; {peak_str} on day {dec_peak[1]}"),
         ]
     else:
-        title = "需要人解圍：每運作 100 小時，從 12 次降到 2 次"
+        title = f"每運作 100 小時要人解圍幾次：初期 {start_str}，最後 {end_str}"
         subtitle = (
             f"長條：每天進 main 的票（共 {total_landed} 張）。"
-            "摺線：最近 14 天，每運作 100 小時要人解圍幾次。"
+            f"摺線：最近 14 天的解圍次數，第 {dec_peak[1]} 天曾回升到 {peak_str}。"
         )
         aria = "54 天每天進 main 的票數，疊上最近 14 天每運作 100 小時的解圍次數"
         leg_bars = "每天進 main 的票（左軸）"
@@ -389,7 +389,7 @@ def build_unblocks(lang, theme, rows):
         cards = [
             ("35.9 張票", "平均每次解圍之間完成", "約每運作 21.5 小時一次，共 24 次"),
             ("13 天", "最長不用人解圍", "運作 115 小時，合併 175 張票"),
-            (f"{start_str} → {end_str}", "每運作 100 小時的解圍次數", f"最近 14 天；12 月曾回升到 {peak_str}"),
+            (f"{start_str} → {end_str}", "每運作 100 小時的解圍次數", f"最近 14 天；第 {dec_peak[1]} 天為 {peak_str}"),
         ]
 
     add_header(body, title, subtitle, c)
@@ -546,7 +546,7 @@ def build_repair(lang, theme, rows):
         batch_first = "第 1 批"
         cards = [
             ("143 批中的 92 批", "先紅燈，修好才進 main", "其餘 51 批一次就綠"),
-            ("859 張票中的 289 張", "被退回、重做後完成", "其餘 570 張一次通過"),
+            ("859 張票中的 289 張", "被退回、重做後完成", "其餘 570 張沒被退回"),
             ("445 次求助中的 299 次", "使用者沒傳訊息就解決", "多數由主線 AI 回答"),
         ]
 
@@ -838,7 +838,7 @@ def build_relay(lang, theme, rows):
         aria = "Agent runs per day by CLI: Claude, Codex and agy"
         hdr, day_lbl = "Runs / day", lambda d: f"Day {d}"
         cards = [
-            ("1,690 of 3,855", "runs moved on to another account", "one before it was out of quota"),
+            ("1,690 of 3,855", "runs moved on to another account", "one before it was out or cooling down"),
             ("360 of 859", "tickets were a joint effort", "of agents from two or three CLIs"),
             ("5 logins + 2 API keys", "in one queue", "API keys did about 6% of the runs"),
         ]
@@ -848,7 +848,7 @@ def build_relay(lang, theme, rows):
         aria = "每天執行 agent 的次數，分 Claude、Codex、agy"
         hdr, day_lbl = "每天幾次", lambda d: f"第 {d} 天"
         cards = [
-            ("3,855 次中的 1,690 次", "自動換到別的帳號執行", "因為前面的帳號額度用完"),
+            ("3,855 次中的 1,690 次", "自動換到別的帳號執行", "前面的帳號額度用完或冷卻中"),
             ("859 張票中的 360 張", "由不同家的 agent 接力完成", "兩家或三家 CLI"),
             ("5 個登入＋2 把 API 金鑰", "排在同一條隊伍裡", "API 金鑰約占 6% 的執行次數"),
         ]
@@ -893,7 +893,7 @@ def build_dag(lang, theme, rows):
         aria = "Dependency graph of one request: 24 tickets, 43 dependencies, 9 levels, all landed"
         legend = ("landed", "sent back, redone, then landed")
         cards = [
-            ("43 dependencies", "across 9 levels", "written down when the tickets are opened"),
+            ("43 dependencies", "across 9 levels", "recorded when tickets are opened"),
             ("113 agent runs", "8 tickets sent back and redone", "all 24 landed"),
             ("30.3 hours", "from request to the last landing", "in two batches"),
         ]
@@ -952,8 +952,8 @@ def build_conflicts(lang, theme, rows):
     red = "#d95b16" if theme == "light" else "#e76624"
     blue = "#257de0" if theme == "light" else "#338ced"
     if lang == "en":
-        title = "Batches stopped conflicting once the graph set their order"
-        subtitle = "Merge conflicts per day. From day 37, a batch starts only after the one before it has landed."
+        title = "Batches stopped conflicting with main once the graph set their order"
+        subtitle = "Merge conflicts per day. After day 37, a batch starts only once the one before it has landed."
         aria = "Merge conflicts per day, before and after batches ran in dependency order"
         names = ("a batch conflicts with main", "a ticket conflicts inside its batch, then retries")
         hdr, day_lbl = "Conflicts / day", lambda d: f"Day {d}"
@@ -964,8 +964,8 @@ def build_conflicts(lang, theme, rows):
             ("24 of 911 tickets", "ever conflicted inside a batch", "3 times at most; none looped"),
         ]
     else:
-        title = "由相依圖決定先後，批次之間就不再衝突"
-        subtitle = "每天的合併衝突次數。第 37 天起，前一批進了 main，下一批才開工。"
+        title = "由相依圖決定先後，整批就不再和 main 衝突"
+        subtitle = "每天的合併衝突次數。第 37 天之後，前一批進了 main，下一批才開工。"
         aria = "每天的合併衝突次數，比較批次依序執行之前和之後"
         names = ("整批和 main 衝突", "單張票在批次內衝突，之後重試")
         hdr, day_lbl = "每天幾次", lambda d: f"第 {d} 天"

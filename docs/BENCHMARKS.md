@@ -3,7 +3,7 @@
 Where the README's numbers come from, how they were counted, and what they do not show.
 
 **Source.** The ticket pool, group and run records of one production web + Android app with one developer,
-2026-10-31 to 2026-12-23. It is one project observed in use, not a controlled experiment.
+2026-10-31 to 2026-12-23: 1,262 hours, or 53 days, touching 54 calendar dates (the charts number them day 1 to day 54). It is one project observed in use, not a controlled experiment.
 
 **Hardware and quota.** One M4 Mac mini, and one person's accounts with a limited token quota: five logins across Claude,
 Codex and agy, plus two pay-per-use API keys, which did 236 of the 3,855 runs (6%; 94 of the 421 runs in the best
@@ -19,7 +19,7 @@ Codex and agy, plus two pay-per-use API keys, which did 236 of the 3,855 runs (6
 | Active hours | 516.5 of 1,262 calendar hours (41%) |
 | Agent runs | 3,855, at most 9 at once |
 | Tickets sent back at least once, then landed | 289 (34%) |
-| Full regressions | 342, of which 190 were red and stopped before `main` |
+| Red full regressions, stopped before `main` | 191 in the 143 groups that landed, at most 8 for one group |
 | Groups landed | 143, of which 92 had been red first |
 | Requests | 258, split into 911 tickets: 859 landed, 52 cancelled, none left over |
 | Dependencies between tickets | 848; the longest chain is 15 tickets |
@@ -39,7 +39,7 @@ Codex and agy, plus two pay-per-use API keys, which did 236 of the 3,855 runs (6
 The longest stretch without one was 13.4 calendar days (Nov 7 – Nov 21): 115 active hours, 175 tickets merged.
 
 The README's line is the same count over a moving window: unblocks in the last 14 days per 100 active hours. It starts after
-the first eight days (5 unblocks in 41 active hours, 12.1), rises again to 7.5 in December and ends at 2.0 (3 in 150).
+the first eight days (5 unblocks in 41 active hours, 12.1), falls to 1.6 in mid-November, climbs back to 7.5 on day 43 and ends at 2.0 (3 in 150).
 
 ### The best 24 hours
 
@@ -74,8 +74,9 @@ The pipeline asked for help 445 times. 299 of those were closed with no message 
 | Most for one batch | 18 | 0 |
 
 A batch is counted each time `main` moved and could not be merged into it, so one unresolved conflict can count several times.
-Inside a batch, 24 of 911 tickets conflicted when replayed on newer code, 31 times in all (15 up to December 6, 16 after) and at most three times for one ticket; 23 of them landed and one was cancelled. This compares KeepDAG with its own earlier setting, not with a plain agent;
-in both periods an opener agent had already split the requests into tickets. That plain agents would conflict more is an expectation, not a measurement.
+Inside a batch, 24 of 911 tickets conflicted when replayed on newer code, 31 times in all (15 up to December 6, 16 after) and at most three times for one ticket; 23 of them landed and one was cancelled. This compares KeepDAG with its own earlier setting, not with a plain agent.
+47 of the 58 fell on three days (days 30, 31 and 37). The switch came late on day 37; the 41 batches after it held 232 tickets.
+In both periods an opener agent had already split the requests into tickets. That plain agents would conflict more is an expectation, not a measurement.
 The one plain-agent week we could check, on a second project, says nothing either way: one session worked in sequence, with 40 commits and no merges. Other
 changes were made in the same weeks.
 
@@ -94,6 +95,15 @@ does all of it. Runs through a wrapper are assigned to the CLI named in its log;
 Median per landed ticket: 5.7 million tokens over all its agent runs, most of them cache reads. The runs of the agent that writes the
 code are 1.8 million of that at the median, and half of the total. The main session and the full-suite fixers come on top.
 
+The agent that writes the code ran 551 times on tickets rated simple; 19 of those runs were on Opus, and 25 went through wrappers whose model
+the record does not name. Peak context is recorded for 630 runs: the median is 92,996 tokens, and one in ten went over 203,000.
+The main session's context was compacted 36 times in the period, counted in its transcript.
+
+### One request as a graph
+
+The README's graph is one real request: 24 tickets, 43 dependencies, 9 levels. From the first ticket opened to the last one landed took 30.3
+hours and 113 agent runs, and 8 tickets were sent back at least once ([data](assets/data/one_request.csv)).
+
 The charts are drawn by [`make_charts.py`](assets/make_charts.py) from the data in [`assets/data/`](assets/data).
 
 ## Definitions
@@ -105,8 +115,8 @@ The charts are drawn by [`make_charts.py`](assets/make_charts.py) from the data 
 
 ## Limits
 
-- **No comparison with a plain agent.** Nobody ran the same requests through a coding agent on its own. 560 of the 859 landed tickets passed
-  in one round without being sent back; a plain session would probably have done many of those faster and with fewer tokens.
+- **No comparison with a plain agent.** Nobody ran the same requests through a coding agent on its own. 570 of the 859 landed tickets were
+  never sent back, and 560 of those needed only one round; a plain session would probably have done many of those faster and with fewer tokens.
 - **One AI reader classified the unblocks,** going through all 425 of the developer's messages. Nobody has checked the count independently.
 - **"No human unblock" is not "unattended".** A main AI session answers most stuck tickets, and the developer keeps talking to it.
 - **The latest period has only three unblocks.** Treat 51 hours as a direction, not a rate.

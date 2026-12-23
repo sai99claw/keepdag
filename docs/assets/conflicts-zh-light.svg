@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 480" width="840" height="480" role="img" aria-label="每天的合併衝突次數，比較批次依序執行之前和之後" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans','PingFang TC','Noto Sans TC',sans-serif">
   <rect x="0.5" y="0.5" width="839.0" height="479.0" rx="12" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
-  <text x="28.0" y="36.0" font-size="18" fill="#1f2328" font-weight="700" text-anchor="start">由相依圖決定先後，批次之間就不再衝突</text>
-  <text x="28.0" y="57.0" font-size="12.5" fill="#59636e" font-weight="400" text-anchor="start">每天的合併衝突次數。第 37 天起，前一批進了 main，下一批才開工。</text>
+  <text x="28.0" y="36.0" font-size="18" fill="#1f2328" font-weight="700" text-anchor="start">由相依圖決定先後，整批就不再和 main 衝突</text>
+  <text x="28.0" y="57.0" font-size="12.5" fill="#59636e" font-weight="400" text-anchor="start">每天的合併衝突次數。第 37 天之後，前一批進了 main，下一批才開工。</text>
   <rect x="28.0" y="72.0" width="12.0" height="12.0" rx="2" fill="#d95b16"/>
   <text x="45.0" y="82.0" font-size="12" fill="#1f2328" font-weight="400" text-anchor="start">整批和 main 衝突</text>
   <rect x="248.0" y="72.0" width="12.0" height="12.0" rx="2" fill="#257de0"/>
@@ -62,5 +62,5 @@
   <text x="573.7" y="397.0" font-size="12.5" fill="#1f2328" font-weight="600" text-anchor="start">曾在批次內衝突</text>
   <text x="573.7" y="414.0" font-size="12" fill="#59636e" font-weight="400" text-anchor="start">最多 3 次，沒有一張陷入循環</text>
   <text x="28.0" y="462.0" font-size="12" fill="#59636e" font-weight="400" text-anchor="start">個人有限的 token 額度，一台 M4 Mac mini</text>
-  <text x="812.0" y="462.0" font-size="12" fill="#59636e" font-weight="400" text-anchor="end">53 天 · 一個上線中的網頁 + Android App</text>
+  <text x="812.0" y="462.0" font-size="12" fill="#59636e" font-weight="400" text-anchor="end">53 天（橫跨 54 個日期）· 一個上線中的網頁 + Android App</text>
 </svg>

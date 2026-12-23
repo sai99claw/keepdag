@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 502" width="840" height="502" role="img" aria-label="54 天每天進 main 的票數，疊上最近 14 天每運作 100 小時的解圍次數" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans','PingFang TC','Noto Sans TC',sans-serif">
   <rect x="0.5" y="0.5" width="839.0" height="501.0" rx="12" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
-  <text x="28.0" y="36.0" font-size="18" fill="#1f2328" font-weight="700" text-anchor="start">需要人解圍：每運作 100 小時，從 12 次降到 2 次</text>
-  <text x="28.0" y="57.0" font-size="12.5" fill="#59636e" font-weight="400" text-anchor="start">長條：每天進 main 的票（共 859 張）。摺線：最近 14 天，每運作 100 小時要人解圍幾次。</text>
+  <text x="28.0" y="36.0" font-size="18" fill="#1f2328" font-weight="700" text-anchor="start">每運作 100 小時要人解圍幾次：初期 12.1，最後 2.0</text>
+  <text x="28.0" y="57.0" font-size="12.5" fill="#59636e" font-weight="400" text-anchor="start">長條：每天進 main 的票（共 859 張）。摺線：最近 14 天的解圍次數，第 43 天曾回升到 7.5。</text>
   <rect x="28.0" y="73.0" width="12.0" height="10.0" rx="2" fill="#5498e6"/>
   <text x="46.0" y="82.0" font-size="12" fill="#1f2328" font-weight="500" text-anchor="start">每天進 main 的票（左軸）</text>
   <line x1="234.0" y1="78.0" x2="252.0" y2="78.0" stroke="#d95b16" stroke-width="2.6" stroke-linecap="round"/>
@@ -98,7 +98,7 @@
   <rect x="558.7" y="372.0" width="253.3" height="78.0" rx="8" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
   <text x="573.7" y="399.0" font-size="19" fill="#1f2328" font-weight="700" text-anchor="start">12.1 → 2.0</text>
   <text x="573.7" y="419.0" font-size="12.5" fill="#1f2328" font-weight="600" text-anchor="start">每運作 100 小時的解圍次數</text>
-  <text x="573.7" y="436.0" font-size="12" fill="#59636e" font-weight="400" text-anchor="start">最近 14 天；12 月曾回升到 7.5</text>
+  <text x="573.7" y="436.0" font-size="12" fill="#59636e" font-weight="400" text-anchor="start">最近 14 天；第 43 天為 7.5</text>
   <text x="28.0" y="484.0" font-size="12" fill="#59636e" font-weight="400" text-anchor="start">個人有限的 token 額度，一台 M4 Mac mini</text>
-  <text x="812.0" y="484.0" font-size="12" fill="#59636e" font-weight="400" text-anchor="end">53 天 · 一個上線中的網頁 + Android App</text>
+  <text x="812.0" y="484.0" font-size="12" fill="#59636e" font-weight="400" text-anchor="end">53 天（橫跨 54 個日期）· 一個上線中的網頁 + Android App</text>
 </svg>
