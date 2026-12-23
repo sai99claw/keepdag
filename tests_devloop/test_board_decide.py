@@ -1517,7 +1517,7 @@ class BoardLineBItems(LoopCase):
 
     def test_item8_ack_only_form_omits_textarea(self):
         import board_render
-        card = {"kind": "other", "subject": "login-agy/jp", "page": "p1"}
+        card = {"kind": "other", "subject": "login-agy/c", "page": "p1"}
         ack_only = board_render.render_act_form(card, ["ack"])
         self.assertIn('value="ack"', ack_only)
         self.assertNotIn("<textarea", ack_only)

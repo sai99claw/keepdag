@@ -554,12 +554,12 @@ class BoardAckWithWords(LoopCase):
 
     def test_ack_allows_slash_in_subject_and_page_and_rejects_traversal(self):
         import board
-        for subject, page in (("login-agy/jp", "p1"), ("credit-claude/api", "p2"), ("login-agy/jp", "sub/p1")):
+        for subject, page in (("login-agy/c", "p1"), ("credit-claude/api", "p2"), ("login-agy/c", "sub/p1")):
             with self.subTest(subject=subject, page=page):
                 self.assertIsNone(board.act_problem("ack", subject, page, ""))
-        for bad_subject, bad_page in (("../etc", "p1"), ("login-agy/jp", "../p1"),
-                                      ("/abs", "p1"), ("login-agy/jp", "/abs"),
-                                      ("a/..", "p1"), ("login-agy/jp", "a/../b")):
+        for bad_subject, bad_page in (("../etc", "p1"), ("login-agy/c", "../p1"),
+                                      ("/abs", "p1"), ("login-agy/c", "/abs"),
+                                      ("a/..", "p1"), ("login-agy/c", "a/../b")):
             with self.subTest(bad_subject=bad_subject, bad_page=bad_page):
                 self.assertIsNotNone(board.act_problem("ack", bad_subject, bad_page, ""))
 

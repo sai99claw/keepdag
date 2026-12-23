@@ -473,7 +473,7 @@ class Wrapper(LoopCase):
 
     # ---------------------------------------------------------------- #90 measured probe rows
 
-    OPUS = "agy/office claude-opus-5-5"
+    OPUS = "agy/b claude-opus-5-5"
 
     def quota_at(self, t, **fields):
         rec = {"state": "quota", "since": stamp(t), "until": stamp(t + 4 * 86400)}
@@ -527,11 +527,11 @@ class Wrapper(LoopCase):
         from core import accounts, availability
         t = int(time.time()) - 86400
         self.park(self.OPUS, since=stamp(t))
-        argv = [os.path.join(accounts.adapters_dir(), "agy"), "--account", "agy/office", "--model", "claude-opus-5-5"]
-        for n, account in enumerate(({"account": "agy/office", "usable": True},
-                                     {"account": "agy/office", "usable": True, "measured_at": iso(t + 300)},
-                                     {"account": "agy/office", "usable": True, "state": "ok"})):
-            self.config(availability=self.probe([account, {"command": "agy/office gemini-4-hydrogen", "usable": True,
+        argv = [os.path.join(accounts.adapters_dir(), "agy"), "--account", "agy/b", "--model", "claude-opus-5-5"]
+        for n, account in enumerate(({"account": "agy/b", "usable": True},
+                                     {"account": "agy/b", "usable": True, "measured_at": iso(t + 300)},
+                                     {"account": "agy/b", "usable": True, "state": "ok"})):
+            self.config(availability=self.probe([account, {"command": "agy/b gemini-4-hydrogen", "usable": True,
                                                             "measured_at": iso(t + 300)}], name="p%d" % n),
                         availability_ttl_seconds=0)
             cfg = Config(self.proj)
@@ -566,21 +566,21 @@ class Wrapper(LoopCase):
     def test_90_no_credit_and_login_records_keep_the_state_ok_rule(self):
         from core import availability
         rec = {"state": "needs_login", "since": stamp(time.time() - 60)}
-        ok = {"account": "agy/office", "usable": True, "state": "ok"}
-        self.assertTrue(availability.matches(ok, "agy/office", rec, time.time()))
-        self.assertFalse(availability.matches({"account": "agy/office", "usable": True}, "agy/office", rec,
+        ok = {"account": "agy/b", "usable": True, "state": "ok"}
+        self.assertTrue(availability.matches(ok, "agy/b", rec, time.time()))
+        self.assertFalse(availability.matches({"account": "agy/b", "usable": True}, "agy/b", rec,
                                               time.time()))
-        self.assertFalse(availability.matches(ok, "agy/office", dict(rec, since=stamp(time.time() + 60)),
+        self.assertFalse(availability.matches(ok, "agy/b", dict(rec, since=stamp(time.time() + 60)),
                                               time.time()))                  # written after the probe ran
-        self.assertTrue(availability.matches(ok, "agy/office gemini", dict(rec, state="no_credit"), time.time()))
+        self.assertTrue(availability.matches(ok, "agy/b gemini", dict(rec, state="no_credit"), time.time()))
         self.assertTrue(availability.matches({"member": "agy:office:helium", "usable": True, "state": "ok"},
                                              "x", dict(rec, members=["agy:office:helium"]), time.time()))
-        self.park("agy/office", state="needs_login", until=None, since=stamp(time.time() - 60))
-        self.config(availability=self.probe([{"account": "agy/office", "usable": True}]), availability_ttl_seconds=0)
+        self.park("agy/b", state="needs_login", until=None, since=stamp(time.time() - 60))
+        self.config(availability=self.probe([{"account": "agy/b", "usable": True}]), availability_ttl_seconds=0)
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(availability.refresh(Config(self.proj)), [])
             self.config(availability=self.probe([ok], name="p2"))
-            self.assertEqual([k for k, _ in availability.refresh(Config(self.proj))], ["agy/office"])
+            self.assertEqual([k for k, _ in availability.refresh(Config(self.proj))], ["agy/b"])
 
     def test_90_row_block_and_iso_epoch(self):
         from core import availability

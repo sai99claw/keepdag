@@ -444,7 +444,7 @@ class BoardInboxUnread(LoopCase):
             "p_done_multi": {"kind": "created", "ref": "1,2", "at": "2026-01-02T00:00:00Z", "text": "t12", "acked": False},
             "p_open_multi": {"kind": "created", "ref": "1,3", "at": "2026-01-03T00:00:00Z", "text": "t13", "acked": False},
             "p_done_g": {"kind": "landed", "ref": "g1", "at": "2026-01-04T00:00:00Z", "text": "g1", "acked": False},
-            "p_login": {"kind": "env", "ref": "login-agy/jp", "at": "2026-01-05T00:00:00Z", "text": "login", "acked": False},
+            "p_login": {"kind": "env", "ref": "login-agy/c", "at": "2026-01-05T00:00:00Z", "text": "login", "acked": False},
         }
         return Snapshot({
             "dag": {"tickets": {}},
@@ -468,7 +468,7 @@ class BoardInboxUnread(LoopCase):
         self.assertNotIn("p_done_g", html)
         self.assertIn("p_open_multi", html)
         self.assertIn("p_login", html)
-        self.assertIn('<input type="hidden" name="subject" value="login-agy/jp">', html)
+        self.assertIn('<input type="hidden" name="subject" value="login-agy/c">', html)
         self.assertIn('<input type="hidden" name="page" value="p_login">', html)
         self.assertIn('<button name="action" value="ack">知道了</button>', html)
         self.assertNotIn("全部知道了", html)
