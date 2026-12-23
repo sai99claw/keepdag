@@ -1099,3 +1099,8 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 已知未修：(1)KeepDAG 的 CI 從 12-06 起在 Linux 連續紅，最近一次是 `test_signal_group_on_zombie_group_returns_false`,python 3.8 那格另有兩條(其一是缺 bwrap);(2)`test_53_a_failing_slow…` 探測期限 1 s,約 2/10 紅。
 - 大型擴充：使用者要的是現成的 AI 總控台(看進度、看回應、下指令、給授權、app + 網頁、專案互通、多環境派工),正在比較 Paseo 與 Orca,還沒決定，什麼都沒裝。
 - 使用者不用 GitHub 付費服務。worker 額度:codex 到 12-24 04:08、agy-jp 約 12-23、agy-office 約 12-27。
+
+## 2026-12-23 D-161:測試全機上限、收尾、擋全機搜尋(直接改，e8630447)
+- 這台 16 GB，預設上限是 2 組;專案不用改設定。要調就在 `board/config.json` 設 `devloop.max_test_runs`。
+- 待量：上線後的 swap 與 SSD 寫入，跟 12-23 17 點那一小時(總控量到 50.9 GB)比。
+- 待使用者：要不要重啟 tccd(主線沒動);README 第四版(分支 `readme-v2`，worktree `wt-readme`)等使用者說可以才公開。

@@ -917,3 +917,12 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 3. claude 的 cost 列多 `models_used`,看板顯示成 `opus (claude-opus-5-6)`;`model` 欄不變。
 4. 實測：新測試改前紅、改後綠;用真的 claude 跑「不存在的名稱 → opus」成功交件。全套 3608 綠 3 紅:`test_53_a_failing_slow…`(兩份，第二份是重複繼承，已拿掉)單獨跑在分支與 main 各 10 次都紅 2 次(探測期限 1 s);`RedCheck…without_the_ticket_mark` 是角色順序，單獨 10 次全綠。三條都與本次改動無關，沒有修。
 5. 使用者:「GitHub 不要付款 我沒打算用他的服務」:之後的規劃不依賴 GitHub Actions。
+
+## D-161(2026-12-23)測試同時數的全機上限;run 結束不留程序;不准全機搜尋
+來源：總控 session 轉達(它寫「使用者同意請 agent-control 限制同時跑的重型測試數量，並補上測試瀏覽器的收尾」;使用者沒有在主線這裡直接說)。照 D-158 直接改。
+1. `devloop.max_test_runs`(預設 null = 每 8 GiB 記憶體 1 組，至少 1)跨專案計數，agent 名額裡自己跑的測試也算;要設了 `machine_slots` 才生效。`run_tests.py` 只為這個名額最多等 300 秒，遇到獨佔標記或沒有 slot 仍立刻回 machine busy。
+2. 測試或 agent 結束後，停掉帶著該 run 環境變數的程序，以及執行期間每 5 秒記錄到的子孫程序。Gradle、Kotlin、adb 常駐程序共用，不停。
+3. Claude agent 的 Bash 不准對 `/`、`/Users`、家目錄、`/Volumes` 做遞迴搜尋(掛在 #71 的 hook)。codex、agy 沒有這層，只靠第 2 點。
+4. 實測：主機取樣 14,584 筆，同時 0 / 1 / 2 組測試時可用記憶體中位數 4.4 / 3.7 / 2.8 GiB，最多同時 7 組。真的 geckodriver + Firefox(7 個程序)全部收掉。macOS 的 `ps -E` 看不到 zsh、grep 的環境變數，所以需要子孫紀錄。
+5. 實測:tccd 開檔數用盡前，同一個 `/usr/bin/grep` 在 controller 名下觸發 91 次授權詢問，都沒有結果。推論：它是 12-22 22:46 一個記憶整理 agent 留在背景、從 `/` 掃起的 grep(沒有 pid 可對);tccd 漏的約 125 對檔案裡約 34 對沒有解釋。
+6. 實測：全套 3585 綠、2 略過。SSD 寫入量會降多少還沒量。
