@@ -433,16 +433,17 @@ class Wrapper(LoopCase):
                  (self.probe('{"usable": true}', name="shape"), 'not an object with a "rows" list'),
                  (self.probe([{"command": "rotate.sh m", "usable": True}], name="slow", extra="sleep 5"),
                   "did not finish within 1 s")]
-        with mock.patch.object(availability, "PROBE_TIMEOUT", 1):
-            for n, (probe, why) in enumerate(cases):
-                with self.subTest(why=why):
-                    err = io.StringIO()
-                    with contextlib.redirect_stderr(err):
-                        hand = self.go([w, "large"], name="run%d" % n, availability=probe)
-                    self.assertIsNotNone(hand.cooling)
-                    self.assertEqual(err.getvalue().count("availability: devloop.availability failed, going on "
-                                                          "with the stored cooldown records ("), 1, err.getvalue())
-                    self.assertIn(why, err.getvalue())
+        for n, (probe, why) in enumerate(cases):
+            # the short limit only where it is the point: a busy machine takes over 1 s to start a script
+            limit = 1 if "within 1 s" in why else availability.PROBE_TIMEOUT
+            with self.subTest(why=why), mock.patch.object(availability, "PROBE_TIMEOUT", limit):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    hand = self.go([w, "large"], name="run%d" % n, availability=probe)
+                self.assertIsNotNone(hand.cooling)
+                self.assertEqual(err.getvalue().count("availability: devloop.availability failed, going on "
+                                                      "with the stored cooldown records ("), 1, err.getvalue())
+                self.assertIn(why, err.getvalue())
         self.assertEqual(self.runs(w), 0)
         self.assertEqual(self.records()["rotate.sh m"]["state"], "quota")
 

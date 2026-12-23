@@ -1435,19 +1435,19 @@ class QuotaWaitUnits(LoopCase):
 
         def hook(phase, row=None, until=None, text=None):
             calls.append((phase, row, until, text, time.time()))
-        p = agents.start(self.cfg(self.counted(1), quota_retry_seconds=1), "worker", "go", self.proj,
+        p = agents.start(self.cfg(self.counted(1), quota_retry_seconds=4), "worker", "go", self.proj,
                          os.path.join(self.tmp, "run"), 30, round_no=1, on_quota=hook)
         hand = p.finish()
         self.assertEqual([c[0] for c in calls], ["wait", "over"])
         _, row, until, text, at = calls[0]
         self.assertEqual((row["outcome"], row["round"], row["role"]), ("quota", 1, "worker"))
-        self.assertAlmostEqual(until, at + 1, delta=1.1)      # whole seconds, as the cooldown record
+        self.assertAlmostEqual(until, at + 4, delta=1.1)      # whole seconds, as the cooldown record
         self.assertIn("usage limit", text)
         self.assertLessEqual(len(text), 200)
         self.assertEqual(hand.cost["outcome"], "done")
         self.assertNotIn("fell_back_from", hand.cost)
-        self.assertGreaterEqual(p.waited, 0.9)
-        self.assertLess(hand.cost["seconds"], 1.0)        # counted from the restart
+        self.assertGreaterEqual(p.waited, 3.0)
+        self.assertLess(hand.cost["seconds"], 3.0)        # the 4 s wait is not in it
         run_dir = os.path.join(self.tmp, "run")
         self.assertTrue(os.path.exists(os.path.join(run_dir, "agent-1.log")))
         self.assertEqual(hand.log, os.path.join(run_dir, "agent-2.log"))
