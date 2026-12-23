@@ -111,7 +111,7 @@ class ExclusiveRegression(LoopCase):
         self.assertEqual(os.path.basename(run.path), "slot-1")
         run.release()
         self.assertEqual(sorted(n for n in os.listdir(self.slot_dir) if not n.endswith(".holder")),
-                         ["exclusive", "slot-0", "slot-1", "tests"])
+                         ["exclusive", "slot-0", "slot-1", "test-0", "tests"])
 
     def test_a_machine_take_waits_for_test_runs_in_flight_and_gives_up_cleanly(self):
         import fcntl
@@ -1277,7 +1277,7 @@ class T3Acceptance(LoopCase):
         self.assertTrue(any(n.startswith("tests ") for n in names), names)
         self.assertEqual(self.most_at_once(), 1, self.recorded())
         self.assertTrue({"slot-0"} <= set(os.listdir(os.path.join(self.tmp, "machine", "slots")))
-                        <= {"slot-0", "exclusive", "tests"})
+                        <= {"slot-0", "exclusive", "tests", "test-0", "test-1"})
 
     def two_tickets(self, slots):
         self.intervals(slots)
@@ -1294,7 +1294,8 @@ class T3Acceptance(LoopCase):
 
     def test_two_slots_never_run_more_than_two_at_once(self):
         self.assertLessEqual(self.two_tickets(2), 2, self.recorded())
-        self.assertTrue(set(os.listdir(os.path.join(self.tmp, "machine", "slots"))) <= {"slot-0", "slot-1", "exclusive", "tests"})
+        self.assertTrue(set(os.listdir(os.path.join(self.tmp, "machine", "slots")))
+                        <= {"slot-0", "slot-1", "exclusive", "tests", "test-0", "test-1"})
 
     def test_one_slot_keeps_a_regression_apart_from_the_other_groups_agents(self):
         self.assertEqual(self.two_tickets(1), 1, self.recorded())
@@ -2157,7 +2158,7 @@ class TestRunTake(LoopCase):
 
     def test_without_exclusive_it_is_the_agent_slot_and_nested_takes_nothing(self):
         from core import slots
-        self.config(machine_slots=1)
+        self.config(machine_slots=1, max_test_runs=2)
         run = slots.take_test_run(self.cfg(), time.time())
         self.assertEqual(os.path.basename(run.path), "slot-0")
         self.assertIsNone(slots.take_test_run(self.cfg(), time.time()))
@@ -2165,7 +2166,8 @@ class TestRunTake(LoopCase):
         os.environ[slots.ENV] = run.path
         self.assertTrue(slots.take_test_run(self.cfg(), time.time()).held)
         run.release()
-        self.assertEqual(sorted(os.listdir(self.slot_dir)), ["exclusive", "slot-0", "tests"])
+        self.assertEqual(sorted(n for n in os.listdir(self.slot_dir) if not n.endswith(".holder")),
+                         ["exclusive", "slot-0", "test-0", "test-1", "tests"])
 
     def test_a_nested_run_takes_no_slot_but_counts_as_a_test_run(self):
         from core import slots
@@ -2361,7 +2363,7 @@ class MachineSlots(LoopCase):
         self.assertEqual(t["acceptance"], ["a possible thing"])
         listing = set(os.listdir(self.slot_dir))
         self.assertIn("slot-0", listing)
-        self.assertLessEqual(listing, {"slot-0", "exclusive", "tests"})
+        self.assertLessEqual(listing, {"slot-0", "exclusive", "tests", "test-0", "test-1"})
 
     def test_take_without_a_deadline_waits_until_the_slot_is_freed(self):
         import threading

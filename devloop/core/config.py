@@ -136,6 +136,8 @@ KEYS = [
                                                 # the created page shows it); null = no cap
     ("unlimited_tokens", "bool", False),        # D-084 Q1: when true, memory consolidation is a two-model discussion
     ("machine_slots", "int?", None),            # at most N agent / test runs at once on the machine; null = no limit
+    ("max_test_runs", "int?", None),            # at most N test runs at once on the machine, agents' included (needs
+                                                # machine_slots); null = one per 8 GiB of memory, at least 1
     ("regression_exclusive", "bool", False),    # true: a regression runs alone on the machine (needs machine_slots)
     ("slot_wait_seconds", "int?", 3600),        # #35: longest wait for a machine slot by an agent, the issuer's test runs
                                                 # and the rehearsal (then it reports the holders); null = no limit
@@ -257,6 +259,10 @@ class Config:
         if slots is not None and (isinstance(slots, bool) or not isinstance(slots, int) or slots < 1):
             raise osx.OSFailure("board/config.json devloop.machine_slots must be null or a whole number "
                                 ">= 1, not %r" % (slots,))
+        runs = self.values.get("max_test_runs")
+        if runs is not None and (isinstance(runs, bool) or not isinstance(runs, int) or runs < 1):
+            raise osx.OSFailure("board/config.json devloop.max_test_runs must be null or a whole number "
+                                ">= 1, not %r" % (runs,))
         cap = self.values.get("max_tickets_per_request")
         if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap < 1):
             raise osx.OSFailure("board/config.json devloop.max_tickets_per_request must be null or a whole "

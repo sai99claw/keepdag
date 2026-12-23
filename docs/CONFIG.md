@@ -299,6 +299,7 @@ before it is out of quota or parked. In depth:
 | `devloop.regression_timeout_seconds` | number | `10800` | One regression, and its wait for a slot. |
 | `devloop.poll_seconds` | number | `10` | Controller tick (> 0). |
 | `devloop.machine_slots` | int? | null = no limit | At most this many agent and test runs at once on the machine (shared by every project). |
+| `devloop.max_test_runs` | int? | null = one per 8 GiB of memory, at least 1 | At most this many test runs at once on the machine (shared by every project), those agents start included. Needs `machine_slots`. |
 | `devloop.regression_exclusive` | bool | `false` | A regression takes the whole machine. Needs `machine_slots`. |
 | `devloop.slot_wait_seconds` | int? | `3600` | Longest wait for a machine slot; null = no limit. |
 | `devloop.min_free_memory_gib` | number? | `1` | Below this much free memory no new agent or regression starts; null = off. |

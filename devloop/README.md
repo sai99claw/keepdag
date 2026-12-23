@@ -1425,6 +1425,21 @@ time), and its run gets `release_timeout_seconds` from when the slot or machine 
 worktree and `worktree_setup` are made inside the hold, and its command gets `DEVLOOP_SLOT` or
 `DEVLOOP_MACHINE` so a devloop-started run inside it takes nothing.
 
+`max_test_runs` (default null = one per 8 GiB of memory, at least 1; counted only when `machine_slots`
+is set) caps the test runs on the machine: the slots bound agents, but an agent's own `run_tests.py`
+runs inside its slot, so without this cap every agent could start browsers or emulators at once.
+Each test run (the issuer's, `run_tests.py` inside or outside an agent, a merge gate, the rehearsal,
+a regression or release without `regression_exclusive`) also holds a `flock` on one of
+`<machine folder>/slots/test-<i>` (i = 0..N-1) for its whole run; as with slots, the largest N of the
+projects governs. A test command gets `DEVLOOP_TEST_RUN`, so a run nested in it takes no place.
+
+When a test run or an agent run ends in any way, devloop stops every process group that still holds
+a process with that run's `KEEPDAG_TEST_OUT` or `DEVLOOP_RUN_DIR` in its environment
+(`core/osx.stop_marked`): a browser driver or emulator in a session of its own is not reached by
+stopping the run's own group. macOS hides the environment of its own programs (`zsh`, `grep`), so an
+agent run's descendants are also recorded every 5 s while it runs (`core/osx.Family`) and stopped
+with it, even when their parents are gone. `SHARED_DAEMONS` (Gradle, Kotlin, adb) stay: later runs share them.
+
 `regression_exclusive` (default false) makes a regression take the whole machine, which keeps every
 other test run off it. Agents are never kept off by the exclusive mark: an agent takes its slot as
 above and keeps running beside it. It
@@ -1438,7 +1453,7 @@ slot (`slots/slot-<i>`, none when `DEVLOOP_SLOT` is set: it uses its parent's sl
 LOCK_SH on `slots/tests` for its whole run. The issuer's wait for it is a slot wait (at most `slot_wait_seconds`, its
 time limit counts from when the slot is taken). `run_tests.py` does not wait, inside an agent
 neither (the wait would use up the agent's own timeout): while the mark is held it runs nothing and
-exits 2 with machine busy on stderr. The regression's test commands get `DEVLOOP_MACHINE` (the
+exits 2 with machine busy on stderr. Only for a `max_test_runs` place it waits, at most 300 s. The regression's test commands get `DEVLOOP_MACHINE` (the
 mark's path) in the environment, and a test run with it set takes nothing (no slot, no lock, never
 busy). A regression waits for the whole machine at most `regression_timeout_seconds` ("unmeasured" when the
 machine is not free in time) and its run gets `regression_timeout_seconds` from when the machine is taken, and a regression that dies leaves nothing locked. With
@@ -1725,7 +1740,10 @@ FILE...` naming such a file (anything with a pipe, redirection, `;`, `&`, substi
 every other program, is left alone). The denial reason tells the agent to find the lines with
 `grep -n` and read that range; in a run that delegates (`devloop.delegate_reading`) it also says to
 ask a helper subagent for the fact, followed by the run's delegate line (which the prompt keeps too).
-Calls made inside a subagent (the hook input has an `agent_id`) are allowed: a helper reading for a
+The same hook denies a `Bash` that searches the whole machine or home folder (`grep -r`, `rg`, or
+`find` without `-maxdepth`, on `/`, `/Users`, `~` or `/Volumes`), inside a subagent too: such a search
+runs for hours, and on macOS every protected folder it meets opens a permission request.
+Other calls made inside a subagent (the hook input has an `agent_id`) are allowed: a helper reading for a
 fact is what the denial asks for. A path that cannot be stat'ed and any input the script cannot read
 are allowed. Each denial appends one JSON line `{"at", "tool", "path", "bytes", "limit"}` to
 `agent-<n>.hook.jsonl` beside that attempt's `agent-<n>.log` (no file = nothing denied). The hook lives

@@ -700,6 +700,7 @@ class Pending:
         self.outer = outer
         self.running = None      # running_text() recorded when the running command reached its limit
         self.proc = self.argv = self.log = self.slot = None
+        self.family = None       # osx.Family of the command that runs (or ran last)
         self.chain_argv = None   # the running command as the chain gave it (before with_delegate)
         self.cooling = self.cooling_argv = None   # set when the last start found only parked commands
         self.parked = []         # the commands that start found parked
@@ -888,6 +889,8 @@ class Pending:
                 boxed = sandbox.wrap_for(self.cfg, argv, self.cwd, self.run_dir, run_env, rules=self.rules)
                 self.proc = osx.spawn(boxed, cwd=self.cwd, env=run_env,
                                       log_path=self.log, stdin_text=prompt)
+                self._stop_family()
+                self.family = osx.Family(self.proc.pid)
             except (osx.CwdMissing, sandbox.Unavailable):
                 raise
             except osx.OSFailure as exc:
@@ -957,6 +960,7 @@ class Pending:
         prompt (#82), or no command ever started (launch got no machine slot)."""
         if self.proc is not None:
             osx.kill_tree(self.proc.pid)
+            self._stop_leftovers()
         self.ended = self.ended or time.time()
         self._release()
         self._unlive()
@@ -967,6 +971,17 @@ class Pending:
             return None
         return self._cost(None, None, False, False, outcome="interrupted")
 
+    def _stop_family(self):
+        family, self.family = self.family, None
+        return family.stop() if family is not None else []
+
+    def _stop_leftovers(self):
+        """Stop what this run left behind in other sessions (a test browser, an emulator, a search)."""
+        left = self._stop_family() + osx.stop_marked("DEVLOOP_RUN_DIR", self.run_dir)
+        if left:
+            print("%s: stopped %d leftover process group(s) of %s" % (self.role, len(left), self.run_dir),
+                  file=sys.stderr)
+
     def finish(self, watch=None, interval=None):
         """Collect the run. With `watch`, the wait is cut into `interval`-second slices and watch()
         is called between them; when it returns true the run is stopped and its Hand has
@@ -974,6 +989,7 @@ class Pending:
         try:
             self.hand = self._finish(watch, interval)
         finally:
+            self._stop_leftovers()
             self.ended = self.ended or time.time()
             self._unlive()
         return self.hand

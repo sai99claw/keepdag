@@ -17,6 +17,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 # Python 3.8 block-buffers stderr when it is not a terminal (3.9+ line-buffers it), so the stderr
@@ -294,6 +295,101 @@ def group_members(pgid):
     if res.returncode != 0:
         return None
     return _ps_members(res.stdout, pgid)
+
+
+# build daemons that later runs share: the run that started one does not own it
+SHARED_DAEMONS = ("GradleDaemon", "KotlinCompileDaemon", " fork-server server")
+
+
+def stop_marked(name, value):
+    """Stop the process groups that still hold a process with `name`=`value` in its environment (a
+    browser, driver or emulator a finished run left behind, whatever session it is in). This process's
+    own group and SHARED_DAEMONS are left alone. Returns the groups stopped."""
+    groups, keep = set(), {os.getpgrp()}
+    for pgid, command, env in _environments():
+        if any(d in command for d in SHARED_DAEMONS):
+            keep.add(pgid)
+        elif env("%s=%s" % (name, value)):
+            groups.add(pgid)
+    for pgid in groups - keep:
+        kill_tree(pgid)
+    return sorted(groups - keep)
+
+
+class Family:
+    """The processes started under `root`, recorded every `every` seconds while it runs, so that one
+    that outlives its parents is still known: macOS hides the environment of its own programs
+    (zsh, grep) from stop_marked."""
+
+    def __init__(self, root, every=5.0):
+        self.root, self.known = root, {}        # pid -> start time (a pid used again has another)
+        self._over, self._lock = threading.Event(), threading.Lock()
+        self.scan()
+        threading.Thread(target=self._watch, args=(every,), name="family-%s" % root, daemon=True).start()
+
+    def _watch(self, every):
+        while not self._over.wait(every):
+            self.scan()
+
+    def scan(self):
+        """Record the living descendants; returns {pid: (pgid, command)} of the recorded ones alive."""
+        rows = {}
+        try:
+            res = subprocess.run([_bin("ps", "/bin/ps"), "-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "pgid=",
+                                  "-o", "stat=", "-o", "lstart=", "-o", "command="], capture_output=True, text=True,
+                                 errors="replace", timeout=10, env=dict(os.environ, LC_ALL="C"))
+        except (OSError, subprocess.SubprocessError):
+            return {}
+        for line in res.stdout.splitlines():
+            cols = line.split(None, 9)
+            if len(cols) == 10 and not cols[3].startswith("Z"):
+                rows[int(cols[0])] = (int(cols[1]), int(cols[2]), " ".join(cols[4:9]), cols[9])
+        with self._lock:
+            if not self.known and self.root in rows:
+                self.known[self.root] = rows[self.root][2]
+            family = {pid for pid, start in self.known.items() if pid in rows and rows[pid][2] == start}
+            more = family
+            while more:
+                more = {pid for pid, row in rows.items() if row[0] in more and pid not in family}
+                family |= more
+            self.known.update((pid, rows[pid][2]) for pid in family)
+            return {pid: (rows[pid][1], rows[pid][3]) for pid in family}
+
+    def stop(self):
+        """Stop the process groups of what is left; SHARED_DAEMONS and this process's own group are
+        left alone. Returns the groups stopped."""
+        self._over.set()
+        left = self.scan()
+        keep = {os.getpgrp()} | {g for g, command in left.values() if any(d in command for d in SHARED_DAEMONS)}
+        groups = sorted({g for g, _ in left.values()} - keep)
+        for pgid in groups:
+            kill_tree(pgid)
+        return groups
+
+
+def _environments():
+    """(pgid, command line, has(NAME=value)) of every live process whose environment can be read."""
+    if os.path.isdir("/proc"):
+        for name in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open("/proc/%s/environ" % name, "rb") as fh:
+                    env = os.fsdecode(fh.read()).split("\0")
+                with open("/proc/%s/cmdline" % name, "rb") as fh:
+                    command = os.fsdecode(fh.read()).replace("\0", " ")
+                yield os.getpgid(int(name)), command, env.__contains__
+            except OSError:
+                continue
+        return
+    try:
+        # macOS prints the environment after the command
+        res = subprocess.run([_bin("ps", "/bin/ps"), "-A", "-E", "-ww", "-o", "pgid=", "-o", "stat=", "-o", "command="],
+                             capture_output=True, text=True, errors="replace", timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return
+    for line in res.stdout.splitlines():
+        cols = line.split(None, 2)
+        if len(cols) == 3 and cols[0].isdigit() and not cols[1].startswith("Z"):
+            yield int(cols[0]), cols[2], lambda pair, text=cols[2] + " ": " %s " % pair in text
 
 
 def _etime_seconds(text):

@@ -12,6 +12,10 @@ larger than BYTES into the context:
 - a `Bash` whose whole command is a bare `cat [flags] FILE...` (no pipe, redirection, `;`, `&`,
   substitution or glob; only cat's display flags) naming such a file.
 
+A `Bash` that searches the whole machine or home folder (`grep -r`, `rg` or a `find` without
+-maxdepth on `/`, `/Users`, `~`, `/Volumes`) is denied too, inside a subagent as well: it runs for
+hours, and on macOS each protected folder it meets asks the user for permission.
+
 Everything else is allowed silently (exit 0, no output), so is any call made inside a subagent
 (the input has an `agent_id`: a helper reading for a fact is what the denial asks for), a path
 that cannot be stat'ed, and any input this script cannot read: the hook never stands between an
@@ -25,6 +29,7 @@ Standard library only; Python 3.8.
 
 import json
 import os
+import re
 import shlex
 import stat
 import sys
@@ -95,6 +100,53 @@ def cat_targets(command):
     return files
 
 
+def machine_search(command):
+    """The folder a recursive search in `command` starts from when that is the home folder, one above
+    it or /Volumes; else None."""
+    if not isinstance(command, str):
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
+    lexer.whitespace, lexer.commenters, lexer.whitespace_split = " \t\r", "", True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    home, words = os.path.expanduser("~"), []
+    for token in tokens + [";"]:
+        if not set(token) <= set("();<>|&\n"):
+            words.append(token)
+            continue
+        for place in _search_places(words):
+            path = os.path.normpath(re.sub(r"^(~|\$HOME|\$\{HOME\})(?=/|$)", lambda m: home, place))
+            if path == "/Volumes" or (path.startswith("/") and (home + "/").startswith(path.rstrip("/") + "/")):
+                return path
+        words = []
+    return None
+
+
+def _search_places(words):
+    """The folders the recursive search `words` (one simple command) names, [] when it is none."""
+    while words and (words[0] in ("time", "nice", "sudo", "timeout", "command") or "=" in words[0]
+                     or words[0].isdigit()):
+        words = words[1:]
+    program, args = os.path.basename(words[0]) if words else "", words[1:]
+    if program == "find":
+        first = next((i for i, w in enumerate(args) if w.startswith("-") and w not in ("-L", "-H", "-P", "-x")), len(args))
+        return [] if "-maxdepth" in args else args[:first]
+    flags = [w for w in args if w.startswith("-")]
+    if program in ("grep", "egrep", "fgrep", "ggrep"):
+        if not any(w in ("--recursive", "--dereference-recursive") or re.match(r"-[A-Za-z]*[rR]", w) for w in flags):
+            return []
+    elif program != "rg":
+        return []
+    named = [w for w in args if not w.startswith("-")]
+    return named if any(re.match(r"-[A-Za-z]*[ef]$|--(regexp|file)", w) for w in flags) else named[1:]
+
+
+SEARCH_REASON = ("Blocked: this searches everything under %s, which takes hours and keeps running after you. "
+                 "Search the project folder, or name the folder you mean.")
+
+
 def reason(tool, path, size, limit, delegate):
     """The denial text the agent reads."""
     what = "this cat would print" if tool == "Bash" else "this Read would load"
@@ -157,15 +209,19 @@ def main(argv, stdin=None, stdout=None):
         data = json.loads(stdin.read())
     except (ValueError, TypeError):
         return 0
-    found = decide(data, args["limit"])
+    tool_input = data.get("tool_input") if isinstance(data, dict) else None
+    root = (machine_search(tool_input.get("command"))
+            if isinstance(tool_input, dict) and data.get("tool_name") == "Bash" else None)
+    found = decide(data, args["limit"]) if root is None else ("Bash", root, None)
     if found is None:
         return 0
     tool, path, size = found
+    why = SEARCH_REASON % root if root else reason(tool, path, size, args["limit"], args["delegate"])
     if args["log"]:
         log_denial(args["log"], tool, path, size, args["limit"])
     stdout.write(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
-        "permissionDecisionReason": reason(tool, path, size, args["limit"], args["delegate"])}}) + "\n")
+        "permissionDecisionReason": why}}) + "\n")
     return 0
 
 

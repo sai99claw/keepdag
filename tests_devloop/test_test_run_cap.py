@@ -1,0 +1,121 @@
+"""devloop.max_test_runs caps the machine's test runs, agents' included; a finished run leaves no
+process behind, whatever session it is in."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "devloop"))
+
+from core import osx, slots  # noqa: E402
+from hooks import large_read  # noqa: E402
+
+
+class Cap(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"KEEPDAG_MACHINE_DIR": tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        for name in (slots.ENV, slots.MACHINE_ENV, slots.RUN_ENV):
+            os.environ.pop(name, None)
+
+    def cfg(self, name="p", **values):
+        return types.SimpleNamespace(**dict({"name": name, "machine_slots": 4, "max_test_runs": 2}, **values))
+
+    def take(self, cfg):
+        got = slots.take_test_run(cfg, time.time(), "t")
+        if got is not None:
+            self.addCleanup(got.release)
+        return got
+
+    def test_runs_inside_agents_of_two_projects_share_the_cap(self):
+        os.environ[slots.ENV] = "slot-of-the-agent"
+        first, second = self.take(self.cfg("a")), self.take(self.cfg("b"))
+        self.assertTrue(first and second)
+        self.assertIsNone(self.take(self.cfg("a")))
+        self.assertIn("test-1: pid %d" % os.getpid(), slots.held_by(self.cfg()))
+        first.release()
+        self.assertTrue(self.take(self.cfg("a")))
+
+    def test_a_full_cap_gives_the_machine_slot_back(self):
+        cfg = self.cfg(max_test_runs=1)
+        self.assertTrue(self.take(cfg))
+        self.assertIsNone(self.take(cfg))
+        self.assertEqual([h["lock"] for h in slots.holders(cfg)], ["slot-0", "test-0"])
+
+    def test_only_a_missing_place_uses_the_later_deadline(self):
+        cfg = self.cfg(max_test_runs=1)
+        self.assertTrue(self.take(cfg))
+        began = time.time()
+        self.assertIsNone(slots.take_test_run(cfg, began, "t", began + 1))
+        self.assertGreaterEqual(time.time() - began, 0.9)
+        began = time.time()
+        self.assertIsNone(slots.take_test_run(self.cfg(machine_slots=1), began, "t", began + 30))
+        self.assertLess(time.time() - began, 5)
+
+    def test_a_run_nested_in_a_test_command_takes_no_place(self):
+        cfg = self.cfg(max_test_runs=1)
+        self.assertTrue(self.take(cfg))
+        os.environ[slots.RUN_ENV] = "1"
+        self.assertTrue(self.take(cfg))
+
+    def test_the_default_follows_memory(self):
+        for gib, want in ((4, 1), (16, 2), (64, 8)):
+            sizes = {"SC_PHYS_PAGES": gib * 2 ** 18, "SC_PAGE_SIZE": 4096}
+            with mock.patch.object(slots.os, "sysconf", sizes.get):
+                self.assertEqual(slots.max_test_runs(self.cfg(max_test_runs=None)), want)
+
+
+class Leftovers(unittest.TestCase):
+    def start(self, *args, **env):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args],
+                                env=dict(os.environ, **env), start_new_session=True)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc
+
+    def test_only_the_marked_run_is_stopped(self):
+        with tempfile.TemporaryDirectory(prefix="run dir ") as run:
+            mine = self.start(DEVLOOP_RUN_DIR=run)
+            other = self.start(DEVLOOP_RUN_DIR=run + "-2")
+            daemon = self.start("org.gradle.launcher.daemon.bootstrap.GradleDaemon", DEVLOOP_RUN_DIR=run)
+            time.sleep(0.5)
+            self.assertEqual(osx.stop_marked("DEVLOOP_RUN_DIR", run), [mine.pid])
+            self.assertIsNotNone(mine.wait(timeout=5))
+            self.assertIsNone(other.poll())
+            self.assertIsNone(daemon.poll())
+
+    def test_a_system_program_left_in_another_session_is_stopped(self):
+        # as a claude Bash call leaves it: its shell and the agent are gone, grep reads on
+        script = ("import subprocess, time; subprocess.Popen(['/bin/sh', '-c', 'tail -f /dev/null | grep zzz & sleep 1'],"
+                  " start_new_session=True); time.sleep(2)")
+        agent = subprocess.Popen([sys.executable, "-c", script], start_new_session=True)
+        family = osx.Family(agent.pid, every=0.2)
+        agent.wait()
+        self.assertEqual(len(family.stop()), 1)
+        self.assertEqual(family.scan(), {})
+
+
+class MachineSearch(unittest.TestCase):
+    def test_only_searches_of_the_whole_machine_or_home_are_named(self):
+        home = os.path.expanduser("~")
+        for command, root in (
+                ('cd /x; grep -rl "a|b" --include=verifier.md / 2>/dev/null | head -3 &\nsleep 20', "/"),
+                ("timeout 40 grep -Rn x ~/", home), ("rg x $HOME", home), ("find / -name x", "/"),
+                ("find /Volumes -name x", "/Volumes"),
+                ("grep -rn x /tmp/a demo", None), ("grep x /", None), ("find ~ -maxdepth 2", None),
+                ("rg x %s/project" % home, None), ("ls /", None), ("grep -rn / src", None), ("grep -rn -e x /", "/"), ("find . -path '/x*'", None),
+                ("grep -rn 'unclosed src", None)):
+            self.assertEqual(large_read.machine_search(command), root, command)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,6 +9,13 @@ All notable changes to KeepDAG are recorded here. The format follows
 
 ### Added
 
+- `devloop.max_test_runs` caps the test runs on the machine across projects, those inside an agent's
+  slot included (null = one per 8 GiB of memory; applies when `machine_slots` is set). `run_tests.py`
+  waits up to 300 s for a place before it says machine busy.
+- What a finished test run or agent run left behind (a browser, a driver, an emulator, in any session)
+  is stopped, a search left in the background included. Gradle, Kotlin and adb daemons are shared by later runs and stay.
+- Claude agents may not search the whole machine or home folder (`grep -r ... /`, `find ~`): such a search
+  runs for hours, and on macOS each protected folder it meets opens a permission request.
 - Issuer affected run (L6b): files holding a recorded acceptance case of another ticket are taken
   before the `devloop.affected_tests` cap and do not count against it; the basenames of the non-test
   files the branch changed are grep tokens too (still dropped when more than 20 test files name them).

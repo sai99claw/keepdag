@@ -22,6 +22,11 @@ mark (instead of the one shared lock alone) because Linux flock gives a waiting 
 over new LOCK_SH requests (inferred from flock semantics). A process whose environment has
 DEVLOOP_MACHINE set runs inside the holder of the machine: its test runs take nothing.
 
+devloop.max_test_runs caps the test runs on the machine, those inside an agent's slot included: each
+take_test_run also holds one of <machine folder>/slots/test-<i> (i = 0..max-1; null = one per
+GIB_PER_TEST_RUN GiB of memory, at least 1). A process under a test command (DEVLOOP_TEST_RUN, set by
+testrun.run and a release) takes none.
+
 Holder stamps (#35): the holder of a slot or of the exclusive mark (LOCK_EX) writes <lock file>.holder
 (JSON: pid, host, project, started, what) right after it takes the lock and removes it before it lets go,
 so a waiter that gives up can name who holds the machine (holders()). A stamp whose lock is free (its
@@ -41,6 +46,8 @@ POLL = 0.5
 GATE_POLL = 0.05     # the gate is held only for moments: try it often so the regression is not starved
 ENV = "DEVLOOP_SLOT"
 MACHINE_ENV = "DEVLOOP_MACHINE"
+RUN_ENV = "DEVLOOP_TEST_RUN"
+GIB_PER_TEST_RUN = 8
 GATE = "exclusive"
 TESTS = "tests"
 HOLDER = ".holder"
@@ -145,32 +152,41 @@ def take(cfg, deadline, what=None):
             return None
 
 
-def take_test_run(cfg, deadline, what=None):
+def take_test_run(cfg, deadline, what=None, place_deadline=None):
     """A test run (run_tests.py, the issuer's red check and case runs, and the regression and release
     of a project without devloop.regression_exclusive): a free pass when devloop.machine_slots is
     null or DEVLOOP_MACHINE is set. Otherwise, whatever this project's regression_exclusive, waits
-    until no regression holds the mark, then takes a slot (only when DEVLOOP_SLOT is unset) and a
-    share of slots/tests held until release(). None when that did not happen before `deadline`
+    until no regression holds the mark, then takes a slot (only when DEVLOOP_SLOT is unset), one of
+    the devloop.max_test_runs places (unless DEVLOOP_TEST_RUN is set) and a share of slots/tests,
+    held until release(). `place_deadline`: a later deadline that counts while only the place is missing. None when that did not happen before `deadline`
     (None = no limit)."""
     if cfg.machine_slots is None or os.environ.get(MACHINE_ENV):
         return Slot()
     folder = osx.makedirs(slot_dir(cfg))
     paths = [] if os.environ.get(ENV) else _paths(cfg, folder)
+    places = [] if os.environ.get(RUN_ENV) else _places(cfg, folder)
     while True:
+        until = deadline
         gate = _try(os.path.join(folder, GATE), fcntl.LOCK_SH)
         if gate is not None:
             try:
                 slot = _first(paths) if paths else Slot()
-                if slot is not None:
+                place = (_first(places) if places else Slot()) if slot is not None else None
+                if place is not None:
                     tests = _try(os.path.join(folder, TESTS), fcntl.LOCK_SH)
                     if tests is not None:
-                        if slot.path:
-                            _stamped(cfg, slot, what or "test run")
-                        return Machine(slot.path, [slot, tests])
+                        for part in (slot, place):
+                            if part.path:
+                                _stamped(cfg, part, what or "test run")
+                        return Machine(slot.path, [slot, place, tests])
+                    place.release()
+                elif slot is not None and place_deadline is not None:
+                    until = place_deadline
+                if slot is not None:
                     slot.release()
             finally:
                 gate.release()
-        if not _pause(deadline, POLL if gate is not None else GATE_POLL):
+        if not _pause(until, POLL if gate is not None else GATE_POLL):
             return None
 
 
@@ -209,14 +225,14 @@ def _stamped(cfg, slot, what):
 
 
 def holders(cfg):
-    """The stamps of the slots and the exclusive mark that are held now (slot-<i> in order, then the
-    mark), each with "lock" (the file's name). A lock that is free, or whose holder left no stamp,
+    """The stamps of the slots, the test places and the exclusive mark that are held now (slot-<i>
+    in order, then test-<i>, then the mark), each with "lock" (the file's name). A lock that is free, or whose holder left no stamp,
     is left out; a held lock with no stamp is named as {"lock": name} only."""
     if cfg.machine_slots is None:
         return []
     folder = slot_dir(cfg)
     out = []
-    for path in _paths(cfg, folder) + [os.path.join(folder, GATE)]:
+    for path in _paths(cfg, folder) + _places(cfg, folder) + [os.path.join(folder, GATE)]:
         if not _locked(path):
             continue
         try:
@@ -263,6 +279,22 @@ def _locked(path):
 
 def _paths(cfg, folder):
     return [os.path.join(folder, "slot-%d" % i) for i in range(cfg.machine_slots)]
+
+
+def max_test_runs(cfg):
+    """devloop.max_test_runs, or by this machine's memory when it is null."""
+    limit = getattr(cfg, "max_test_runs", None)
+    if limit is not None:
+        return limit
+    try:
+        total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError):
+        return 1
+    return max(1, round(total / 2 ** 30 / GIB_PER_TEST_RUN))
+
+
+def _places(cfg, folder):
+    return [os.path.join(folder, "test-%d" % i) for i in range(max_test_runs(cfg))]
 
 
 def _first(paths):

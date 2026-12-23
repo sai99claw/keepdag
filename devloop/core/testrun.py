@@ -232,12 +232,15 @@ def run(cfg, code_root, command, ids=(), timeout=None, keep_dir=None, limit=None
         shutil.rmtree(out, ignore_errors=True)
     osx.makedirs(os.path.dirname(out) if keep_dir else out)
     iface = os.path.join(cfg.home, "scripts", "testiface.py")
-    env = cfg.env(KEEPDAG_CODE_ROOT=code_root, KEEPDAG_TEST_OUT=out,
+    env = cfg.env(KEEPDAG_CODE_ROOT=code_root, KEEPDAG_TEST_OUT=out, DEVLOOP_TEST_RUN="1",
                   KEEPDAG_TEST_TIMEOUT=int(timeout) if timeout else None)
     seconds, why = enforced(cfg, command, timeout, limit)   # read as testiface reads it, at the start
     began = time.time()
-    res = osx.run(["python3", iface, command] + list(ids), cwd=code_root, env=env,
-                  timeout=(timeout + 120) if timeout else None, what="tests " + command)
+    try:
+        res = osx.run(["python3", iface, command] + list(ids), cwd=code_root, env=env,
+                      timeout=(timeout + 120) if timeout else None, what="tests " + command)
+    finally:
+        osx.stop_marked("KEEPDAG_TEST_OUT", out)
     took = dict(elapsed=time.time() - began, timeout=seconds, limit=why)
     if res.timed_out:
         return Outcome(UNMEASURED, detail="%s timed out" % command, log_dir=out, timed_out=True, **took)

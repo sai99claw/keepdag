@@ -5,14 +5,17 @@ Goes through the project's test interface like everything else, but keeps its ou
 agent's own run directory ($DEVLOOP_RUN_DIR), never in the project checkout. Prints a short
 summary. Exit: 0 green · 1 red · 86 environment not usable · 2 could not measure.
 
-It tries once, without waiting, to take a test run (core/slots.take_test_run: outside an agent's
-slot a machine slot; with devloop.regression_exclusive also, inside an agent too, no regression
-holding the machine); when it gets none it runs nothing, says "machine busy" on stderr and exits 2.
+It takes a test run (core/slots.take_test_run: outside an agent's slot a machine slot; inside an
+agent too, one of the devloop.max_test_runs places and no regression holding the machine). It waits
+at most WAIT seconds for a place, and not at all for the rest; when it gets none it runs nothing,
+says "machine busy" on stderr and exits 2.
+SIGTERM, SIGINT or SIGHUP stops the tests with it.
 The test run gets DEVLOOP_SLOT when it took a slot, so anything devloop-started inside it takes no
 slot of its own.
 """
 
 import os
+import signal
 import sys
 import tempfile
 import time
@@ -22,7 +25,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core import osx, slots, testrun  # noqa: E402
 from core.config import Config  # noqa: E402
 
+WAIT = 300      # seconds; it uses the agent's own time
 CODES = {testrun.GREEN: 0, testrun.RED: 1, testrun.ENV: 86, testrun.UNMEASURED: 2}
+
+
+def on_stop(signum, frame):
+    sys.exit(2)      # unwinds osx.run, which stops the test command
 
 
 def main(argv=None):
@@ -30,10 +38,13 @@ def main(argv=None):
     if not ids:
         print("usage: run_tests.py <test id>...", file=sys.stderr)
         return 2
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, on_stop)
     slot = None
     try:
         cfg = Config()
-        slot = slots.take_test_run(cfg, time.time())
+        slot = slots.take_test_run(cfg, time.time(), " ".join(
+            x for x in (os.environ.get("DEVLOOP_ROLE"), "run_tests") if x), time.time() + WAIT)
         if slot is None:
             print("run_tests: machine busy (a full test run holds the machine or every machine "
                   "slot is taken); nothing was run", file=sys.stderr)

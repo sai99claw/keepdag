@@ -372,6 +372,7 @@ def _run(cfg, group, sha, cmd, stages=None):
                 return False, "%s\n%s" % (busy, _read(log).strip()[-2000:])
             if hold.path:
                 run_env[slots.MACHINE_ENV if cfg.regression_exclusive else slots.ENV] = hold.path
+                run_env[slots.RUN_ENV] = "1"
         try:
             worktrees.detached_tree(cfg, repo, tree, sha)
         except worktrees.SetupFailed:
