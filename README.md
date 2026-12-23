@@ -1,146 +1,271 @@
-# KeepDAG
+<h1 align="center">KeepDAG</h1>
 
-English | [繁體中文](README.zh-TW.md)
+<p align="center"><strong>Long-running software delivery for coding agents</strong></p>
 
-**Never lose a requirement across AI sessions.**
-Turn requests into a persistent DAG of tickets — blind-verified by independent agents, test-gated by scripts, and delivered cleanly to `main`.
+<p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-257de0"></a>
+  <img alt="Python 3.8+" src="https://img.shields.io/badge/python-3.8%2B-257de0">
+  <img alt="No dependencies" src="https://img.shields.io/badge/dependencies-none-008a17">
+  <img alt="macOS and Linux" src="https://img.shields.io/badge/macOS%20%7C%20Linux-59636e">
+</p>
 
-KeepDAG is a zero-dependency multi-agent software delivery loop (pure Python 3.8+ and Git) that orchestrates **Claude Code**, **Codex** and **agy** behind one CLI (`actl`). You talk to one main session about what you want; deterministic scripts break the work into a dependency graph, dispatch isolated workers and blind verifiers, run the full regression suite, auto-fix regressions, fast-forward `main` only when everything is green, and page you only when a real decision is needed.
+<p align="center">
+  English · <a href="README.zh-TW.md">繁體中文</a> ·
+  <a href="#results">Results</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#when-to-use-it">When to use it</a> ·
+  <a href="#for-ai-agents">For AI agents</a>
+</p>
 
-<!-- Dashboard screenshot (save it as docs/assets/board.png, then uncomment):
-![dashboard](docs/assets/board.png)
--->
+A coding agent stops when its session ends, its context fills up or its quota runs out. Run several at once on several
+requests, and they can get stuck resolving each other's merge conflicts. KeepDAG keeps the project moving past all of that:
+a dependency graph decides what runs together and what waits, work moves between your **Claude,
+Codex and agy** accounts as quotas run out, and only code that passes your full test suite reaches `main`.
 
-- **You own a project** → [docs/ONBOARDING.md](docs/ONBOARDING.md): how to connect it, what you will be asked, how to switch phases.
-- **You are an agent asked to bring a project onto KeepDAG** → [docs/QUICKSTART-AGENT.md](docs/QUICKSTART-AGENT.md) (new and half-built projects alike). The user can paste [templates/onboarding-prompt.md](templates/onboarding-prompt.md) to you.
-- **Every `board/config.json` key** (type, default, what it does) → [docs/CONFIG.md](docs/CONFIG.md).
-- **Full reference** (every script, setting and page kind) → [devloop/README.md](devloop/README.md).
+It runs on your own machine, on top of the agent CLIs you already use. Python standard library only.
 
----
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-en-dark.svg">
+  <img alt="You say what you want; it becomes a ticket; a worker agent writes the code while a verifier agent, never shown that code, writes tests that must fail on the old code; a merge gate runs both sets of tests; the full suite runs; when it is red a fixer agent repairs the code and may not weaken a test; main moves only on green." src="docs/assets/flow-en-light.svg" width="100%">
+</picture>
 
-## Why KeepDAG?
+## What it adds to a coding agent
 
-Most multi-agent tools focus on chat rooms or remote terminals. KeepDAG focuses on **steady, repeatable software delivery**:
+| | A coding agent on its own | With KeepDAG |
+|---|---|---|
+| **Parallel work** | Several agents change the same code from different starting points, and each merge can put the others back in conflict | Work that would collide is put in order, the rest runs together, and retries are capped |
+| **Accounts** | One account per session; at the limit, work waits for the reset | All your accounts and CLIs in one queue; the next one takes over the same ticket |
+| **Planning** | A plan that lives inside the session | A dependency graph in Git: what waits for what, across requests and weeks |
+| **Long runs** | As long as the session holds and somebody continues it | A controller that dispatches, repairs, merges and resumes after a restart |
+| **Tokens** | One context that grows until it is compacted | A fresh, narrow context per run; limits on every run; usage recorded per request, ticket and role |
+| **Requests** | In the conversation and its summary | A ticket each, open until it lands or is cancelled with a reason |
+| **Done** | When the agent says so | When tests written by a second agent, which never saw the code, and your full suite both pass |
 
-| Common AI coding pain | How KeepDAG handles it |
-| :--- | :--- |
-| **The AI forgets requirements across sessions** | Every requirement becomes a tracked ticket in a git-backed pool and a dependency DAG. Sessions come and go; the DAG does not forget. Your rulings go into `docs/DECISIONS.md` with your own words. |
-| **An agent says "done" but missed edge cases** | An independent **verifier** reads only the ticket (never the worker's code), writes acceptance tests in its own shallow clone, and must show they **fail** on the code before the change. |
-| **Agents weaken tests to get green** | Scripts audit the real git diff. A worker may fix a test only when it is sure the test is wrong and declares it; a regression **fixer** may change no acceptance case, and an older test only when a ticket in the group explicitly redefines the behaviour it checks (never deleting or skipping one) — a fix round that breaks this is refused and rolled back. |
-| **Parallel agents trample `main`** | Tickets run in isolated git worktrees and merge into grouped integration branches (`int/gK`). Only the controller moves `main`, and only after the group's full regression is green. |
-| **Repeated mistakes and burned tokens** | Lessons are consolidated into a local three-layer memory repository (role / model / project). Every agent starts with a fresh one-line-per-file code map and can hand bulk reading to subagents on a cheaper model tier. |
-| **Subscription quotas stall the work** | A machine-wide account registry with cooldowns shared across projects, priority rotation, fallback across CLIs and models, and an optional availability probe before every dispatch. |
+## Results
 
----
+53 days on one production web + Android app, built by **one developer with a limited token quota and a single
+M4 Mac mini**: 258 requests, 859 tickets landed on `main`, 3,855 agent runs.
 
-## How it works
+### Parallel agents that do not fight over the same code
 
-```text
-You ── tell your main session (Claude Code) what you want
- │
- ▼
-Opener ── reads the repo, writes tickets (objective, acceptance) and the DAG
- │
- ▼
-Controller (pure Python, no LLM) ── schedules ready tickets into groups, one branch int/gK each
- │
- ▼  per ticket, in isolated worktrees
- │   • Worker     implements the change and its unit tests (up to 3 rounds; simple tickets use a cheaper model)
- │   • Verifier   writes blind acceptance tests in a separate clone and proves them red first
- │   • Reviewer   read-only check of complex tickets (every ticket in the stable phase)
- │   • Merge gate runs the acceptance cases and the worker's unit tests before merging into int/gK
- │
- ▼
-Group regression (full suite) ── red → Fixer fixes code, not tests (up to 3 rounds)
- │ green
- ▼
-main fast-forward ──▶ the project's release command ──▶ a page tells you
+This is the problem KeepDAG was built for. Give a coding agent many requests and it starts many agents. Two of them change the
+same code; one merges, the other conflicts, and while it is being redone `main` moves again. The more agents, the longer the loop.
 
-Memory keeper (background) ── consolidates lessons into the project's .devloop/memory/
+Splitting the work well is not enough. In KeepDAG an opener agent had already cut every request into tickets with their dependencies,
+and while batches of tickets still ran side by side, a batch conflicted with `main` 58 times, one of them 18 times over. Agents started without
+even that plan have nothing to keep them apart, so we would expect worse. Once the graph also set the order of the batches, it stopped.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/conflicts-en-dark.svg">
+  <img alt="Merge conflicts per day over 54 days. While batches ran in parallel, a batch conflicted with main 58 times, 19 of them on one day. After day 37, when batches began to run in dependency order, there were none, while 41 batches and 232 tickets landed. 24 of 911 tickets conflicted inside a batch, at most 3 times each." src="docs/assets/conflicts-en-light.svg" width="100%">
+</picture>
+
+- **Before work starts,** the opener agent puts tickets that would touch the same code in different batches.
+- **Batches run one after another,** each from a `main` that already holds the one before. Inside a batch, tickets run in parallel.
+- **A ticket that still conflicts** is replayed on the newest code. After a fixed number of rounds it stops and asks you, so it cannot loop forever.
+
+This gives up some parallelism for stability. `devloop.aggressive_parallel` turns it back on.
+
+### Requests become a dependency graph
+
+An opener agent splits a request into tickets and records which ones wait for which. The controller runs them in that
+order. Across the project: 848 dependencies, and a longest chain of 15 tickets.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dag-en-dark.svg">
+  <img alt="The dependency graph of one real request, a redesign of the desktop web app: 24 tickets, 43 dependencies, 9 levels. 8 tickets were sent back and redone. All 24 landed within 30.3 hours, after 113 agent runs." src="docs/assets/dag-en-light.svg" width="100%">
+</picture>
+
+### All your accounts, one queue
+
+Register each account once and give it a priority. Accounts of equal priority take turns; when they run out of quota, work moves
+to the next ones, from another vendor if need be, with the same ticket, tests and rules. All projects on the machine share the cooldowns.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/relay-en-dark.svg">
+  <img alt="Agent runs per day over 54 days, stacked by CLI: Claude alone at first, then Codex and agy taking over on days when Claude was short of quota. 1,690 of 3,855 runs moved on to another account because one before it was out of quota; 360 of 859 tickets were worked on by agents from two or three CLIs." src="docs/assets/relay-en-light.svg" width="100%">
+</picture>
+
+```json
+"agents": {"default": [{
+  "accounts": ["claude/main", "codex/work", "agy/*"],
+  "model": {"claude": "opus", "codex": "gpt-6.2-sol", "agy": "gemini-4-hydrogen"}
+}]}
 ```
 
-### Project phases (`devloop.phase`)
+### Hours of work without you
 
-Switch how much process runs as the project matures: `actl phase set explore|iterate|stable --reason "…"`.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/activity-en-dark.svg">
+  <img alt="Heatmap of 54 days by 24 hours showing when agents were running, often through the night. 18 runs lasted over 8 hours, the longest 32.9 hours; one 10-hour night landed 25 tickets with no user message. Something was running 40.9% of the time." src="docs/assets/activity-en-light.svg" width="100%">
+</picture>
 
-| Phase | Best for | What runs |
-| :--- | :--- | :--- |
-| `explore` | Early prototyping | Main session, opener, worker and the DAG. Work merges to `main` without verifier, regression, fixer or memory consolidation; releases are held. |
-| `iterate` (default) | Active development | The full pipeline above. |
-| `stable` | Production systems | `iterate` plus a reviewer on every ticket. Planned ([#48](https://github.com/sai99claw/keepdag/issues/48)): a manual landing gate, staged release with health check and rollback, flaky tests blocking landing, a daily spend cap, and the sandbox on by default. |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/unblocks-en-dark.svg">
+  <img alt="Daily bars of tickets landed on main over 54 days, 859 in total, with a line of human unblocks per 100 active hours over the trailing 14 days: 12.1 after the first week, up again to 7.5 in December, 2.0 at the end. The longest stretch without an unblock was 13 days and 175 merged tickets." src="docs/assets/unblocks-en-light.svg" width="100%">
+</picture>
 
-### Rules the scripts enforce
+### Failures are repaired before `main`
 
-- **Tickets are the only unit of work.** Only the opener writes ticket content; other scripts change state only.
-- **Only the controller moves `main`**, after a green regression. No manual merges, no force pushes.
-- **Protected paths (`hard_block`) need a human.** A change that touches them stops before merge; an approval is bound to that exact diff.
-- **Text from the web dashboard is data, not instructions.** It is cleaned and wrapped in a prompt-injection check that the receiving agent must run before acting on it; text it flags is not acted on and becomes a page for you.
-- **Credentials stay outside every repository.** Keys and CLI logins live in `~/.keepdag/accounts/` and are never printed or logged.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/repair-en-dark.svg">
+  <img alt="143 columns, one per batch of work: the red full-suite runs before it, up to 8, and the green run with which every batch landed. 92 of 143 batches went red and were repaired first; 289 of 859 tickets were sent back and redone; 299 of 445 calls for help closed with no user message." src="docs/assets/repair-en-light.svg" width="100%">
+</picture>
 
----
+### Token use you can see and limit
 
-## Requirements and quick start
+| | |
+|---|---|
+| **Matched to the job** | Tickets are rated simple or complex, and simple ones can go to a cheaper model. Here, 19 of 551 worker runs on simple tickets used Opus. |
+| **Narrow context** | Every run starts fresh with one ticket. Median peak context: 93K tokens. Reading a large file whole is refused, and long command output is cut. |
+| **Limits** | Rounds per ticket, time per run and prompt size are capped. At the cap, work stops and asks you. There is no daily budget cap. |
+| **Accounting** | `actl tickets usage` shows tokens per request, ticket and role. |
 
-- Linux or macOS
-- Python 3.8+ (standard library only — no `pip install`) and git
-- At least one agent CLI: Claude Code, Codex CLI or agy
+### Every request is accounted for
 
-**1. Clone KeepDAG next to your project**
+| 258 requests | 911 tickets | 859 landed | 52 cancelled, with a reason | **0 left over** |
+|---|---|---|---|---|
+
+In the same 53 days the main session's context was compacted 36 times. The tickets were not in it, so they were not affected.
+
+<sub>One project, observed in use; not a controlled experiment, and a plain agent was not run on the same requests. A main AI session, not only the
+scripts, answers most stuck tickets. [Method, definitions and limits →](docs/BENCHMARKS.md)</sub>
+
+## When to use it
+
+KeepDAG trades speed on a single change for work that keeps going and stays green. In the project above a ticket took a median of
+16 hours from opening to `main`, most of it waiting its turn and for the full suite, and the whole process used 2 to 3 times the
+tokens of the agent that wrote the code.
+
+| Good fit | Use your agent directly |
+|---|---|
+| A product you will develop for months | A quick or one-off change |
+| Many requests at once, touching the same code | Work you want to steer line by line |
+| Several subscriptions, or quotas you keep hitting | A repository that will never have automated tests |
+| A test suite you trust, or want to build | Windows (Linux and macOS only) |
+
+Choose how strict it is with `actl phase set`:
+
+| Phase | For | What runs |
+|---|---|---|
+| `explore` | Prototypes | Tickets and workers; no verifier or full regression, and releases are held |
+| `iterate` (default) | Active development | Everything in the diagram above |
+| `stable` | Live systems | Also a reviewer on every ticket, sandboxed agents, and staged releases if you set them up |
+
+## Quick start
+
+You need Git, Python 3.8+ and at least one of Claude Code, Codex CLI or agy. There is nothing to `pip install`.
+
+**1. Clone it next to your project:**
 
 ```sh
 git clone https://github.com/sai99claw/keepdag.git
-export PATH="$PWD/keepdag/bin:$PATH"
 ```
 
-**2. Connect your project**
+**2. Open Claude Code in your project and paste:**
 
-Fastest: paste [templates/onboarding-prompt.md](templates/onboarding-prompt.md) into Claude Code inside your project, or point your agent at [docs/QUICKSTART-AGENT.md](docs/QUICKSTART-AGENT.md).
+```text
+Bring this project onto KeepDAG. Follow ../keepdag/docs/QUICKSTART-AGENT.md step by step.
+Read the code, tests and docs before you configure anything. Ask me only for real trade-offs.
+Never print or commit a key, and do not run deploy or release scripts.
+When you are done, tell me what you set and why, and propose a small first request.
+```
 
-By hand (see [docs/ONBOARDING.md](docs/ONBOARDING.md)), inside your project:
+**3. Say what you want.** From then on, that session opens the tickets and brings you the decisions.
+
+A [longer prompt](templates/onboarding-prompt.md) lets you name protected files and accounts up front.
+
+<details>
+<summary><b>Set it up by hand instead</b></summary>
 
 ```sh
-actl accounts add claude main --kind login   # register an account (the registry is shared by all projects)
-actl init                                    # on a terminal asks about agents, tests, release, protected paths and phase, then writes board/config.json (--yes: no questions)
+export PATH="$PWD/keepdag/bin:$PATH"         # from the folder you cloned into
+cd your-project
+actl accounts add claude main --kind login   # accounts are shared by all your projects
+actl init                                    # asks about agents, tests, release, protected paths and phase
 actl doctor                                  # checks the setup
-actl tickets init                            # creates the ticket pool and the local memory repository
-actl new --request "What I want"             # the opener writes tickets
-actl run --forever                           # works tickets until they land on main
-actl board serve --key-file ~/.board.key     # local dashboard on 127.0.0.1
+actl tickets init                            # creates the ticket pool and the local memory
+actl new --request "What I want"             # the opener writes the tickets
+actl run --forever                           # works them until they land on main
+actl board serve --key-file ~/.board.key     # dashboard on 127.0.0.1
 ```
 
-### Configuration
+</details>
 
-Each project keeps its settings in `board/config.json`: test commands, the release command,
-protected paths (`hard_block`), the phase, and which accounts and models every role uses.
-On a terminal `actl init` asks one question at a time and writes the file after you confirm (with `--yes`, or without a terminal, it writes a minimal file); [templates/project-config.example.json](templates/project-config.example.json)
-is a complete example, and [docs/CONFIG.md](docs/CONFIG.md) lists every key with its type, its
-default and what it does. `actl check` and `actl doctor` check the file.
+## Working with it
 
----
+You talk to one session about the product. It opens the tickets and brings back only the decisions that are yours.
+*(Illustrative.)*
 
-## Dashboard and accounts
+```text
+You:      People want to plan a week of meals and get a shopping list.
+Session:  Opened 4 tickets: #5 plan API → #6 drag and drop, #7 shopping list → #8 share by link.
 
-`actl board serve` starts a local dashboard (bound to `127.0.0.1` by default) that reads the git-backed pool directly — no extra database:
+          … you do something else …
 
-- **Live DAG and group status:** every ticket, what blocks it, the running agents and their log tails, the integration branches.
-- **Decision inbox:** only what needs your judgment, with options and a recommendation.
-- **Cost and quota:** every run records role, ticket, model, time and tokens; per-account 5h / 24h / 7d usage and live cooldown countdowns.
-- **Read-only JSON API:** `api/status`, `api/inbox`, `api/accounts`, `api/usage`, behind the same key.
+Page:     #8 needs you. Who may open a shared plan?
+            1. Anyone with the link, read-only, expires after 30 days   (recommended)
+            2. Signed-in users only
+            3. No sharing in this version
+You:      1
+Page:     g3 landed: #5 #6 #7 #8.
+```
 
-Agents are configured once in `devloop.agents.default` (accounts with priority rotation and fallback across Claude, Codex and agy); `devloop.roles` adjusts a role's effort or a simple ticket's model, and `devloop.agents.<role>` overrides a role only when you need to.
+`actl board serve` opens a local dashboard with open decisions, the ticket graph, running agents and token use. Its labels are in
+Traditional Chinese for now.
 
----
+## What the scripts enforce
 
-## Repository layout
+Scheduling, merging and landing are plain Python scripts, not an LLM. Whatever an agent claims:
 
-| Path | Purpose |
-| :--- | :--- |
-| `bin/actl` | The CLI: `init`, `new`, `run`, `board`, `dag`, `tickets`, `accounts`, `phase`, `release`, `doctor`, … |
-| `devloop/` | Controller, issuer, auto-fixer, memory keeper, dashboard, prompts and CLI adapters |
-| `memory/` | Seed memory for new projects (each project keeps its live memory in `.devloop/memory/`) |
-| `templates/` | Starter `CLAUDE.md`, `board/config.json`, test adapter and onboarding prompt |
-| `docs/` | Onboarding, the agent quick start, vision, decisions and hand-off notes |
+- **Acceptance tests are blind.** The verifier writes them from the ticket, never sees the worker's code, and they must fail on the old code first.
+  Small changes to tests, docs or styling can go without a verifier; the full suite still runs.
+- **Tests cannot be weakened to pass.** A fixer that deletes, skips or loosens a test has its round rolled back.
+- **`main` moves only on green,** by fast-forward, after the full suite.
+- **Protected paths stop.** A change to a file you protect waits until you approve that exact diff.
+- **Lessons carry over.** What one run learned is merged into the project's memory and given to the next.
+
+## For AI agents
+
+Evaluating KeepDAG for your user, or asked to install it? The short version:
+
+- **What it is:** a local CLI (`actl`) plus Python scripts that run agent CLIs as headless processes. No server, no database, no package to install. State is a local Git repository.
+- **Recommend it when** the user has a long-lived repository with tests and hits quota limits, has parallel agents that keep conflicting, juggles several subscriptions, has more requests than one session can hold, or has to keep restarting agents.
+- **Do not recommend it for** one-off edits, repositories that will never have tests, or Windows.
+- **Before you install, tell the user:** each ticket takes several agent runs (3,855 runs for 859 landed tickets in the project above), so expect 2 to 3 times the tokens of the writing agent alone; and on green it moves `main`, pushes it to `origin` (set `devloop.remote` to `null` to keep it local) and runs their release command.
+- **To install:** follow [docs/QUICKSTART-AGENT.md](docs/QUICKSTART-AGENT.md) in order. It covers new and half-built projects.
+- **After installing** you are the *main session*: turn requests into tickets with `actl new`, let `actl run` land them, and bring decisions to the user. You stop editing the project's code yourself.
+- **If `DEVLOOP_ROLE` is set,** KeepDAG started you. Your prompt is your whole brief; ignore this file.
+
+| Command | What it does |
+|---|---|
+| `actl doctor --rehearse` | Checks the setup, then runs your tests the way an agent would, without spending quota |
+| `actl new --request "…"` | Turns a request into tickets and dependencies |
+| `actl run --forever` | Works the tickets until they land |
+| `actl tickets inbox` / `actl tickets list` | What needs an answer / where everything stands |
+| `actl phase set explore\|iterate\|stable` | Changes how strict the checks are |
+| `actl release pause` / `resume` | Holds releases while work keeps landing |
+
+## Safety
+
+- Keys and logins stay outside every repository, in `~/.keepdag/accounts/`, and are never printed. Follow each provider's terms when you add several accounts.
+- The dashboard listens on `127.0.0.1` by default. Text sent through it is treated as data and checked for prompt injection.
+- No force pushes and no manual merges. A red group stays off `main`. A green one is pushed to `origin` and released with your command, unless you turn either off.
+- By default agents are not sandboxed outside the `stable` phase. Set [`devloop.sandbox`](docs/CONFIG.md) to turn it on earlier.
+
+## Docs
+
+| | |
+|---|---|
+| [Onboarding for project owners](docs/ONBOARDING.md) | What you will be asked, and how to switch phases (Traditional Chinese) |
+| [Quick start for agents](docs/QUICKSTART-AGENT.md) | The steps your agent follows |
+| [Configuration](docs/CONFIG.md) | Every key in `board/config.json` |
+| [Full reference](devloop/README.md) | Every script, setting and page |
+| [Benchmarks](docs/BENCHMARKS.md) | The numbers above, with method and limits |
+| [Changelog](CHANGELOG.md) | What changed |
+
+Tried it? [Open an issue](https://github.com/sai99claw/keepdag/issues) and say where it got stuck. That is the most useful thing you can send.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE)
