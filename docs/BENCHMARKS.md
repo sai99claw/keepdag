@@ -1,6 +1,6 @@
 # Benchmarks: 53 days on one production app
 
-Where the README's numbers come from, how they were counted, and what they do not show.
+Where the numbers in the [README](../README.md) and the [results](RESULTS.md) come from, how they were counted, and what they do not show.
 
 **Source.** The ticket pool, group and run records of one production web + Android app with one developer,
 2026-10-31 to 2026-12-23: 1,262 hours, or 53 days, touching 54 calendar dates (the charts number them day 1 to day 54). It is one project observed in use, not a controlled experiment.
@@ -101,7 +101,7 @@ The main session's context was compacted 36 times in the period, counted in its 
 
 ### One request as a graph
 
-The README's graph is one real request: 24 tickets, 43 dependencies, 9 levels. From the first ticket opened to the last one landed took 30.3
+The graph in the results is one real request: 24 tickets, 43 dependencies, 9 levels. From the first ticket opened to the last one landed took 30.3
 hours and 113 agent runs, and 8 tickets were sent back at least once ([data](assets/data/one_request.csv)).
 
 The charts are drawn by [`make_charts.py`](assets/make_charts.py) from the data in [`assets/data/`](assets/data).

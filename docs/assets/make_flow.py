@@ -51,8 +51,8 @@ def flow(lang, c):
     def box(x, y, w, key, edge=None):
         out.append('<rect x="%g" y="%g" width="%g" height="64" rx="10" fill="%s" stroke="%s" stroke-width="%g"/>'
                    % (x, y, w, c["card"], edge or c["line"], 2 if edge else 1))
-        out.append(text(x + w / 2, y + 28, t[key][0], 15, c["ink"], 600, "middle"))
-        out.append(text(x + w / 2, y + 48, t[key][1], 12, c["soft"], anchor="middle"))
+        out.append(text(x + w / 2, y + 28, t[key][0], 16.5, c["ink"], 600, "middle"))
+        out.append(text(x + w / 2, y + 48, t[key][1], 13.5, c["soft"], anchor="middle"))
 
     def arrow(d):
         out.append('<path d="%s" fill="none" stroke="%s" stroke-width="1.5" marker-end="url(#a)"/>' % (d, c["soft"]))
@@ -64,19 +64,19 @@ def flow(lang, c):
     box(362, 166, 216, "verifier", c["orange"])
     box(612, 98, 150, "gate")
     box(790, 98, 190, "suite")
-    box(1008, 98, 140, "main", c["green"])
+    box(1024, 98, 140, "main", c["green"])
     box(790, 206, 190, "fixer", c["orange"])
-    out.append(text(850, 188, t["bad"], 12, c["ink"], 600, "end") + text(994, 88, t["good"], 12, c["ink"], 600, "middle"))
+    out.append(text(850, 188, t["bad"], 13.5, c["ink"], 600, "end") + text(1001, 121, t["good"], 13.5, c["ink"], 600, "middle"))
     out.append('<line x1="362" x2="578" y1="130" y2="130" stroke="%s" stroke-width="1"/>' % c["line"])
     width = 200 if lang == "en" else 160
     out.append('<rect x="%g" y="118" width="%g" height="24" fill="%s"/>' % (470 - width / 2, width, c["bg"]))
-    out.append(text(470, 134, t["blind"], 12, c["ink"], anchor="middle"))
-    out.append(text(470, 250, t["red"], 12, c["ink"], anchor="middle"))
+    out.append(text(470, 134, t["blind"], 13.5, c["ink"], anchor="middle"))
+    out.append(text(470, 250, t["red"], 13.5, c["ink"], anchor="middle"))
     for d in ("M150 130H178", "M320 130H341V62H360", "M320 130H341V198H360", "M578 62H595V120H610", "M578 198H595V140H610",
-              "M762 130H788", "M980 130H1006", "M860 162V204", "M910 206V164"):
+              "M762 130H788", "M980 130H1022", "M860 162V204", "M910 206V164"):
         arrow(d)
     label = " → ".join("%s: %s" % t[k] for k in ("ask", "ticket", "worker", "verifier", "gate", "suite", "fixer", "main"))
-    return svg(1168, 286, label, out, c)
+    return svg(1184, 286, label, out, c)
 
 
 for mode, colors in MODES.items():
