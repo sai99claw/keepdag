@@ -1104,3 +1104,9 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 這台 16 GB，預設上限是 2 組;專案不用改設定。要調就在 `board/config.json` 設 `devloop.max_test_runs`。
 - 待量：上線後的 swap 與 SSD 寫入，跟 12-23 17 點那一小時(總控量到 50.9 GB)比。
 - 待使用者：要不要重啟 tccd(主線沒動);README 第四版(分支 `readme-v2`，worktree `wt-readme`)等使用者說可以才公開。
+
+## 2026-12-23 D-162:全機搜尋根因(直接改，1d85c78c)
+- 使用者的 tccd 已於 20:25 重啟，卡住的檔案都放掉了;兩個 controller 在 21:00 前都換到 D-161 的版本，這一版等它們自己重啟。
+- README 第五版在 `readme-v2`(ab08b249，worktree `wt-readme`):Neon 與 Opus 審過、逐條查證後改好，預覽已傳給使用者。等使用者說可以：rebase 到 main、跑全套、fast-forward、推送、收掉 worktree。
+- 待使用者：公開文件裡的帳號代號(`agy-office` 等)要不要改成通用名稱。
+- 待量:D-161 上線後的 swap 與 SSD 寫入。
