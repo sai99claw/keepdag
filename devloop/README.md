@@ -2292,6 +2292,9 @@ Platform notes:
   the same way: cut, unmeasured, environment and no-time results leave one `selected tests not
   counted` event; reds are checked on the base under `selected-base`; reds there too leave one
   `selected tests red on the base too` event; only a counted red sends the round back.
+- When another ticket moved the target while these ran, the ticket takes the new target in and runs the
+  cases and the unit tests again. The affected and selected runs are not repeated in that round: one
+  `affected and selected tests not run again` event leaves them to the group regression (D-164).
 - devloop calls only `tests.preflight`, the optional `tests.quick`, `tests.run`, `tests.full` and,
   for the worker's unit tests before merging, `tests.select` and the optional `tests.loadable` (it does not use `regression`). `full` is the regression and must run every layer the
   project has (unit tests, a separate verification layer, every browser engine). `tests.quick`, when

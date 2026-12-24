@@ -126,6 +126,48 @@ class SelectedTestsBeforeMerge(LoopCase):
         self.assertEqual(self.runs(), [["test_unit"], ["test_affected"]], t["history"])
         self.assertFalse([h for h in t["history"] if h["event"] == "selected tests"], t["history"])
 
+    def target_moves_during_select(self, text):
+        """select, asked for the data file the first time, lands a change to data/other.txt on the target."""
+        with open(os.path.join(self.tmp, "select.py"), "a") as fh:
+            fh.write("sys.path.pop(0)   # this file is named like a standard module\n"
+                     "import subprocess\n"
+                     "def git(*a, **k):\n"
+                     "    return subprocess.run(('git',) + a, check=True, capture_output=True, text=True, **k)"
+                     ".stdout.strip()\n"
+                     "mark = %r\n"
+                     "if 'data/GLOSSARY.md' in paths and not os.path.exists(mark):\n"
+                     "    open(mark, 'w').close()\n"
+                     "    ref = git('for-each-ref', '--format=%%(refname)', 'refs/heads/int/')\n"
+                     "    env = dict(os.environ, GIT_INDEX_FILE=mark + '.index')\n"
+                     "    git('read-tree', ref, env=env)\n"
+                     "    blob = git('hash-object', '-w', '--stdin', input=%r)\n"
+                     "    git('update-index', '--add', '--cacheinfo', '100644,' + blob + ',data/other.txt', env=env)\n"
+                     "    tree = git('write-tree', env=env)\n"
+                     "    git('update-ref', ref, git('commit-tree', tree, '-p', ref, '-m', 'another ticket'))\n"
+                     % (os.path.join(self.tmp, "moved"), text))
+
+    def test_a_target_that_moved_repeats_the_unit_tests_and_not_the_advisory_runs(self):
+        self.existing({"data/GLOSSARY.md": "old term\n", "data/other.txt": "one\n",
+                       "tests/test_unit.py": "# passes\n", "tests/test_glossary.py": "# passes\n"})
+        self.config(affected_tests=0)
+        self.target_moves_during_select("two\n")
+        t = self.run_one({"data/GLOSSARY.md": "new term\n", "tests/test_unit.py": "# passes too\n"})
+        self.assertEqual((t["state"], t["round"]), ("landed", 1), t["history"])
+        self.assertEqual(self.runs(), [["test_unit"], ["test_glossary"], ["test_unit"]])
+        self.assertEqual(git(self.proj, "show", "main:data/other.txt").strip(), "two")
+        self.assertEqual(len([h for h in t["history"]
+                              if h["event"] == "affected and selected tests not run again"]), 1, t["history"])
+
+    def test_a_unit_test_broken_by_the_moved_target_still_sends_the_round_back(self):
+        self.existing({"data/GLOSSARY.md": "old term\n", "data/other.txt": "one\n",
+                       "tests/test_unit.py": "# passes\n", "tests/test_glossary.py": "# passes\n"})
+        self.config(affected_tests=0)
+        self.target_moves_during_select("two\n")
+        t = self.run_one({"data/GLOSSARY.md": "new term\n",
+                          "tests/test_unit.py": '# expects ["data/other.txt", "one"]\n'})
+        self.assertEqual((t["state"], t["stuck"]["reason"]), ("stuck", "rounds"), t["history"])
+        self.assertIn("after taking in int/", t["feedback"][-1])
+
     def test_select_unable_to_answer_is_noted_once_and_the_ticket_goes_on(self):
         self.existing({"data/GLOSSARY.md": "old term\n", "tests/test_glossary.py": "# passes\n"})
         self.config(affected_tests=0)

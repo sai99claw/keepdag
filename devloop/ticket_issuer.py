@@ -48,7 +48,8 @@ and the test runs of a free 'unfinished' round that a test limit cut, not counte
      (the project phase, core/phase.rules read at each round start, can turn the verifier and
      its red check (step 1, 4) and the reviewer off: explore runs neither, D-114)
   6. the ticket branch takes in the latest target and moves the target forward (compare-and-swap;
-     if another ticket moved it first, take it in again)
+     if another ticket moved it first, take it in again); what it took in is tested with the
+     cases and the unit tests only, the advisory runs of step 4 are left to the group regression
 
 A step that fails becomes feedback for the next round. A worker or verifier that thinks the
 ticket is wrong hands in {"kind": "revise", "reason": R}; the issuer runs the opener's revision
@@ -1297,7 +1298,7 @@ class Issuer:
                             "this group changed the same files; the next round starts on the "
                             "latest %s and replays this ticket's own commits on it" % (
                                 self.target, self.branch, why, self.target))
-                failed = self.run_cases(t)
+                failed = self.run_cases(t, advisory=False)
                 if failed:
                     return "after taking in %s: %s" % (self.target, failed)
             self.owned(self.ticket())
@@ -1405,12 +1406,14 @@ class Issuer:
             self.save(keep, "worker declared %d changed case(s)" % len(used))
         return None
 
-    def run_cases(self, t):
+    def run_cases(self, t, advisory=True):
         """The tests that must pass before the merge, in one test slot taken when the first of them
         runs, each gate only after the one before it passed: the verifier's acceptance cases
         (cases.run), then the worker's own unit tests (unit_ids, D-118), then the existing tests that
         name what the ticket changed (affected_ids, #58; worked out only once the others passed),
-        then the tests the project's map selects for the changed non-test files (#95). Each run gets
+        then the tests the project's map selects for the changed non-test files (#95). `advisory`
+        False (integrate: they ran this round, before the target was taken in) leaves out the last
+        two (D-164). Each run gets
         budget(): its own cap, keeping MERGE_MARGIN for the merge. Returns the round's feedback when
         one is not green (Stuck env when the environment is not usable), else None."""
         ids = (t.get("cases") or {}).get("run") or []
@@ -1440,6 +1443,11 @@ class Issuer:
                 failed = self.unit_run(units)
                 if failed:
                     return failed
+            if not advisory:
+                self.save(lambda x: event(x, "affected and selected tests not run again",
+                                          why="another ticket moved the target; left to the group regression"),
+                          "affected and selected tests not run again")
+                return None
             touched = self.affected_ids(ids, units)
             if touched:
                 take()

@@ -16,6 +16,8 @@ All notable changes to KeepDAG are recorded here. The format follows
   is stopped, a search left in the background included. Gradle, Kotlin and adb daemons are shared by later runs and stay.
 - macOS: a regression or release that outlived a controller restart is no longer declared dead when the system
   clock was adjusted meanwhile; the boot is told by `kern.bootsessionuuid`, not `kern.boottime` (#104).
+- A ticket that takes in another ticket's merge right before its own runs its cases and unit tests again,
+  no longer the affected and selected runs too: the group regression covers those (D-164).
 - Claude agents may not search the whole machine or home folder (`grep -r ... /`, `find ~`): such a search
   runs for hours, and on macOS each protected folder it meets opens a permission request. Every agent's
   prompt says so too (Codex and agy have no such hook), and the memory consolidator is told the full
