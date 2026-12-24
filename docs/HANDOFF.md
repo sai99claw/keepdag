@@ -1127,4 +1127,11 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 ## 2026-12-24 D-166:#106 只改文件不重測(直接改)
 - 判斷集中在 `devloop/core/noreverify.py`;組那邊是 `controller/groups.py` 的 `gate_clean`,票那邊是 `ticket_issuer.py` 的 `integrate()`。
 - 升級當下已經記成要跑合併測試的組(`main_how: "gate"`),會照舊跑完那一次，之後才是新行為。
-- 看板的修正(DAG 切掉、要你判、主機圖單位與 CPU)在分支 `board-fit`(worktree `wt-board`),全套跑完才落地。
+
+## 2026-12-24 D-167:看板與 README 的圖(直接改)
+- 主線要多看「主線在處理的」那一區(看板或 `actl tickets inbox`):那些卡不再算進使用者的件數，沒人處理就會一直放著。
+- 真的要使用者決定的事，一律用 `actl tickets ask` 放進票池，才會出現在要你判。
+- 看板服務是 launchd `com.franksai.agent-control-board`;這次手動重啟過一次，之後會自己換新版。
+- README 的圖 `docs/assets/requests-*.svg` 是用改版前的寬版 DAG 畫的，沒有留產生的腳本。
+- 還沒處理:#103、#105、#102,Linux 上 3 條 CI 紅燈;SSD 寫入量的比較還沒做。
+- 待使用者：下游專案的 `tests.timeout_seconds.full` 調到 5400，要使用者在那個專案的 session 直接同意。
