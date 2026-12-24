@@ -520,6 +520,9 @@ elif role == "creator":
     elif action == "revised_dag":   # #127: a revised hand-in that also changes the DAG ($FAKE_REVISE_DAG)
         hand({"kind": "revised", "ticket": {"acceptance": ["a possible thing"]}, "cases_wrong": False,
               "note": "dag changed", "dag": json.loads(os.environ["FAKE_REVISE_DAG"])})
+    elif action == "revised_ticket":   # #102: the 'ticket' part is $FAKE_REVISE_TICKET
+        hand({"kind": "revised", "ticket": json.loads(os.environ["FAKE_REVISE_TICKET"]), "cases_wrong": False,
+              "note": "only the case id changed: a -> b"})
     elif action == "unchanged":   # #158: the opener keeps the ticket as written
         hand({"kind": "unchanged", "note": "the ticket stands: item 2 is possible"})
     elif action == "one_ticket":   # issue #1: exactly one ticket

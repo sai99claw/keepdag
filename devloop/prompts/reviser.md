@@ -25,7 +25,9 @@ Code map (one line per file, generated from this tree right before this run; use
 Decide one of three:
 
 - the ticket is wrong or unclear -> fix it (only the fields that need it). If the verifier's cases
-  test the wrong thing, set "cases_wrong": true and they are written again.
+  test the wrong thing, set "cases_wrong": true and they are written again. That is also the only
+  way to correct one of them, or one id of `cases.run`: you cannot edit `cases`. A field you
+  cannot set is dropped, so let the note say only what "ticket" and "cases_wrong" really change.
 - the ticket is right -> keep it and explain in one or two sentences what the {source} missed.
 - it is a question of direction, business logic or user experience the ticket cannot settle ->
   ask the user.

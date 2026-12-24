@@ -309,6 +309,22 @@ def revised_changes(cfg, res):
     return changes
 
 
+def not_applied(cfg, res):
+    """The fields of a 'revised' hand-in a revision does not set (revised_changes leaves them out)."""
+    return sorted(set(res.get("ticket") or {}) - set(revised_changes(cfg, res)))
+
+
+def changed_text(cfg, res):
+    """What a 'revised' hand-in really changed, whatever its note says (#102)."""
+    left = not_applied(cfg, res)
+    return "Changed: %s%s%s" % (
+        ", ".join(sorted(revised_changes(cfg, res))) or "nothing",
+        "\nNOT changed, whatever the note says: %s (a revision cannot set it, or its value has the wrong shape)"
+        % ", ".join(left) if left else "",
+        "\nThe verifier's cases were judged wrong; they are written again next round."
+        if res.get("cases_wrong") else "")
+
+
 # A quoted literal in an acceptance item: `x`, "x", “x”, ‘x’, 「x」 or 『x』.
 QUOTED = re.compile(r'`([^`\n]+)`|"([^"\n]+)"|“([^”\n]+)”|‘([^’\n]+)’|「([^」\n]+)」|『([^』\n]+)』')
 # Words right before a quoted literal that make it the old value: "instead of `a`", "replaces `a`",
@@ -1319,6 +1335,15 @@ def _revise(cfg, pool, ident, source, reason, via, by, cur, outcome):
         return rejected(pool, ident, res.get("text"), via)
     if source == "user" and res.get("kind") in ("revised", "unchanged"):
         changes = revised_changes(cfg, res) if res.get("kind") == "revised" else {}
+        left = not_applied(cfg, res) if res.get("kind") == "revised" else []
+        if left and not changes and not res.get("cases_wrong") and not res.get("dag"):
+            why = ("the opener only changed %s, which a revision cannot set, so #%s would run again as it was. "
+                   "To have a wrong case or case id corrected, answer again and say that the verifier's cases "
+                   "are to be written again" % (", ".join(left), ident))   # #102
+            outcome.update(kind="failed", why=why)
+            print("REVISE FAILED: %s" % why)
+            return 1
+        note = (res.get("note") or "") + (" (NOT changed: %s)" % ", ".join(left) if left else "")
         lock = None
         if res.get("cases_wrong"):
             # F-03: the ready write and the drop of t/<N>-cases under the ticket's issuer lock, so no
@@ -1332,7 +1357,7 @@ def _revise(cfg, pool, ident, source, reason, via, by, cur, outcome):
                 return 1
         try:
             try:
-                user_reset(pool, ident, "ready", res.get("note") or "", changes, bool(res.get("cases_wrong")),
+                user_reset(pool, ident, "ready", note, changes, bool(res.get("cases_wrong")),
                            by=by, dag=res.get("dag") if res.get("kind") == "revised" else None, cfg=cfg)
             except dagedit.Refused as exc:
                 outcome.update(kind="failed", why=str(exc))
@@ -1343,8 +1368,10 @@ def _revise(cfg, pool, ident, source, reason, via, by, cur, outcome):
         finally:
             if lock is not None:
                 os.close(lock)
-        outcome.update(kind="ready", note=res.get("note") or "")
+        outcome.update(kind="ready", note=note)
         print("READY AGAIN after your decision: %s" % (res.get("note") or ""))
+        if res.get("kind") == "revised":
+            print(changed_text(cfg, res))
         dagedit.print_place_hint(pool.snapshot(), ident)
         return 0
     if res.get("kind") == "question":
@@ -1363,7 +1390,7 @@ def _revise(cfg, pool, ident, source, reason, via, by, cur, outcome):
         return 3
     if res.get("kind") == "revised":
         try:
-            changes = apply_revised(cfg, pool, ident, source, res, os.path.basename(run_dir))
+            apply_revised(cfg, pool, ident, source, res, os.path.basename(run_dir))
         except dagedit.Refused as exc:
             outcome.update(kind="failed", why=str(exc))
             print("REVISE FAILED: %s" % exc)
@@ -1371,9 +1398,7 @@ def _revise(cfg, pool, ident, source, reason, via, by, cur, outcome):
         if res.get("cases_wrong"):
             drop_unless_issued(cfg, pool, ident)
         outcome.update(kind="revised", note=res.get("note") or "")
-        print("REVISED: %s\nChanged: %s%s" % (res.get("note") or "", ", ".join(sorted(changes)) or "nothing",
-              "\nThe verifier's cases were judged wrong; they are written again next round."
-              if res.get("cases_wrong") else ""))
+        print("REVISED: %s\n%s" % (res.get("note") or "", changed_text(cfg, res)))
         return 0
     if res.get("kind") != "unchanged":
         outcome.update(kind="failed", why="the opener handed in kind %r - nothing changed" % res.get("kind"))

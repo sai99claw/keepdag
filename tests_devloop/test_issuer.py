@@ -1341,6 +1341,33 @@ class T137Acceptance(LoopCase):
         self.assertEqual(len(lines), 1, git(self.proj, "log", "--format=%an|%s", "main"))
 
 
+class ReviseSaysWhatItChanged(LoopCase):
+    """#102: a revision cannot set `cases`; the opener's note claimed it, and the ticket ran again unchanged."""
+
+    def answer(self, fields):
+        self.env["FAKE_REVISE_TICKET"] = json.dumps(fields)
+        self.add(1, state="stuck", stuck={"reason": "cases", "text": "x"}, cases={"run": ["a"]})
+        self.plan(creator={"1": ["revised_ticket"]})
+        res = self.run_py("ticket_creator.py", "--revise", "1", "--from", "user", "--decision", "revise",
+                          "--reason", "replace a with b in cases.run")
+        return res, self.snap().ticket("1")
+
+    def test_an_edit_of_the_cases_alone_is_refused_and_the_ticket_stays_stuck(self):
+        res, t = self.answer({"cases": {"run": ["b"]}})
+        self.assertEqual((res.returncode, t["state"], t["cases"]), (1, "stuck", {"run": ["a"]}), res.stdout)
+        self.assertIn("REVISE FAILED: the opener only changed cases, which a revision cannot set", res.stdout)
+        self.assertIn("the verifier's cases are to be written again", res.stdout)
+
+    def test_next_to_a_real_change_it_is_named_as_not_changed(self):
+        res, t = self.answer({"cases": {"run": ["b"]}, "acceptance": ["new"]})
+        self.assertEqual((res.returncode, t["state"], t["acceptance"], t["cases"]),
+                         (0, "ready", ["new"], {"run": ["a"]}), res.stdout + res.stderr)
+        self.assertIn("\nChanged: acceptance\nNOT changed, whatever the note says: cases ", res.stdout)
+        [ev] = [h for h in t["history"] if h["event"] == "user decision: ready"]
+        self.assertEqual((ev["fields"], ev["note"]),
+                         (["acceptance"], "only the case id changed: a -> b (NOT changed: cases)"))
+
+
 class ApplyUnapplied(LoopCase):
     """ticket_creator.apply_unapplied: which revise-* hand-ins the issuer writes into the pool."""
 
