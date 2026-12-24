@@ -144,7 +144,7 @@ class WebInput(LoopCase):
         deadline = time.time() + 60
         while time.time() < deadline:
             snap = self.snap()
-            if len(snap.tickets) == 3 and snap.ticket("1")["state"] == "ready":
+            if len(snap.tickets) == 3 and snap.ticket("1")["state"] == "ready" and snap.inbox["p1"]["acked"]:
                 break
             time.sleep(0.5)
         snap = self.snap()
