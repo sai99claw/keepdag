@@ -591,6 +591,8 @@ def guide_rows(root, guide, files):
 SELECT_SAMPLE = 20
 SELECT_TIMEOUT = 15
 SELECT_GATES = "pre-merge unit tests, affected tests, selected run"
+SELECT_UPDATES = ("; a ticket whose verifier updates an old test stops with an env page unless its hand-in "
+                  "names that file's test ids")
 BROWSER_HINT = re.compile(r"\b(playwright|selenium|puppeteer|cypress)\b", re.I)
 BROWSER_PATH_HINT = re.compile(r"(^|[/_.-])(e2e|browser|playwright|selenium|puppeteer|cypress)([/_.-]|$)", re.I)
 
@@ -620,7 +622,7 @@ def select_rows(root, timeout=SELECT_TIMEOUT):
                    "test file(s) to a test id" % len(sample))
     else:
         problem = "tests.select mapped none of %d sampled test file(s) to a test id" % len(sample)
-    return [("warning", "%s: %s will skip" % (problem, SELECT_GATES),
+    return [("warning", "%s: %s will skip%s" % (problem, SELECT_GATES, SELECT_UPDATES),
              "set tests.select in board/config.json to map each changed file on stdin to test ids "
              "on stdout (devloop/README.md, Test interface)")]
 

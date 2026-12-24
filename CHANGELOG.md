@@ -27,6 +27,8 @@ All notable changes to KeepDAG are recorded here. The format follows
   session's questions, sign-ins and payments, `hard_block` stops, groups waiting for a look and the user's own
   requests; the rest is folded under 主線在處理的 and not counted. The host tab has scales, units, a readout under
   the pointer and CPU usage (new sample field `cpu_percent`). `actl board serve` restarts itself on new KeepDAG code.
+- In a project without `tests.select`, an old test the verifier updated is run by the ids its hand-in names; with none
+  the ticket stops with an `env` page naming the setting, instead of using up its rounds (#107).
 - Controllers and the dashboard no longer restart for a KeepDAG commit that changed only documents or tests: a
   controller dispatches nothing until its running jobs have ended, and 6 of 38 such waits on one project were for nothing.
 - The dashboard starts no second read of a view while the first has not returned. An open page reloads every 30 s;

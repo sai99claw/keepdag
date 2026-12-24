@@ -941,7 +941,9 @@ class Issuer:
         """Validate the verifier hand-in's `test_updates` and map their paths to test ids via
         select. Returns (updates, ids, problem); refuses non-list/non-object entries, missing
         path/old/acceptance, paths not changed on cases_branch, paths already owned by the
-        worker's `updates_tests`, or paths that select cannot map."""
+        worker's `updates_tests`, or paths that select cannot map. A path select does not map is run by
+        the hand-in's own `run` ids of that file; without one, a select that is missing or fails is the
+        project's to repair: Stuck env (#107)."""
         updates = vh.result.get("test_updates")
         if updates is None:
             updates = []
@@ -971,11 +973,27 @@ class Issuer:
             paths.append(path)
         if not paths:
             return [], [], None
-        ids, unmapped, why = self.select(list(dict.fromkeys(paths)))
-        if why:
-            return [], [], "verifier test_updates could not be mapped to test ids: %s" % why
-        if unmapped:
-            return [], [], "verifier test_updates did not map to test ids: %s" % ", ".join(unmapped[:10])
+        paths = list(dict.fromkeys(paths))
+        ids, unmapped, why = self.select(paths)
+        run = [str(x) for x in vh.result.get("run") or []]
+        left = []
+        for path in paths if why else unmapped:
+            own = [i for i in run if testrun.ids_overlap(i, path)]
+            ids += [i for i in own if i not in ids]
+            if not own:
+                left.append(path)
+        if left:
+            tests = self.cfg.raw.get("tests") if isinstance(self.cfg.raw.get("tests"), dict) else {}
+            names = ", ".join(left[:10])
+            if why or not (tests.get("select") or tests.get("adapter") == "unittest"):
+                raise Stuck("env", "the verifier updated old tests this ticket redefines (test_updates), and "
+                            "devloop cannot tell which test ids run them: %s. %s. Set tests.select in "
+                            "board/config.json so that it maps a changed test file to its test ids "
+                            "(devloop/README.md, Test interface), or have the ticket revised so that these "
+                            "files are in updates_tests (the worker's)." % (
+                                names, "tests.select failed: " + why if why else "tests.select is not set"))
+            return [], [], ("verifier test_updates did not map to test ids: %s; when they are tests, put their "
+                            "test ids in `run` too" % names)
         if not ids:
             return [], [], "verifier test_updates selected no test ids"
         return updates, ids, None
@@ -996,11 +1014,11 @@ class Issuer:
             return
         if self.cases_problem(vh):
             return
-        updates, update_ids, problem = self.verifier_test_updates(vh)
-        if problem:
-            return
-        ids = list(dict.fromkeys([str(x) for x in vh.result["run"]] + update_ids))
         try:
+            updates, update_ids, problem = self.verifier_test_updates(vh)
+            if problem:
+                return
+            ids = list(dict.fromkeys([str(x) for x in vh.result["run"]] + update_ids))
             wrong = self.red_check(ids, update_ids) if update_ids else self.red_check(ids)
             if wrong:
                 return

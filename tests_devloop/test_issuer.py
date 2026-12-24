@@ -3736,6 +3736,35 @@ class VerifierTestUpdates(LoopCase):
         self.assertIn("updated tests already pass before the change", t["feedback"][-1])
         self.assertIn("test_old", t["feedback"][-1])
 
+    def test_updates_the_project_cannot_map_run_by_the_hand_in_or_stop_as_env(self):
+        """#107: no round of the verifier repairs a missing tests.select."""
+        import ticket_issuer
+        path = "web/a.test.ts"
+
+        def ask(run, select, tests):
+            iss = ticket_issuer.Issuer.__new__(ticket_issuer.Issuer)
+            iss.repo, iss.target, iss.cases_branch = mock.Mock(), "main", "t/1-cases"
+            iss.repo.out.return_value = path + "\n"
+            iss.cfg = mock.Mock(raw={"tests": tests})
+            iss.ticket = lambda: {"acceptance": ["a"]}
+            iss.select = lambda paths: (list(select[0]),) + select[1:]
+            return iss.verifier_test_updates(mock.Mock(result={
+                "run": run, "test_updates": [{"path": path, "acceptance": "a", "old": "OLD"}]}))[1:]
+        unmapped = ([], [path], None)
+        for run in ([path], [path + "::old name"], [path + ".old name"]):
+            self.assertEqual(ask(["case_1"] + run, unmapped, {}), (run, None))
+            self.assertEqual(ask(["case_1"] + run, ([], [], "select rc 2"), {"select": "x"}), (run, None))
+        for select, tests, words in ((unmapped, {}, "tests.select is not set"),
+                                     (([], [], "select rc 2"), {"select": "x"}, "tests.select failed: select rc 2")):
+            with self.assertRaises(ticket_issuer.Stuck) as stop:
+                ask(["case_1"], select, tests)
+            self.assertEqual(stop.exception.reason, "env")
+            self.assertIn(words, stop.exception.text)
+            self.assertIn(path, stop.exception.text)
+        for tests in ({"select": "x"}, {"adapter": "unittest"}):   # the project maps tests: this path is none
+            ids, problem = ask(["case_1"], unmapped, tests)
+            self.assertIn("did not map to test ids: " + path, problem)
+
     def test_verifier_prompt_requires_the_search_declarations_and_e2e_timing(self):
         with open(os.path.join(LOOP, "prompts", "verifier.md")) as fh:
             text = " ".join(fh.read().split())

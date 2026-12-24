@@ -2153,7 +2153,9 @@ Platform notes:
   refuses a cases branch that changes an `updates_tests` path or another ticket's `T<n>Acceptance`
   definition (`case_definitions`) with one `verifier changes refused` event, one feedback line to
   the verifier only, and a free `red_check` round (keeping the worker's work); a failed merge of
-  `t/<N>-cases` into `t/<N>` is a free `merge` round (#101). The issuer maps updated paths through `tests.select`, adds
+  `t/<N>-cases` into `t/<N>` is a free `merge` round (#101). The issuer maps updated paths through `tests.select` (a
+  path it does not map is run by the hand-in's own `run` ids of that file; with none, a `tests.select` that is not set
+  or fails stops the ticket with an `env` page naming it, not a round for the verifier, #107), adds
   those ids to the red check and the ticket's case gate, and records the declarations under
   `cases.test_updates`. Each selected updated test must fail on old code and pass on the ticket
   branch. Because the update came from the cases branch it is not an undeclared worker test edit;
