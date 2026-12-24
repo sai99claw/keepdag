@@ -27,6 +27,9 @@ All notable changes to KeepDAG are recorded here. The format follows
   session's questions, sign-ins and payments, `hard_block` stops, groups waiting for a look and the user's own
   requests; the rest is folded under 主線在處理的 and not counted. The host tab has scales, units, a readout under
   the pointer and CPU usage (new sample field `cpu_percent`). `actl board serve` restarts itself on new KeepDAG code.
+- The opener of a flaky case's fix ticket runs beside the controller. Until now a landing with a flaky case stopped
+  landing, merging and dispatching until that ticket was written, for minutes; the page now says `being opened now`
+  and is filled in when the opener ends.
 - A group whose branch differs from the commit its regression was green on only in `devloop.no_reverify_paths` lands
   without another regression, also when main conflicted there and the merge was resolved by the fixer or by hand.
 - The dashboard names the test runs a regression or release waits for when it waits for the whole machine (#110).

@@ -3677,7 +3677,7 @@ class T113Acceptance(LoopCase):
 
     # ------------------------------------------------------------ acceptance 5
 
-    def test_a5_stuck_group_opens_the_ticket_before_its_still_red_page(self):
+    def test_a5_the_still_red_page_of_a_stuck_group_names_the_ticket(self):
         self.commit_files("flaky_a.txt")
         self.config(max_rounds=1)
         self.add(1)
@@ -3690,7 +3690,6 @@ class T113Acceptance(LoopCase):
         page = self.page("decision", "still red after")
         line = self.flaky_line(page)
         self.assertTrue(line.endswith(" - fix ticket: #2"), line)
-        self.assertLessEqual(self.opened_at(2).get("at"), page.get("at"))
 
     def test_a5_release_failed_page_names_the_fix_ticket(self):
         self.commit_files("flaky_a.txt")
@@ -3705,6 +3704,85 @@ class T113Acceptance(LoopCase):
         page = self.page("decision", "but the release failed")
         line = self.flaky_line(page)
         self.assertTrue(line.endswith(" - fix ticket: #2"), line)
+
+
+class OpenerBesideTheController(LoopCase):
+    """The opener of a flaky case's fix ticket takes minutes: the controller's tick does not wait for it."""
+
+    def start(self, script):
+        """g1 landed with a flaky case; its landed page is written while the opener (`script`) runs."""
+        import ticket_controller
+        from core.config import Config
+        g = {"id": "g1", "branch": "int/g1", "state": "landed", "release": "held", "members": [], "job": None,
+             "release_held": {"phase": "explore"},
+             "history": [{"event": "flaky: a", "flaky": [{"id": "a", "message": "m"}]}]}
+        self.pool.update(lambda tx: tx.put_group(g), "test: group g1")
+        ctl = ticket_controller.Controller(Config(self.proj), self.pool)
+        self.addCleanup(lambda: [ctl.drop_child(k) for k in list(ctl.children)])
+        ctl.opener_argv = lambda req, origin: [sys.executable, "-c", script]
+        began = time.time()
+        text = ctl.flaky_fix(self.group(), "abc")
+        self.assertLess(time.time() - began, 10)
+        self.pool.report("landed", "g1", ticket_controller.with_flaky("landed", self.group(), text))
+        return ctl
+
+    def group(self):
+        return self.snap().groups["g1"]
+
+    def last(self):
+        [page] = [r for r in self.snap().inbox.values() if r.get("ref") == "g1"]
+        return page["text"].split("fix ticket: ")[1], [h for h in self.group()["history"]
+                                                       if h["event"].startswith("flaky fix")]
+
+    def wait(self, ctl):
+        for proc in list(ctl.children.values()):
+            proc.wait(timeout=30)
+
+    def test_the_tick_goes_on_and_no_second_opener_starts_for_the_same_case(self):
+        ctl = self.start("import time; time.sleep(60)")
+        ctl.collect_openers(self.snap())
+        self.assertEqual(self.last(), ("being opened now", []))
+        self.assertEqual(len(ctl.children), 1)
+        self.assertEqual(ctl.flaky_fix(self.group(), "abc"), "being opened now")
+        other = dict(self.group(), id="g2", openers=None)
+        self.pool.update(lambda tx: tx.put_group(other), "test: group g2")
+        self.assertEqual(ctl.flaky_fix(other, "abc"), "being opened for g1")
+        self.assertEqual(len(ctl.children), 1)
+
+    def test_the_page_and_the_event_name_the_ticket_also_after_a_restart(self):
+        import ticket_controller
+        from core.config import Config
+        for restarted in (False, True):
+            with self.subTest(restarted=restarted):
+                ctl = self.start("pass")
+                self.wait(ctl)
+                self.add(4, state="ready", origin={"kind": "flaky", "group": "g1", "ids": ["a"]})
+                if restarted:
+                    ctl = ticket_controller.Controller(Config(self.proj), self.pool)
+                ctl.collect_openers(self.snap())
+                text, events = self.last()
+                self.assertEqual((text, [e["opened"] for e in events]), ("#4", [["4"]]))
+                self.assertNotIn("openers", self.group())
+                self.assertEqual(ctl.children, {})
+            self.doCleanups()
+            self.setUp()
+
+    def test_an_opener_that_failed_is_named_with_its_exit_code(self):
+        ctl = self.start("raise SystemExit(3)")
+        self.wait(ctl)
+        ctl.collect_openers(self.snap())
+        text, events = self.last()
+        self.assertTrue(text.startswith("none opened (ticket_creator exit 3 (log: "), text)
+        self.assertEqual([e["opened"] for e in events], [[]])
+
+    def test_a_restart_on_new_code_does_not_wait_for_an_opener(self):
+        import ticket_controller
+        ctl = self.start("import time; time.sleep(60)")
+        ctl.tick = lambda: True
+        ctl.remind = lambda: None
+        ctl.restart_to = "f" * 40
+        self.assertEqual(ctl.run(forever=True), ticket_controller.RESTART)
+        self.assertIsNone(next(iter(ctl.children.values())).poll())
 
 
 class DroppedFixRoundUnits(LoopCase):
@@ -4248,13 +4326,13 @@ class FlakyRerunUnits(LoopCase):
         self.pool.update(lambda tx: tx.put_group(g), "test: group g1")
         ctl = ticket_controller.Controller(Config(self.proj), self.pool)
         ctl.start_fixer = lambda *a: self.fail("no fixer at max_rounds")
-        ctl.open_fix = lambda origin, request: (['7'], None)
+        ctl.start_opener = lambda gid, rec, request: None
         ctl.after_regression("g1", {"kind": "regression", "out": paths["after"]}, 1)
         pages_ = [p for p in self.snap().inbox.values() if p.get("kind") == "decision" and p.get("ref") == "g1"]
         self.assertEqual(len(pages_), 1)
         self.assertIn("refs/devloop/dropped/g1-r1", pages_[0]["text"])
         self.assertEqual(pages_[0]["text"].splitlines()[-1],
-                         "flaky (passed when run again): m.slow (first) - fix ticket: #7")
+                         "flaky (passed when run again): m.slow (first) - fix ticket: being opened now")
         events = [h for h in self.snap().groups["g1"]["history"] if h["event"].startswith("flaky:")]
         self.assertEqual([e["flaky"] for e in events], [[{"id": "m.slow", "message": "first\nsecond"}]])
 
@@ -4467,7 +4545,18 @@ class FlakyFixUnits(LoopCase):
         g = {"id": "g1", "branch": "int/g1", "state": "verified", "members": [], "history": history}
         self.pool.update(lambda tx: tx.put_group(g), "test: group g1")
         ctl = ticket_controller.Controller(Config(self.proj), self.pool)
-        ctl.open_fix = lambda origin, request: (calls.append((origin, request)), result)[1]
+        ctl.start_opener = lambda gid, rec, request: calls.append((rec["origin"], request)) or recs.append(rec)
+        recs, start = [], ctl.flaky_fix
+
+        def flaky_fix(g, sha):
+            """The fix text once the opener, stubbed with `result`, has ended."""
+            text = start(g, sha)
+            if not recs:
+                return text
+            [rec] = recs
+            left = rec["origin"]["ids"]
+            return ctl.flaky_fixed(g["id"], rec["already"], rec["ids"], left, *result, rec)
+        ctl.flaky_fix = flaky_fix
         return ctl, g
 
     def fix_events(self):
@@ -4567,6 +4656,7 @@ class FixGroupLine(LoopCase):
         self.pool.update(lambda tx: tx.put_group(g), "test: group g1")
         ctl = ticket_controller.Controller(Config(self.proj), self.pool)
         ctl.open_fix = lambda origin, request: (calls.append((origin, request)), (["7"], None))[1]
+        ctl.start_opener = lambda gid, rec, request: calls.append((rec["origin"], request))
         return ctl, g
 
     def test_flaky_request_ends_with_the_group_line(self):

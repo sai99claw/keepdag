@@ -207,7 +207,8 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
             busy = self.tick()
             self.remind()
             if self.restart_to is not None:
-                if not self.children and not self.stopping:
+                # an opener goes on by itself: the restarted controller reads what it left (collect_openers)
+                if not [k for k in self.children if not k.startswith("opener:")] and not self.stopping:
                     return RESTART             # #227: main() releases the lock and runs the new code
             elif not busy and not forever:
                 if self.blocked_by:
@@ -282,7 +283,7 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
         # work that only waits for memory, or for the sandbox (#48), is not busy
         short = self.memory_short() is not None or self.sandbox_why is not None
         active = [g for g in snap.groups.values()
-                  if g.get("state") == "verified" or g.get("job")
+                  if g.get("state") == "verified" or g.get("job") or g.get("openers")
                   or (g.get("state") == "open" and not self.open_stays(snap, g))
                   or (not short and g.get("state") == "open" and self.open_has_work(snap, g))
                   or (not short and g.get("state") in ("pr", "fixing") and chain.waits_for(snap, g["id"]) is None
@@ -359,6 +360,7 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
                 self.after_merge(g["id"], rc)
             else:
                 self.after_fixer(g["id"], rc)
+        self.collect_openers(self.pool.snapshot())
         if not self.blocked_by:
             self.start_queued_release()         # D-146: no release starts while the project is not runnable
         self.reap_unreferenced()

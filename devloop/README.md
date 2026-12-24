@@ -2339,11 +2339,13 @@ Platform notes:
   6 or more failing rows, or a rerun that cannot answer (rc 86 / 2): no rerun effect. Every report
   has `flaky` ([{"id", "message"}], [] when none); the controller writes a `flaky:` group event for
   a non-empty one, and the landed page, the release-failed page and both "still red after N fix
-  rounds" pages end with `flaky (passed when run again): <id> (<message>); ...`. Before such a page
+  rounds" pages end with `flaky (passed when run again): <id> (<message>); ...`. With such a page
   (once per landing or stuck ending) the controller has the opener open one fix ticket (origin
   `{"kind": "flaky", "group", "ids"}`) for the flaky ids no open fix ticket carries (open: any state
   but landed or cancelled), writes one `flaky fix` group event, and the flaky line names the ticket:
-  `... - fix ticket: #12, #9 (already open)` (or `none opened (<problem>)`). The rerun is the
+  `... - fix ticket: #12, #9 (already open)` (or `none opened (<problem>)`). The opener takes minutes and
+  runs beside the controller, which goes on landing, merging and dispatching: until it ends the page says
+  `being opened now`, then the page and the event name what came of it. The rerun is the
   gate's one second look, not a fix: agents still must not hide a flaky test with sleeps or
   retries in the test. With `devloop.max_load_per_cpu` set (#89; see Host pressure), a red stage
   that ended under pressure first waits for calm (within the time left) and then reruns every
