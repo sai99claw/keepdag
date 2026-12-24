@@ -1432,6 +1432,11 @@ time), and its run gets `release_timeout_seconds` from when the slot or machine 
 worktree and `worktree_setup` are made inside the hold, and its command gets `DEVLOOP_SLOT` or
 `DEVLOOP_MACHINE` so a devloop-started run inside it takes nothing.
 
+What holds up a whole group goes first: while a fixer, a merger, a merge gate, or a regression or release
+without `regression_exclusive` waits, every other agent and test run of every project leaves the next free
+slot (and, for a test run, the next free place) to it (`slots/first`, `slots/first-test`). Nothing that runs is
+stopped.
+
 `max_test_runs` (default null = one per 8 GiB of memory, at least 1; counted only when `machine_slots`
 is set) caps the test runs on the machine: the slots bound agents, but an agent's own `run_tests.py`
 runs inside its slot, so without this cap every agent could start browsers or emulators at once.

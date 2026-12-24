@@ -27,6 +27,9 @@ All notable changes to KeepDAG are recorded here. The format follows
   session's questions, sign-ins and payments, `hard_block` stops, groups waiting for a look and the user's own
   requests; the rest is folded under 主線在處理的 and not counted. The host tab has scales, units, a readout under
   the pointer and CPU usage (new sample field `cpu_percent`). `actl board serve` restarts itself on new KeepDAG code.
+- The fixer, the merger, merge gates and a regression that is not exclusive get the next free machine slot and test
+  place before other agents and tests. A fixer that held up a whole chain waited over 20 minutes while later tickets took
+  every slot that came free.
 - With `devloop.aggressive_parallel`, a ticket of a later group is merged only once its integration branch holds the
   main an earlier group landed: it waits for that merge, takes it in and runs its tests again. When main conflicts, the
   merge step starts at once instead of after the whole group. `actl doctor` lists what does not hold main yet (#109).

@@ -124,7 +124,7 @@ def verify(cfg, branch, out_path):
         stage = "preflight"
     put_live(cfg, branch, sha, out_path, stage)
     take, busy = ((slots.take_machine, slots.machine_busy) if cfg.regression_exclusive
-                  else (slots.take_test_run, slots.busy))
+                  else (slots.take_regression, slots.busy))
     slot = take(cfg, began + cfg.regression_timeout_seconds)
     if slot is None:
         osx.write_json(out_path, {"status": testrun.UNMEASURED, "sha": sha,

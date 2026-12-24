@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -87,6 +88,41 @@ class Cap(unittest.TestCase):
         whole = slots.take_machine(cfg, time.time() + 5)
         self.addCleanup(whole.release)
         self.assertIsNone(slots.take_test_run(cfg, time.time(), "t", ids=["test_store"]))
+
+    def test_the_next_free_slot_and_place_go_to_who_holds_up_a_group(self):
+        cfg = self.cfg(machine_slots=1, max_test_runs=1)
+        for run in (False, True):
+            def start(first, out):
+                take = slots.take_test_run if run else slots.take
+                slot = take(cfg, time.time() + 20, first=first)
+                out.append(first)
+                time.sleep(0.2)
+                slot.release()
+            held, order = (slots.take_test_run if run else slots.take)(cfg, time.time()), []
+            others = [threading.Thread(target=start, args=(False, order)) for _ in range(4)]
+            for t in others:
+                t.start()
+            time.sleep(0.6)
+            urgent = [threading.Thread(target=start, args=(True, order)) for _ in range(2)]
+            for t in urgent:
+                t.start()
+            time.sleep(1.2)
+            held.release()
+            for t in others + urgent:
+                t.join()
+            self.assertEqual(order[0], True, order)
+            self.assertEqual(sorted(order), [False] * 4 + [True] * 2, "nobody is left out")
+
+    def test_an_agents_own_test_leaves_the_place_but_not_for_a_waiting_fixer(self):
+        cfg = self.cfg(machine_slots=1, max_test_runs=1)
+        slot = slots.take(cfg, time.time())
+        with mock.patch.dict(os.environ):
+            fixer = threading.Thread(target=lambda: slots.take(cfg, time.time() + 3, first=True))
+            fixer.start()
+            time.sleep(0.5)
+            os.environ[slots.ENV] = slot.path
+            self.assertTrue(self.take(cfg), "a waiting fixer needs a slot, not the place")
+        fixer.join()
 
     def test_the_default_follows_memory(self):
         for gib, want in ((4, 1), (16, 2), (64, 8)):

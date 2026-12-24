@@ -785,7 +785,8 @@ class Pending:
             began = time.time()
             what = " ".join(str(x) for x in ("agent", self.chain_role or self.role,
                                              "ticket %s" % self.ticket if self.ticket else None) if x)
-            self.slot = slots.take(self.cfg, slots.wait_deadline(self.cfg, began), what)
+            self.slot = slots.take(self.cfg, slots.wait_deadline(self.cfg, began), what,
+                                   first=(self.chain_role or self.role) in slots.FIRST_ROLES)
             took = time.time() - began
             self.waited += took
             self.slot_waited += took

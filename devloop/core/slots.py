@@ -27,6 +27,11 @@ take_test_run also holds one of <machine folder>/slots/test-<i> (i = 0..max-1; n
 GIB_PER_TEST_RUN GiB of memory, at least 1). A process under a test command (DEVLOOP_TEST_RUN, set by
 testrun.run and a release) takes none, and neither does a light run (light(): devloop.heavy_tests).
 
+Who goes first: what holds up a whole group (the fixer, the merger, a merge gate, a regression or release
+that is not exclusive: `first`) holds a LOCK_EX on slots/first while it waits for a slot, and on
+slots/first-test while it waits for a test place too; every other taker leaves a free slot (place) to it. One
+that finds the mark taken by another `first` waiter waits beside it. Runs already under way are not stopped.
+
 Holder stamps (#35): the holder of a slot or of the exclusive mark (LOCK_EX) writes <lock file>.holder
 (JSON: pid, host, project, started, what) right after it takes the lock and removes it before it lets go,
 so a waiter that gives up can name who holds the machine (holders()). A stamp whose lock is free (its
@@ -52,6 +57,8 @@ GIB_PER_TEST_RUN = 8
 LIGHT_IDS = 20       # a run of more ids than this is heavy, whatever they are
 GATE = "exclusive"
 TESTS = "tests"
+FIRST, FIRST_TEST = "first", "first-test"
+FIRST_ROLES = ("fixer", "merger")
 HOLDER = ".holder"
 
 
@@ -139,19 +146,46 @@ def wait_busy(cfg, waited):
     return busy(cfg, waited, "devloop.slot_wait_seconds %s" % getattr(cfg, "slot_wait_seconds", None))
 
 
-def take(cfg, deadline, what=None):
+class _Turn:
+    """Whose turn a free slot or place of `mark` is, for one waiting taker (see "Who goes first")."""
+
+    def __init__(self, folder, mark, first):
+        self.path, self.first, self.held = os.path.join(folder, mark), first, None
+
+    def mine(self):
+        """True when this taker may try now; a `first` one always may, and marks that it waits."""
+        if self.first:
+            self.held = self.held or _try(self.path)
+            return True
+        probe = _try(self.path, fcntl.LOCK_SH)
+        if probe is None:
+            return False
+        probe.release()
+        return True
+
+    def end(self):
+        if self.held is not None:
+            self.held.release()
+
+
+def take(cfg, deadline, what=None, first=False):
     """An agent's slot: a held Slot, a free pass when none is needed, or None when no slot came free
     before `deadline` (a time.time() value; None = wait until one is free, never None). Polls about
-    every POLL seconds. The exclusive mark does not keep it off. `what` goes into the holder stamp."""
+    every POLL seconds. The exclusive mark does not keep it off. `what` goes into the holder stamp.
+    `first`: every other taker leaves the next free slot to it."""
     if not needed(cfg):
         return Slot()
-    paths = _paths(cfg, osx.makedirs(slot_dir(cfg)))
-    while True:
-        slot = _first(paths)
-        if slot:
-            return _stamped(cfg, slot, what)
-        if not _pause(deadline, POLL):
-            return None
+    folder = osx.makedirs(slot_dir(cfg))
+    paths, turn = _paths(cfg, folder), _Turn(folder, FIRST, first)
+    try:
+        while True:
+            slot = _first(paths) if turn.mine() else None
+            if slot:
+                return _stamped(cfg, slot, what)
+            if not _pause(deadline, POLL):
+                return None
+    finally:
+        turn.end()
 
 
 def light(cfg, ids):
@@ -165,42 +199,54 @@ def light(cfg, ids):
                    for i in ids for p in heavy)
 
 
-def take_test_run(cfg, deadline, what=None, place_deadline=None, ids=None):
+def take_test_run(cfg, deadline, what=None, place_deadline=None, ids=None, first=False):
     """A test run (run_tests.py, the issuer's red check and case runs, and the regression and release
     of a project without devloop.regression_exclusive): a free pass when devloop.machine_slots is
     null or DEVLOOP_MACHINE is set. Otherwise, whatever this project's regression_exclusive, waits
     until no regression holds the mark, then takes a slot (only when DEVLOOP_SLOT is unset), one of
     the devloop.max_test_runs places (unless DEVLOOP_TEST_RUN is set or the run of `ids` is light()) and a share of slots/tests,
-    held until release(). `place_deadline`: a later deadline that counts while only the place is missing. None when that did not happen before `deadline`
+    held until release(). `place_deadline`: a later deadline that counts while only the place is missing. `first`: other takers leave the next free slot and place to it. None when that did not happen before `deadline`
     (None = no limit)."""
     if cfg.machine_slots is None or os.environ.get(MACHINE_ENV):
         return Slot()
     folder = osx.makedirs(slot_dir(cfg))
     paths = [] if os.environ.get(ENV) else _paths(cfg, folder)
     places = [] if os.environ.get(RUN_ENV) or light(cfg, ids) else _places(cfg, folder)
-    while True:
-        until = deadline
-        gate = _try(os.path.join(folder, GATE), fcntl.LOCK_SH)
-        if gate is not None:
-            try:
-                slot = _first(paths) if paths else Slot()
-                place = (_first(places) if places else Slot()) if slot is not None else None
-                if place is not None:
-                    tests = _try(os.path.join(folder, TESTS), fcntl.LOCK_SH)
-                    if tests is not None:
-                        for part in (slot, place):
-                            if part.path:
-                                _stamped(cfg, part, what or "test run")
-                        return Machine(slot.path, [slot, place, tests])
-                    place.release()
-                elif slot is not None and place_deadline is not None:
-                    until = place_deadline
-                if slot is not None:
-                    slot.release()
-            finally:
-                gate.release()
-        if not _pause(until, POLL if gate is not None else GATE_POLL):
-            return None
+    turn, place_turn = _Turn(folder, FIRST, first), _Turn(folder, FIRST_TEST, first)
+    try:
+        while True:
+            until = deadline
+            gate = _try(os.path.join(folder, GATE), fcntl.LOCK_SH)
+            if gate is not None:
+                try:
+                    slot = (_first(paths) if turn.mine() else None) if paths else Slot()
+                    place = None
+                    if slot is not None:
+                        place = (_first(places) if place_turn.mine() else None) if places else Slot()
+                    if place is not None:
+                        tests = _try(os.path.join(folder, TESTS), fcntl.LOCK_SH)
+                        if tests is not None:
+                            for part in (slot, place):
+                                if part.path:
+                                    _stamped(cfg, part, what or "test run")
+                            return Machine(slot.path, [slot, place, tests])
+                        place.release()
+                    elif slot is not None and place_deadline is not None:
+                        until = place_deadline
+                    if slot is not None:
+                        slot.release()
+                finally:
+                    gate.release()
+            if not _pause(until, POLL if gate is not None else GATE_POLL):
+                return None
+    finally:
+        turn.end()
+        place_turn.end()
+
+
+def take_regression(cfg, deadline):
+    """What a regression or release without devloop.regression_exclusive takes: a test run, first in line."""
+    return take_test_run(cfg, deadline, first=True)
 
 
 def take_machine(cfg, deadline, what=None):

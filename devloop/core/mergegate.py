@@ -260,7 +260,7 @@ def run(cfg, repo, tree, pre, plan_rows, keep_dir, what, name=None):
     if not ids:
         return Gate(NONE)
     began = time.time()
-    slot = slots.take_test_run(cfg, slots.wait_deadline(cfg, began), what, ids=ids)
+    slot = slots.take_test_run(cfg, slots.wait_deadline(cfg, began), what, ids=ids, first=True)
     if slot is None:
         return Gate(ENV, ids, detail="no test slot came free: %s" % slots.wait_busy(cfg, time.time() - began))
     try:

@@ -466,7 +466,7 @@ def _take(cfg, gid, sha, log, live_name):
     inflight.put(cfg, live_name, {"kind": "release", "group": gid, "sha": sha, "log": log, "result": None,
                                   "stage": stage, "stamp": osx.stamp(), "since": osx.now()})
     take, busy = ((slots.take_machine, slots.machine_busy) if cfg.regression_exclusive
-                  else (slots.take_test_run, slots.busy))
+                  else (slots.take_regression, slots.busy))
     began = time.time()
     hold = take(cfg, began + cfg.regression_timeout_seconds)
     return hold, (None if hold is not None else busy(cfg, time.time() - began))
