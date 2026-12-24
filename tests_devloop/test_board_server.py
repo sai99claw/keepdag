@@ -1398,6 +1398,46 @@ class ByNameHelpers(unittest.TestCase):
             self.assertIsNone(inspect.signature(getattr(ticket_creator, fn)).parameters["by"].default)
 
 
+class OneReadPerView(LoopCase):
+    """A read that never returns does not gather more of them, and the other tabs go on working."""
+
+    def test_a_hung_tab_is_read_once_and_the_others_answer(self):
+        import urllib.error
+        import urllib.request
+        reads = os.path.join(self.tmp, "reads")
+        code = ("import sys, time; sys.path.insert(0, %r); import board; draw = board.render\n"
+                "def render(cfg, snap, key='', query=None, **kw):\n"
+                "    if (query or {}).get('tab') == 'live':\n"
+                "        open(%r, 'a').write('x'); time.sleep(120)\n"
+                "    return draw(cfg, snap, key, query, **kw)\n"
+                "board.render, board.VIEW_WAIT_SECONDS = render, 0.3\n"
+                "sys.exit(board.main(['serve', '--port', '0']))\n") % (LOOP, reads)
+        proc = subprocess.Popen([sys.executable, "-c", code], cwd=self.proj, env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        url = proc.stdout.readline().split()[-1]
+
+        def get(path, timeout=10):
+            try:
+                with urllib.request.urlopen(url + path, timeout=timeout) as resp:
+                    return resp.status, resp.read().decode("utf-8")
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    return exc.code, exc.read().decode("utf-8")
+        with self.assertRaises(OSError):
+            get("?tab=live", timeout=1)
+        for _ in range(3):
+            status, page = get("?tab=live")
+            self.assertEqual(status, 503)
+            self.assertIn("還在讀", page)
+        with open(reads) as fh:
+            self.assertEqual(fh.read(), "x", "one read, however often the page is loaded")
+        for path in ("?tab=tickets", "", "api/status"):
+            self.assertEqual(get(path)[0], 200, path)
+
+
 class RestartsOnNewCode(LoopCase):
     """A board runs for weeks: when KeepDAG's HEAD moves it starts again on the new code, same pid and port."""
 

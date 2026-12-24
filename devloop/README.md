@@ -2764,7 +2764,9 @@ test places) for the last 24 hours and 7 days, each with its unit, a scale from 
 there is one (CPU count, `machine_slots`) and the values under the pointer.
 
 `board.py serve` looks at KeepDAG's own HEAD every 10 s and, when it moved, starts again on the new code: same
-process, same port.
+process, same port. It reads for one request per tab and API view at a time: while an earlier read has not
+returned (a disk that does not answer, a macOS permission window nobody answered), a request for the same view waits
+20 s and gets a 503 page that tries again, instead of one more read that hangs.
 
 DAG draws one lane per group; the lane's title is the group id, its state, what runs for it, the
 last regression and the member count (`<n> 張`, `data-members`), and for a group in the chain

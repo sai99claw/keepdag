@@ -25,6 +25,9 @@ All notable changes to KeepDAG are recorded here. The format follows
   session's questions, sign-ins and payments, `hard_block` stops, groups waiting for a look and the user's own
   requests; the rest is folded under 主線在處理的 and not counted. The host tab has scales, units, a readout under
   the pointer and CPU usage (new sample field `cpu_percent`). `actl board serve` restarts itself on new KeepDAG code.
+- The dashboard starts no second read of a view while the first has not returned. An open page reloads every 30 s;
+  with a macOS permission window left unanswered each reload added a hung read, until the system's sandbox service
+  was full and the desktop session ended.
 - An agent run in a folder an earlier run used writes a log of its own: the earlier run's "no credit" was read as
   this command's error, which parked the wrong account and paged about it.
 - The opener settles the design before it writes tickets: it walks every open decision, looks facts up itself and

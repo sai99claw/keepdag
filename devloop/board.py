@@ -330,6 +330,12 @@ def api_body(cfg, snap, name, now):
     return json.dumps(API_VIEWS[name](cfg, snap, now), ensure_ascii=False, indent=1, sort_keys=True)
 
 
+VIEW_WAIT_SECONDS = 20
+BUSY_PAGE = """<!DOCTYPE html><html lang="zh-Hant"><meta charset="utf-8"><meta http-equiv="refresh" content="30">
+<title>devloop · 還在讀</title><p>這一頁還在讀資料:上一次讀取還沒回來,所以這次沒有再讀一次。</p>
+<p>可能是磁碟沒有回應,或 macOS 有一個權限視窗沒人按。30 秒後自動再試。</p></html>"""
+
+
 def serve(cfg, pool, host, port, key):
     cache = {"at": 0.0, "snap": None}
     lock = threading.Lock()
@@ -340,6 +346,9 @@ def serve(cfg, pool, host, port, key):
     served = set()      # filled once the server has bound its port (--port 0 picks one)
     answering = {}      # U4: page name -> the folder of the web job that answers it
     jobs_lock = threading.Lock()
+    # One read at a time per view: a read that hangs (a disk, a macOS permission nobody answers) must not
+    # gather another one at every reload of an open page - 64 of them block the whole desktop.
+    views = {name: threading.Lock() for name in [t[0] for t in TABS] + list(API_VIEWS) + [""]}
 
     def one_job(page, start):
         """Run start() (a submit) unless a web job for `page` still runs (job_state has no rc): one
@@ -397,6 +406,20 @@ def serve(cfg, pool, host, port, key):
                 self._send(404, "not found")
                 return
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
+            view = views.get(api or query.get("tab"), views[""])
+            if not view.acquire(timeout=VIEW_WAIT_SECONDS):
+                if api is not None:
+                    self._send(503, json.dumps({"error": "an earlier read has not returned"}),
+                               "application/json; charset=utf-8")
+                else:
+                    self._send(503, BUSY_PAGE, "text/html; charset=utf-8")
+                return
+            try:
+                self._view(api, query, trusted)
+            finally:
+                view.release()
+
+        def _view(self, api, query, trusted):
             try:
                 with lock:
                     if cache["snap"] is None or time.time() - cache["at"] > 5:
