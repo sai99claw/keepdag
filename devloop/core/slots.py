@@ -150,18 +150,27 @@ class _Turn:
     """Whose turn a free slot or place of `mark` is, for one waiting taker (see "Who goes first")."""
 
     def __init__(self, folder, mark, first):
-        self.path, self.first, self.held = os.path.join(folder, mark), first, None
+        self.path, self.first, self.held, self.tried = os.path.join(folder, mark), first, None, False
 
     def mine(self):
-        """True when this taker may try now; a `first` one always may, and marks that it waits."""
+        """True when this taker may try now. A `first` one always may; from its second try on it marks
+        that it waits."""
         if self.first:
-            self.held = self.held or _try(self.path)
+            if self.tried and self.held is None:
+                self.held = _try(self.path)
+            self.tried = True
             return True
-        probe = _try(self.path, fcntl.LOCK_SH)
-        if probe is None:
+        try:
+            fd = os.open(self.path, os.O_RDONLY)
+        except OSError:
+            return True                 # no mark yet: nobody has waited first
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return True
+        except OSError:
             return False
-        probe.release()
-        return True
+        finally:
+            os.close(fd)
 
     def end(self):
         if self.held is not None:

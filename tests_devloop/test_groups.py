@@ -444,7 +444,7 @@ class T104Acceptance(LoopCase):
         c = ticket_controller.Controller(Config(self.proj), self.pool)
         c.forever = False
         c.started = []
-        c._start_job = lambda gid, kind, argv, out: c.started.append((gid, kind))
+        c._start_job = lambda gid, kind, argv, out, **kw: c.started.append((gid, kind))
         return c
 
     def layout(self, third_state, main_file="shared.txt"):
@@ -476,6 +476,7 @@ class T104Acceptance(LoopCase):
         self.assertIs(c.can_start_now(snap, "2", g1), False)
         c.dispatch(snap)
         self.assertEqual(c.issued, [])
+        self.assertEqual(c.started, [("g1", "merge")], "the merge step merges the main that conflicted (#109)")
 
     def test_group_for_picks_no_group_lacking_main(self):
         """Item 4 (#118: after a clean main commit int/g1 has main and #2 is started in g1)."""
