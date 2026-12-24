@@ -361,11 +361,30 @@ def runnable_rows(root):
     warned = runnable.warnings(snap, repo, cfg.main_branch)
     rows = [("error", "not runnable (%s): %s" % (f.code, f.text), f.fix) for f in found]
     rows += [("warning", f.text, f.fix) for f in warned]
+    if config.aggressive_parallel_now(cfg):
+        rows += lacks_main_rows(snap, repo, cfg.main_branch)
     if not found:
         rows.insert(0, ("info", "runnable: the chain has no cycle or gap, %severy group with running or merged "
                         "tickets has its branch (D-146)" % (
                             "" if config.aggressive_parallel_now(cfg) else "the started groups come first in it, "),
                         None))
+    return rows
+
+
+def lacks_main_rows(snap, repo, main):
+    """#109: with groups in parallel, an info row per open group with what does not hold main (the last
+    landed point) yet: its integration branch, and the branches of its running tickets."""
+    sha = repo.sha(main)
+    rows = []
+    for gid, g in sorted(snap.groups.items()):
+        if g.get("state") != "open" or not sha:
+            continue
+        running = ["t/%s" % i for i in g.get("members") or [] if (snap.tickets.get(i) or {}).get("state") == "running"]
+        behind = [b for b in [g.get("branch")] + running
+                  if b and repo.sha("refs/heads/" + b) and not repo.is_ancestor(sha, "refs/heads/" + b)]
+        if behind:
+            rows.append(("info", "%s: without %s %s yet: %s; a ticket takes it in before it is merged (#109)" % (
+                gid, main, sha[:12], ", ".join(behind)), None))
     return rows
 
 

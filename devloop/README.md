@@ -828,7 +828,11 @@ landings; ticket starts are a separate choice:
   start early, and the `devloop.max_parallel` places are shared by every open group (taken in chain
   order). Each `int/gN` is made from main at its group's first start, so two groups that change the
   same lines both start from the same main and the later one must merge main after the earlier
-  lands (a conflict there sends it to the fixer). Regression and landing still follow the chain.
+  lands. That happens in the tick of the landing (`follow_main`); when main conflicts, or its merge needs a
+  review, the merge step starts at once beside the running tickets (`merge_late`, #109). A ticket is merged into
+  its `int/gN` only once that branch holds main: until then it waits (`wait_for_main`, at most
+  `slot_wait_seconds`, not counted as its time; then stuck `env`), takes main in and runs its cases and unit
+  tests again. `actl doctor` lists the branches without main. Regression and landing still follow the chain.
 
 Grouping is unchanged either way: the opener still places tickets in open groups, adoption and
 `actl dag move N --to new` still make groups at the end of the chain, and a group that waits for

@@ -62,6 +62,7 @@ class DispatchMixin:
             return 0                            # D-146: no ticket starts until the project is repaired
         if self.adopt(snap):
             snap = self.pool.snapshot()
+        self.merge_late(snap)                   # before the restart check: an issuer may wait for it
         if self.restart_to is not None:
             return 0                            # #227: no new issuer while a restart on new code waits
         if self.sandbox_why is not None:
@@ -135,6 +136,21 @@ class DispatchMixin:
             return True
         self.start_merge(gid, main_sha)
         return True
+
+    def merge_late(self, snap):
+        """#109 (devloop.aggressive_parallel true): start the merge step for each open group whose branch
+        lacks a main that follow_main could not merge (a conflict, or a merge the merger must review),
+        while its tickets run: until main is in, none of them is merged (the issuer's wait_for_main).
+        Not twice for one main sha the main session has the page of (`merge_wait`)."""
+        if not self.parallel_now() or not self.rules.fixer or self.memory_short() is not None \
+                or self.sandbox_why is not None:
+            return
+        main_sha = self.repo.sha(self.cfg.main_branch)
+        for g in snap.groups.values():
+            if (g.get("state") == "open" and not g.get("job") and main_sha and g.get("main_tried") == main_sha
+                    and g.get("main_how") in ("conflict", "review") and g.get("merge_wait") != main_sha
+                    and not self.has_main(g) and not ticketlock.fixer_held(self.cfg, g["id"])):
+                self.start_merge(g["id"], main_sha)
 
     def start_merge(self, gid, main_sha):
         """#75: the merge step for open group gid: auto_fixer --merge-main main_sha, a group job of

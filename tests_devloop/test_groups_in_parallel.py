@@ -321,6 +321,103 @@ class MergeBeforeStart(Dispatch):
         c.dispatch(self.snap())
         self.assertEqual((c.issued, c.jobs), ([("2", "g2")], []))
 
+    def conflicting(self):
+        """int/g2 with #3 merged, main with another text in the same file. Returns main's sha."""
+        self.moved(state="running")
+        git(self.proj, "checkout", "-q", "int/g2")
+        with open(os.path.join(self.proj, "moved.txt"), "w") as fh:
+            fh.write("the group's\n")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "#3")
+        git(self.proj, "checkout", "-q", "main")
+        return git(self.proj, "rev-parse", "main")
+
+    def test_on_a_main_that_conflicts_is_merged_at_once_beside_running_tickets(self):
+        """#109: also while a restart waits: the running issuers it waits for wait for this merge."""
+        self.config(aggressive_parallel=True)
+        main = self.conflicting()
+        c = self.ctl()
+        c.dispatch(self.snap())
+        self.assertEqual(c.jobs, [], "follow_main has not tried it")
+        c.follow_main(self.snap().groups["g2"])
+        c.restart_to = "x"
+        c.dispatch(self.snap())
+        self.assertEqual([(j[0], j[1], j[2][-2:]) for j in c.jobs], [("g2", "merge", ["--merge-main", main])])
+        self.pool.update(lambda tx: tx.put_group(dict(tx.data.groups["g2"], merge_wait=main)), "test: paged")
+        c.dispatch(self.snap())
+        self.assertEqual(len(c.jobs), 1, "the main session has the page of this main")
+
+    def issuer(self):
+        """#2's issuer with its work committed on t/2, made from int/g2."""
+        import ticket_issuer
+        iss = ticket_issuer.Issuer(Config(self.proj), self.pool, "2", "int/g2")
+        git(self.proj, "worktree", "add", "-q", "-b", iss.branch, iss.wt, "int/g2")
+        with open(os.path.join(iss.wt, "impl_2.txt"), "w") as fh:
+            fh.write("ok")
+        git(iss.wt, "add", "-A")
+        git(iss.wt, "commit", "-q", "-m", "#2")
+        iss.owned = lambda t: None
+        self.addCleanup(git, self.proj, "worktree", "remove", "--force", iss.wt)
+        return iss
+
+    def carries(self, sha, branch):
+        return subprocess.run(["git", "merge-base", "--is-ancestor", sha, branch], cwd=self.proj).returncode == 0
+
+    def test_on_a_ticket_done_as_main_moves_is_merged_only_with_main_and_tested_on_it(self):
+        """#109: an earlier group landed in the round in which this ticket finished."""
+        import ticket_issuer
+        from core.gitx import Git
+        self.config(aggressive_parallel=True)
+        main = self.moved(state="running")
+        iss, c, tested, looks = self.issuer(), self.ctl(), [], []
+
+        def sleep(_seconds):
+            looks.append(self.carries(iss.branch, "int/g2"))
+            c.follow_main(self.snap().groups["g2"])
+
+        def run_cases(t, advisory=True):
+            tested.append(self.carries(main, iss.branch))
+            if len(tested) == 1:                   # main moves once more while the tests run
+                with open(os.path.join(self.proj, "again.txt"), "w") as fh:
+                    fh.write("x")
+                git(self.proj, "add", "-A")
+                git(self.proj, "commit", "-q", "-m", "main moves again")
+        with mock.patch.object(ticket_issuer.time, "sleep", sleep), mock.patch.object(iss, "run_cases", run_cases):
+            self.assertIsNone(iss.integrate(Git(iss.wt), iss.ticket()))
+        self.assertEqual(looks, [False, False], "waited each time main moved, and was not merged meanwhile")
+        self.assertEqual(tested, [True, True], "its tests ran again on each main it took in")
+        self.assertTrue(self.carries("main", "int/g2") and self.carries(iss.branch, "int/g2"))
+        self.assertEqual(git(self.proj, "rev-list", "--count", "--grep=^main moves", "int/g2"), "2", "no copies")
+
+    def test_on_a_main_that_never_comes_stops_the_ticket_with_the_reason(self):
+        import ticket_issuer
+        from core.gitx import Git
+        self.config(aggressive_parallel=True, slot_wait_seconds=1)
+        main = self.moved(state="running")
+        iss = self.issuer()
+        with mock.patch.object(ticket_issuer, "MAIN_POLL", 0.2), self.assertRaises(ticket_issuer.Stuck) as stop:
+            iss.integrate(Git(iss.wt), iss.ticket())
+        self.assertEqual(stop.exception.reason, "env")
+        self.assertIn("int/g2 still lacks main " + main[:12], stop.exception.text)
+        self.assertFalse(self.carries(iss.branch, "int/g2"))
+
+    def test_off_a_running_ticket_does_not_wait_for_main(self):
+        from core.gitx import Git
+        self.config(aggressive_parallel=False)
+        self.moved(state="running")               # sequential: main is merged once nothing of the group runs
+        iss = self.issuer()
+        self.assertIsNone(iss.integrate(Git(iss.wt), iss.ticket()))
+        self.assertTrue(self.carries(iss.branch, "int/g2"))
+
+    def test_on_doctor_names_what_lacks_main(self):
+        import doctor
+        self.config(aggressive_parallel=True)
+        main = self.moved(state="running")
+        self.issuer()
+        rows = [r for r in doctor.runnable_rows(self.proj) if "#109" in r[1]]
+        self.assertEqual([r[0] for r in rows], ["info"])
+        self.assertIn("g2: without main %s yet: int/g2, t/2;" % main[:12], rows[0][1])
+
     def test_off_a_branch_that_carries_main_starts_its_tickets(self):
         self.config(aggressive_parallel=False)
         main = self.moved()

@@ -139,7 +139,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core import affected as affected_mod  # noqa: E402
 from core import agents, chain, cooldown, envpages, inflight, logtail, memory, merged, noreverify, osx, pages, phase, promptsize, sandbox, slots, testrun, ticketlock, worktrees  # noqa: E402
 from core.cases import CASE_RE, blob, case_definitions, case_mark, changed_beyond_cases, changed_definitions, entry_covers, grant_ref, is_test_path, test_roots  # noqa: E402,F401
-from core.config import SIMPLE_CHAINS, Config, pool_for  # noqa: E402
+from core.config import SIMPLE_CHAINS, Config, aggressive_parallel_now, pool_for  # noqa: E402
 from core.gitx import Git, GitError, TreeInUse  # noqa: E402
 from core.pool import event, page_in  # noqa: E402
 import ticket_creator  # noqa: E402
@@ -485,6 +485,7 @@ def carried_rows(carried):
 
 ISSUER_LEFT = "the issuer's time left under devloop.issuer_timeout_seconds"   # a limit name
 AFFECTED_LIMIT = "devloop.affected_tests_seconds"                               # a limit name
+MAIN_POLL = 3          # seconds between looks at whether the target holds main (#109)
 MERGE_MARGIN = 180     # #59: seconds every pre-merge test run leaves the issuer for the merge (at most a quarter of its time)
 RUN_MIN = 5            # #59: a budget shorter than this runs nothing
 
@@ -1096,7 +1097,8 @@ class Issuer:
 
     def merge_unless_revised(self, g, t, costs):
         """Right before the merge into the target: a work-changing revision ends the round
-        (its feedback), else integrate()."""
+        (its feedback), else integrate(). The wait for main comes first: a revision may come in it."""
+        self.wait_for_main()
         if brief_revised(self.ticket()):
             return self.revised_mid_round([], costs)
         return self.integrate(g, t)
@@ -1304,8 +1306,11 @@ class Issuer:
                 "continue the work" % (text, " ".join(ids), self.branch))
 
     def integrate(self, g, t):
-        """Take in the latest target, re-test if it changed more than no-reverify paths, move the target."""
+        """Take in the latest target, re-test if it changed more than no-reverify paths, move the target.
+        With devloop.aggressive_parallel the target must hold main first, also a main that moved while
+        the tests ran (wait_for_main, #109)."""
         for _ in range(8):
+            self.wait_for_main()
             old = self.repo.sha(self.target)
             if not g.is_ancestor(old, "HEAD"):
                 self.owned(self.ticket())
@@ -1324,12 +1329,45 @@ class Issuer:
                 if failed:
                     return "after taking in %s: %s" % (self.target, failed)
             self.owned(self.ticket())
+            if self.lacks_main():
+                continue
             head = g.sha("HEAD")
             if self.repo.move_ref(self.target, head, old):
                 self._integrated = head
                 return None
             time.sleep(1)
         return "%s kept moving while merging; try again" % self.target
+
+    def lacks_main(self):
+        """main's sha when groups run in parallel and the target does not hold it (an earlier group
+        landed), else None. None too in a phase without a fixer: nothing would merge a main that conflicts."""
+        if not aggressive_parallel_now(self.cfg) or not self.rules().fixer:
+            return None
+        main, target = self.repo.sha(self.cfg.main_branch), self.repo.sha(self.target)
+        return main if main and target and not self.repo.is_ancestor(main, target) else None
+
+    def wait_for_main(self):
+        """#109: wait until the controller (follow_main, or its merge step on a conflict) has merged main
+        into the target, at most devloop.slot_wait_seconds; like a slot wait it does not use up the
+        issuer's time. Stuck env when it did not happen."""
+        main = self.lacks_main()
+        if not main:
+            return
+        self.save(lambda x: event(x, "waits for %s to contain %s %s" % (
+            self.target, self.cfg.main_branch, main[:12])), "waits for main")
+        began = time.time()
+        until = slots.wait_deadline(self.cfg, began)
+        try:
+            while self.lacks_main():
+                if until is not None and time.time() >= until:
+                    raise Stuck("env", "%s passed and is not merged: %s still lacks %s %s after %d s "
+                                "(devloop.slot_wait_seconds). See the group's history or its page for why that "
+                                "merge did not happen, merge %s into %s, then `actl tickets ready %s`." % (
+                                    self.branch, self.target, self.cfg.main_branch, main[:12],
+                                    time.time() - began, self.cfg.main_branch, self.target, self.id))
+                time.sleep(MAIN_POLL)
+        finally:
+            self.test_waited += time.time() - began
 
     def verifier_non_tests(self):
         """The paths the verifier's branch changed since it left the target that are not test
