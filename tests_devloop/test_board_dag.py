@@ -1549,6 +1549,19 @@ class T82Acceptance(BoardLiveTab):
                                  "g21 · PR(待驗) · %s · %s 起 · 14 分 · 上次 regression:紅 3 條 · 2 張 · 鏈上第 1 個"
                                  % (text, self.hhmm(self.S)))
 
+    def test_a_regression_that_waits_for_the_machine_names_the_test_runs(self):
+        """#110: on the lane of its group and in the live tab."""
+        from core import slots
+        self.config(machine_slots=4, max_test_runs=2, regression_exclusive=True)
+        self.fixture()
+        self.regression("machine")
+        held = slots.take_test_run(self.cfg(), time.time(), "worker run_tests")
+        self.addCleanup(held.release)
+        want = "等整台機器:等 1 組測試跑完(%s worker run_tests)" % self.cfg().name
+        self.assertIn("regression " + want, self.title(self.lane(self.page())))
+        import board
+        self.assertEqual([r["text"] for r in board.live_rows(self.cfg(), self.snap())], [want])
+
     def test_elapsed_counts_from_the_stamp(self):
         self.fixture()
         self.regression("full")

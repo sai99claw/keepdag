@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import chain as chainmod  # noqa: E402
 from core import dag as dagmod  # noqa: E402
-from core import agents, logtail, memory, osx  # noqa: E402
+from core import agents, logtail, memory, osx, slots  # noqa: E402
 from core import pages as pagemod  # noqa: E402
 from core import phase as phasemod  # noqa: E402
 from core.config import aggressive_parallel_now  # noqa: E402
@@ -569,7 +569,7 @@ def live_rows(cfg, snap, now=None):
         elif kind == "regression":
             stage = rec.get("stage")
             row.update(state="slot" if stage in ("slot", "machine") else "running",
-                       text=LIVE_STAGE_TEXT.get(stage, str(stage)))
+                       text=live_machine_text(cfg) if stage == "machine" else LIVE_STAGE_TEXT.get(stage, str(stage)))
         elif kind in ("fixer", "merge"):
             agent = newest(children(rec))
             if agent is None:
@@ -579,7 +579,8 @@ def live_rows(cfg, snap, now=None):
                 row.update(state=agent.get("state"), agent=agent,
                            text=text if agent.get("state") == "quota" else "agent " + text)
         elif kind == "release" and rec.get("stage") in ("slot", "machine"):
-            row.update(state="slot", text=LIVE_STAGE_TEXT[rec["stage"]])
+            row.update(state="slot", text=live_machine_text(cfg) if rec["stage"] == "machine"
+                       else LIVE_STAGE_TEXT[rec["stage"]])
         elif kind == "release":
             row.update(state="running", text=live_release_step(rec.get("log")) or LIVE_AGENT_STATE["running"],
                        log=rec.get("log"), tail=True)
@@ -598,6 +599,20 @@ def live_rows(cfg, snap, now=None):
     rows.sort(key=lambda r: (r["state"] == "ended", r["started"] is None, r["started"] or 0, r["name"]))
     live_queue(rows)
     return rows
+
+
+def live_machine_text(cfg):
+    """The state of a run that waits for the whole machine, with the test runs it waits for (#110): those
+    that hold a devloop.max_test_runs place (a light run holds none and is not named)."""
+    text = LIVE_STAGE_TEXT["machine"]
+    try:
+        runs = [h for h in slots.holders(cfg) if h["lock"].startswith("test-")]
+    except osx.OSFailure:
+        runs = []
+    if not runs:
+        return text
+    names = "、".join(" ".join(str(x) for x in (h.get("project"), h.get("what")) if x) or h["lock"] for h in runs)
+    return "%s:等 %d 組測試跑完(%s)" % (text, len(runs), names)
 
 
 def live_queue(rows):

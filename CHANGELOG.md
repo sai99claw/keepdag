@@ -27,6 +27,7 @@ All notable changes to KeepDAG are recorded here. The format follows
   session's questions, sign-ins and payments, `hard_block` stops, groups waiting for a look and the user's own
   requests; the rest is folded under 主線在處理的 and not counted. The host tab has scales, units, a readout under
   the pointer and CPU usage (new sample field `cpu_percent`). `actl board serve` restarts itself on new KeepDAG code.
+- The dashboard names the test runs a regression or release waits for when it waits for the whole machine (#110).
 - The fixer, the merger, merge gates and a regression that is not exclusive get the next free machine slot and test
   place before other agents and tests. A fixer that held up a whole chain waited over 20 minutes while later tickets took
   every slot that came free.
