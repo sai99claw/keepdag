@@ -377,6 +377,37 @@ class MergeBeforeStart(Dispatch):
         c.dispatch(self.snap())
         self.assertEqual(c.issued, [("2", "g2")])
 
+    # #106: a main that moved only in devloop.no_reverify_paths needs no merge step and no tests
+    def moved_in(self, *paths):
+        git(self.proj, "checkout", "-q", "-b", "int/g2")
+        with open(os.path.join(self.proj, "impl_3.txt"), "w") as fh:
+            fh.write("ok")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "#3")
+        git(self.proj, "checkout", "-q", "main")
+        for path in paths:
+            os.makedirs(os.path.dirname(os.path.join(self.proj, path)), exist_ok=True)
+            with open(os.path.join(self.proj, path), "w") as fh:
+                fh.write("moved\n")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "main moves")
+        self.config(aggressive_parallel=False, no_reverify_paths=["docs/"])
+        self.add(3, group="g2", state="merged", target="int/g2", cases={"run": ["case_3"]},
+                 merged_sha=git(self.proj, "rev-parse", "int/g2"))
+        self.add(2, group="g2")
+        self.group("g2", ["3", "2"])
+        c = self.ctl()
+        c.follow_main(self.snap().groups["g2"])
+        c.dispatch(self.snap())
+        carries = subprocess.run(["git", "merge-base", "--is-ancestor", "main", "int/g2"], cwd=self.proj).returncode == 0
+        return c.issued, [j[1] for j in c.jobs], carries
+
+    def test_a_documents_only_main_is_merged_in_the_tick_and_the_tickets_start(self):
+        self.assertEqual(self.moved_in("docs/ruling.md"), ([("2", "g2")], [], True))
+
+    def test_a_main_that_also_moved_code_still_goes_through_the_merge_step(self):
+        self.assertEqual(self.moved_in("docs/ruling.md", "src/a.py"), ([], ["merge"], False))
+
 
 class MergeBeforeStartLoop(LoopCase):
     """Issue #75 end to end: g2's branch was made long ago and holds merged ticket #3, which changed

@@ -137,7 +137,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import affected as affected_mod  # noqa: E402
-from core import agents, chain, cooldown, envpages, inflight, logtail, memory, merged, osx, pages, phase, promptsize, sandbox, slots, testrun, ticketlock, worktrees  # noqa: E402
+from core import agents, chain, cooldown, envpages, inflight, logtail, memory, merged, noreverify, osx, pages, phase, promptsize, sandbox, slots, testrun, ticketlock, worktrees  # noqa: E402
 from core.cases import CASE_RE, blob, case_definitions, case_mark, changed_beyond_cases, changed_definitions, entry_covers, grant_ref, is_test_path, test_roots  # noqa: E402,F401
 from core.config import SIMPLE_CHAINS, Config, pool_for  # noqa: E402
 from core.gitx import Git, GitError, TreeInUse  # noqa: E402
@@ -1286,19 +1286,23 @@ class Issuer:
                 "continue the work" % (text, " ".join(ids), self.branch))
 
     def integrate(self, g, t):
-        """Take in the latest target, re-test if it changed anything, move the target."""
+        """Take in the latest target, re-test if it changed more than no-reverify paths, move the target."""
         for _ in range(8):
             old = self.repo.sha(self.target)
             if not g.is_ancestor(old, "HEAD"):
                 self.owned(self.ticket())
-                ok, why = g.merge(self.target)
+                quiet = noreverify.brings_only(self.cfg, self.repo, g.sha("HEAD"), old)
+                ok, why = g.merge(old)
                 if not ok:
                     self._free = "merge"
                     return ("merging the latest %s into %s failed (%s) - another ticket of "
                             "this group changed the same files; the next round starts on the "
                             "latest %s and replays this ticket's own commits on it" % (
                                 self.target, self.branch, why, self.target))
-                failed = self.run_cases(t, advisory=False)
+                if quiet:                   # #106: nothing the tests could see
+                    self.save(lambda x: event(x, "tests not run again", why="%s moved only in "
+                                              "devloop.no_reverify_paths" % self.target), "tests not run again")
+                failed = None if quiet else self.run_cases(t, advisory=False)
                 if failed:
                     return "after taking in %s: %s" % (self.target, failed)
             self.owned(self.ticket())

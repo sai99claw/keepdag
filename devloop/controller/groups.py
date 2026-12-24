@@ -4,7 +4,7 @@ and the one write every group state change goes through (set_group)."""
 import os
 import sys
 
-from core import cases, chain, merged, merging, mergegate, osx, pages, ticketlock
+from core import cases, chain, merged, merging, mergegate, noreverify, osx, pages, ticketlock
 from core.gitx import Git
 from core.pool import GROUP_STATES, close_pages, event, page_in, set_group_state
 
@@ -138,25 +138,27 @@ class GroupsMixin:
             return False
         if g.get("main_tried") == main_sha:
             return True                         # this main conflicted before
-        kind, _ = self.merge_main(g, head, main_sha, hold=self.gate_clean(g))
+        kind, _ = self.merge_main(g, head, main_sha, hold=self.gate_clean(g, head, main_sha))
         if kind == LOST:
             return False                        # the branch moved: not tried; the next tick looks again
         self.set_group(g["id"], None, self.main_event(kind, main_sha, g["branch"]), main_tried=main_sha,
                        main_how=kind)
         return kind in ("conflict", "review", "gate")
 
-    def gate_clean(self, g, snap=None):
+    def gate_clean(self, g, head, main_sha):
         """#74: True when a clean merge of main into g's branch must not be committed by the
         controller's tick but by the merge step, which runs the merged tickets' own tests on it
         first: devloop.merge_tests_clean is on, the phase runs a fixer (the merge step), the group
-        has a merged ticket with a test id to run (mergegate.plan), and it is not an open group
-        while groups run in parallel (such a group keeps following main as before: no merge step
-        runs for it before its regression)."""
+        has a merged ticket with a test id to run (mergegate.plan), main brings more than
+        no-reverify paths (#106), and it is not an open group while groups run in parallel (such a
+        group keeps following main as before: no merge step runs for it before its regression)."""
         if not self.cfg.merge_tests_clean or not self.rules.fixer:
             return False
         if g.get("state") == "open" and self.parallel_now():
             return False
-        return bool(mergegate.plan(self.cfg, snap or self.pool.snapshot(), g["id"]))
+        if noreverify.brings_only(self.cfg, self.repo, head, main_sha):
+            return False
+        return bool(mergegate.plan(self.cfg, self.pool.snapshot(), g["id"]))
 
     def main_wait(self, g):
         """'<branch> to contain <main> <sha12> (<main> conflicts with it)' when the group's branch

@@ -11,16 +11,6 @@ FIX_GROUP_LINE = ("Group: put the fix ticket into an open group of the chain (on
 GIB = 2 ** 30
 
 
-def memory_folder_in(top, folder):
-    """'<folder relative to top>/' when the memory folder lies inside the folder `top` (not
-    `top` itself), else None."""
-    top, folder = os.path.realpath(top), os.path.realpath(folder)
-    rel = os.path.relpath(folder, top)
-    if rel == os.curdir or rel == os.pardir or rel.startswith(os.pardir + os.sep):
-        return None
-    return rel.replace(os.sep, "/") + "/"
-
-
 class Stop(Exception):
     def __init__(self, code, why):
         super().__init__(why)

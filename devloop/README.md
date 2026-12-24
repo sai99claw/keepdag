@@ -512,7 +512,10 @@ see **Merge step**), then the regression runs again. When `devloop.merge_tests_c
 default) and the group has a merged ticket with a test id, the controller does not commit a clean
 merge of a code change itself either: the merge step commits it after the merged tickets' own tests
 pass on it (#74), in a round that is not counted when they do (auto_fixer exit 7). The docs-only
-merge above is not gated.
+merge above is not gated. The same holds before landing (#106, `core/noreverify.py`): when main brings an
+open or red group's branch nothing but these paths, the tick merges it without the merge step, so the
+group's tickets start at once; and a ticket whose target moved only in these paths while it was checked
+takes it in and merges without running its tests again (event `tests not run again`).
 
 `devloop.notify` (default `null`): a shell command started once, detached, for every new `decision`,
 `env` or `idle` page (not `created`, `landed` or `cancelled`), right after the page file is written.

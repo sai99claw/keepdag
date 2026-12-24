@@ -6,30 +6,17 @@ import os
 import sys
 import time
 
-from core import agents, cases, merged, osx, pages, release, release_pause
+from core import agents, cases, merged, noreverify, osx, pages, release, release_pause
 from core import dag as dagmod
 from core.gitx import Git
 from core.pool import close_pages, event, page_in, set_group_state
 
-from .common import FIX_GROUP_LINE, LOOP, LOST, Stop, memory_folder_in
+from .common import FIX_GROUP_LINE, LOOP, LOST, Stop
 from .regression import flaky_entries
 
 PREVIEW_TIMEOUT = 60    # #45: seconds devloop.preview_command may take
 PREVIEW_MAX = 2000      # #45: characters of its output shown on the page
 MANUAL_STAT_LINES = 40  # #45: diff --stat lines shown on the manual page
-
-
-def under_paths(path, entries):
-    """True when `path` equals an entry or lies under it (the hard_block.paths rule)."""
-    return any(path == e or path.startswith(e.rstrip("/") + "/") for e in entries)
-
-
-def only_no_reverify(files, entries):
-    """D-090: True when every changed file is under devloop.no_reverify_paths. An empty file
-    list counts as such; an empty `entries` ([]) turns the shortcut off."""
-    if not entries:
-        return False
-    return all(under_paths(f, entries) for f in files)
 
 
 def merged_members(tickets, g):
@@ -100,7 +87,7 @@ class LandingMixin:
                 if not self.repo.is_ancestor(old, sha):
                     return                      # main moved again; the next tick looks again
         if not self.repo.is_ancestor(old, sha):
-            kind, _ = self.merge_main(g, sha, old, hold=self.gate_clean(g))
+            kind, _ = self.merge_main(g, sha, old, hold=self.gate_clean(g, sha, old))
             if kind == LOST:
                 self.set_group(gid, "pr", "branch moved after verification: verify again")
                 return
@@ -377,32 +364,14 @@ class LandingMixin:
         return sorted((i for i, t in snap.tickets.items() if i not in before and t.get("origin") == origin),
                       key=lambda i: int(i) if i.isdigit() else 0), None
 
-    def main_moved_files(self, sha, main_sha):
-        """Files main changed since it parted from the verified sha, or None if git cannot say."""
-        base = self.repo.run("merge-base", sha, main_sha, check=False)
-        if not base.ok or not base.out.strip():
-            return None
-        res = self.repo.run("diff", "--name-only", "--no-renames", base.out.strip(), main_sha,
-                            check=False)
-        if not res.ok:
-            return None
-        return [line for line in res.out.splitlines() if line]
-
     def no_reverify_entries(self):
-        """devloop.no_reverify_paths plus (#39) the memory folder when it lies in the project's
-        repository: a consolidation commit there never asks for a second regression."""
-        entries = list(self.cfg.no_reverify_paths)
-        folder = memory_folder_in(self.cfg.root, self.cfg.memory_dir)
-        if folder and folder not in entries:
-            entries.append(folder)
-        return entries
+        return noreverify.entries(self.cfg)
 
     def merge_no_reverify(self, g, sha, main_sha):
         """D-090: when main moved only in devloop.no_reverify_paths, merge it into the verified
         sha in a throwaway worktree and move the integration branch there; the regression result
         still holds. Returns the merge sha, None (take the fixer path) or LOST (branch moved)."""
-        files = self.main_moved_files(sha, main_sha)
-        if files is None or not only_no_reverify(files, self.no_reverify_entries()):
+        if not noreverify.brings_only(self.cfg, self.repo, sha, main_sha):
             return None
         tree = os.path.join(self.cfg.worktree_root, "nrv-" + g["id"])
         try:

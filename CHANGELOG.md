@@ -18,6 +18,8 @@ All notable changes to KeepDAG are recorded here. The format follows
   clock was adjusted meanwhile; the boot is told by `kern.bootsessionuuid`, not `kern.boottime` (#104).
 - A ticket that takes in another ticket's merge right before its own runs its cases and unit tests again,
   no longer the affected and selected runs too: the group regression covers those (D-164).
+- A `main` that moved only in `devloop.no_reverify_paths` is merged into an open group at once, with no merge job
+  and no tests, and a ticket that takes in such a move does not run its tests again (#106).
 - The opener settles the design before it writes tickets: it walks every open decision, looks facts up itself and
   asks the user in rounds, all questions that can be answered now at once, each with its recommended answer
   (adapted from the `grilling` skill in [mattpocock/skills](https://github.com/mattpocock/skills), MIT). An answer

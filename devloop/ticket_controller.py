@@ -99,6 +99,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import doctor  # noqa: E402
 from core import chain, home_version, host, inflight, merged, osx, pages, phase, release_pause, ticketlock  # noqa: E402
+from core.noreverify import memory_folder_in, only_no_reverify, under_paths  # noqa: E402,F401
 # memory: only the moved code uses it; tests patch ticket_controller.memory.due
 from core import memory  # noqa: E402,F401
 from core.config import Config, pool_for  # noqa: E402
@@ -107,12 +108,11 @@ from core.pool import event  # noqa: E402
 
 # The controller's parts (#42), mixed into Controller below; the names re-exported here are the
 # ones this module has always had (tests and callers reach them as ticket_controller.<name>).
-from controller.common import FIX_GROUP_LINE, GIB, LOOP, LOST, Stop, _first_line, memory_folder_in  # noqa: E402,F401
+from controller.common import FIX_GROUP_LINE, GIB, LOOP, LOST, Stop, _first_line  # noqa: E402,F401
 from controller.dispatch import DispatchMixin  # noqa: E402
 from controller.groups import GroupsMixin  # noqa: E402
 from controller.idle import _config_or_none, held_part, idle_lines, ready_waits  # noqa: E402,F401
-from controller.landing import (LandingMixin, MANUAL_STAT_LINES, PREVIEW_MAX, PREVIEW_TIMEOUT,  # noqa: E402,F401
-                                only_no_reverify, under_paths)
+from controller.landing import (LandingMixin, MANUAL_STAT_LINES, PREVIEW_MAX, PREVIEW_TIMEOUT)  # noqa: E402,F401
 from controller.regression import RegressionMixin, flaky_entries, flaky_line, red_stage, with_flaky  # noqa: E402,F401
 from controller.release import ReleaseMixin, release_ask  # noqa: E402,F401
 from controller.runnable import RunnableMixin  # noqa: E402
