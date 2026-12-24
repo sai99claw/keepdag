@@ -1123,3 +1123,8 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 要觀察:開題者會不會問太多。以前某下游專案 281 次開票對 16 次提問;若使用者嫌煩，調 `prompts/creator.md`「Ask what matters, state the rest」那條。
 - 待使用者:下游專案的 `tests.timeout_seconds.full` 調到 5400,要使用者在那個專案的 session 直接同意。
 - 還沒處理:#103。
+
+## 2026-12-24 D-166:#106 只改文件不重測(直接改)
+- 判斷集中在 `devloop/core/noreverify.py`;組那邊是 `controller/groups.py` 的 `gate_clean`,票那邊是 `ticket_issuer.py` 的 `integrate()`。
+- 升級當下已經記成要跑合併測試的組(`main_how: "gate"`),會照舊跑完那一次，之後才是新行為。
+- 看板的修正(DAG 切掉、要你判、主機圖單位與 CPU)在分支 `board-fit`(worktree `wt-board`),全套跑完才落地。
