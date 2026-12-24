@@ -286,6 +286,10 @@ class ControllerMemory(LoopCase):
             c.check_home()
         self.assertIsNone(c.restart_to)
         self.assertEqual(c.keepdag_sha, mem)
+        for rel in ("docs/HANDOFF.md", "README.md", "CHANGELOG.md", "tests_devloop/test_x.py"):
+            doc = commit(rel, "text\n")
+            c.check_home()
+            self.assertEqual((c.restart_to, c.keepdag_sha), (None, doc), rel)
         code = commit("devloop/x.py", "x = 1\n")
         with contextlib.redirect_stderr(io.StringIO()):
             c.check_home()

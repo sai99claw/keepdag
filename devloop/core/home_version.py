@@ -9,6 +9,9 @@ from .osx import OSFailure
 STAMP = "keepdag-fetched"
 FETCH_EVERY = 600       # seconds between fetches
 FETCH_TIMEOUT = 20
+# Parts of KeepDAG that no running process loads: a move inside them is no new code (#39).
+NOT_LOADED = ("memory/", "docs/", "tests/", "tests_devloop/", "README.md", "README.zh-TW.md", "CHANGELOG.md",
+              "CLAUDE.md")
 HEAD_RECHECK = 60       # seconds: head_changed asks git at least this often even when no file moved
 
 

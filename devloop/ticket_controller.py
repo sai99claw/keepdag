@@ -152,8 +152,8 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
     def check_home(self):
         """#227: begin the restart (once) when KeepDAG's HEAD moved from the sha recorded at
         start; an unreadable HEAD or an unknown recorded sha never begins one. A move whose diff
-        touches only memory files (KeepDAG's memory/ and the devloop.memory folder when it is
-        inside KeepDAG, #39) is taken as the new recorded sha instead. git runs only when
+        touches only files no process loads (home_version.NOT_LOADED, and the devloop.memory folder
+        when it is inside KeepDAG, #39) is taken as the new recorded sha instead. git runs only when
         HEAD's files changed since the last tick, or at least once a minute (HeadWatch)."""
         if self.restart_to is not None or self.keepdag_sha is None:
             return
@@ -165,12 +165,12 @@ class Controller(GroupsMixin, RegressionMixin, LandingMixin, ReleaseMixin, Dispa
         new = home_version.head(self.cfg.home)
         if new is None or new == self.keepdag_sha:
             return
-        paths = ["memory/"]
+        paths = list(home_version.NOT_LOADED)
         folder = memory_folder_in(self.cfg.home, self.cfg.memory_dir)
         if folder and folder not in paths:
             paths.append(folder)
         if home_version.only_under(self.cfg.home, self.keepdag_sha, new, paths):
-            self.keepdag_sha = new               # #39: a memory-only move is not new code
+            self.keepdag_sha = new               # #39: not new code
             return
         self.restart_to = new
         running = sum(1 for proc in self.children.values() if proc.poll() is None)

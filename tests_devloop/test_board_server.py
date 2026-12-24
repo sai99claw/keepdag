@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -1471,9 +1472,16 @@ class RestartsOnNewCode(LoopCase):
             with urllib.request.urlopen(url, timeout=10) as resp:
                 return resp.read().decode("utf-8")
         self.assertIn("<h2>四個指標</h2>", page())
+        os.makedirs(os.path.join(home, "docs"))
+        with open(os.path.join(home, "docs", "HANDOFF.md"), "w") as fh:
+            fh.write("a note\n")
+        git(home, "add", "docs")
+        git(home, "commit", "-q", "-m", "documents only")       # no restart: its line would be read below
+        time.sleep(1)
         edit(render, "<h2>四個指標</h2>", "<h2>new code</h2>")
         git(home, "commit", "-q", "-a", "-m", "new")
         self.assertEqual(proc.stdout.readline(), first, "it serves again at the same address")
+        self.assertFalse(select.select([proc.stdout], [], [], 1)[0], "one restart, not one for the documents too")
         self.assertIn("<h2>new code</h2>", page())
         self.assertIsNone(proc.poll(), "the same process")
 

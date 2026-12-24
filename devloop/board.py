@@ -552,7 +552,9 @@ def watch_home(home, server, moved, poll=HOME_POLL_SECONDS):
     while sha is not None:
         time.sleep(poll)
         new = home_version.head(home) if watch.changed() else sha
-        if new is not None and new != sha:
+        if new is not None and new != sha and home_version.only_under(home, sha, new, home_version.NOT_LOADED):
+            sha = new
+        elif new is not None and new != sha:
             print("board: KeepDAG moved from %s to %s: restarting on the new code" % (sha[:12], new[:12]),
                   file=sys.stderr, flush=True)
             moved.set()
