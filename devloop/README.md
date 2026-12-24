@@ -1436,6 +1436,13 @@ a regression or release without `regression_exclusive`) also holds a `flock` on 
 `<machine folder>/slots/test-<i>` (i = 0..N-1) for its whole run; as with slots, the largest N of the
 projects governs. A test command gets `DEVLOOP_TEST_RUN`, so a run nested in it takes no place.
 
+The cap protects memory, so a project can say which tests need it: `heavy_tests` (default null = every
+run counts) lists `fnmatch` patterns of the ids that start a browser or an emulator, such as
+`["test_browsers*", "e2e/*"]`. With it set, only a run that has such an id (or an id that holds one), or
+more than 20 ids, takes a place; every other run of the issuer, a merge gate or `run_tests.py` starts at
+once, still under its agent's or its own machine slot and never beside an exclusive regression. A
+regression, a release and the rehearsal always count. `[]` = only the runs of more than 20 ids.
+
 When a test run or an agent run ends in any way, devloop stops every process group that still holds
 a process with that run's `KEEPDAG_TEST_OUT` or `DEVLOOP_RUN_DIR` in its environment
 (`core/osx.stop_marked`): a browser driver or emulator in a session of its own is not reached by

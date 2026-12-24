@@ -1269,7 +1269,7 @@ class Issuer:
         if not (isinstance(ids, list) and ids and all(isinstance(x, str) for x in ids)):
             raise Stuck("decision", text)
         self.check_time()
-        slot = self.test_slot()
+        slot = self.test_slot(ids)
         try:
             out = testrun.run(self.cfg, self.wt, "run", ids, timeout=self.left(), limit=ISSUER_LEFT,
                               keep_dir=os.path.join(self.cfg.runs_dir(self.id), "blocked-check"))
@@ -1429,21 +1429,29 @@ class Issuer:
         self._gate_affected = []
         held = []
 
-        def take():
-            if not held:
-                self.check_time()
-                held.append(self.test_slot())
+        weight = []
+
+        def take(run=()):
+            """Hold a test run fit for the ids `run`: a light one is let go before a heavy one starts."""
+            is_light = slots.light(self.cfg, run)
+            if held and (is_light or not weight[-1]):
+                return
+            self.check_time()
+            if held:
+                held.pop().release()
+            held.append(self.test_slot(run))
+            weight.append(is_light)
         self._take = take         # loadable (unit_ids) imports the worker's modules: in the slot too
         try:
             if ids:
-                take()
+                take(ids)
                 failed = self.case_run(ids)
                 if failed:
                     return failed
             units = self.unit_ids(ids)
             self._gate_units = list(units)
             if units:
-                take()
+                take(units)
                 failed = self.unit_run(units)
                 if failed:
                     return failed
@@ -1454,13 +1462,13 @@ class Issuer:
                 return None
             touched = self.affected_ids(ids, units)
             if touched:
-                take()
+                take(touched)
                 failed = self.affected_run(touched)
                 if failed:
                     return failed
             selected = self.selected_ids(ids, units, self._gate_affected)
             if selected:
-                take()
+                take(selected)
                 return self.advisory_run("selected", selected)
             return None
         finally:
@@ -2211,7 +2219,7 @@ class Issuer:
         except worktrees.SetupFailed as exc:
             raise Stuck("env", str(exc))
         try:
-            slot = self.test_slot()
+            slot = self.test_slot(ids)
             try:
                 out = testrun.run(self.cfg, tree, "run", ids, timeout=self.left(), limit=ISSUER_LEFT,
                                   keep_dir=os.path.join(self.cfg.runs_dir(self.id), "red-check"))
@@ -2450,14 +2458,14 @@ class Issuer:
     def left(self):
         return max(1.0, self.deadline - time.time())
 
-    def test_slot(self):
-        """A test run (core/slots.take_test_run: a machine slot, and with devloop.regression_exclusive
+    def test_slot(self, ids=None):
+        """A test run of `ids` (core/slots.take_test_run: a machine slot, and with devloop.regression_exclusive
         no regression holding the machine), waiting at most devloop.slot_wait_seconds (null = as long
         as it takes); the wait is added to the issuer's deadline. Stuck env naming the holders when
         nothing came free in time (#35)."""
         began = time.time()
         slot = slots.take_test_run(self.cfg, slots.wait_deadline(self.cfg, began),
-                                   "issuer test run ticket %s" % self.id)
+                                   "issuer test run ticket %s" % self.id, ids=ids)
         took = time.time() - began
         self.test_waited += took
         if slot is None:

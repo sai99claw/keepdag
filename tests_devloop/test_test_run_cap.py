@@ -67,6 +67,27 @@ class Cap(unittest.TestCase):
         os.environ[slots.RUN_ENV] = "1"
         self.assertTrue(self.take(cfg))
 
+    def test_only_heavy_runs_count_once_the_project_names_them(self):
+        cfg = self.cfg(max_test_runs=1, machine_slots=9, heavy_tests=["test_browsers*", "verify.Web.*", "e2e/*"])
+        self.assertTrue(self.take(cfg))
+        for ids, free in ((["test_store", "test_api.A.test_b"], True), ([], True), (["t%d" % i for i in range(20)], True),
+                          (["t%d" % i for i in range(21)], False), (["test_store", "test_browsers_log.A.test_b"], False),
+                          (["verify"], False), (["verify_other"], True), (["e2e"], False), (["e2e/a.mjs"], False),
+                          (None, False)):
+            got = slots.take_test_run(cfg, time.time(), "t", ids=ids)
+            self.assertEqual(got is not None, free, ids)
+            if got is not None:
+                self.assertTrue(got.path, "a light run outside an agent still holds a machine slot")
+                got.release()
+        self.assertIsNone(slots.take_test_run(self.cfg(max_test_runs=1), time.time(), "t", ids=["test_store"]),
+                          "no heavy_tests: every run counts")
+
+    def test_a_light_run_stays_off_a_held_machine(self):
+        cfg = self.cfg(heavy_tests=[], regression_exclusive=True)
+        whole = slots.take_machine(cfg, time.time() + 5)
+        self.addCleanup(whole.release)
+        self.assertIsNone(slots.take_test_run(cfg, time.time(), "t", ids=["test_store"]))
+
     def test_the_default_follows_memory(self):
         for gib, want in ((4, 1), (16, 2), (64, 8)):
             sizes = {"SC_PHYS_PAGES": gib * 2 ** 18, "SC_PAGE_SIZE": 4096}

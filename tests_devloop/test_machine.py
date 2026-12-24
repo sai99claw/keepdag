@@ -1719,6 +1719,29 @@ class T30Acceptance(LoopCase):
         self.assertIsInstance(out, str)
         self.assertTrue(out.startswith("verifier cases:"), out)
 
+    def test_an_issuer_takes_a_test_place_only_for_its_heavy_gates(self):
+        """#108: the gates of one round share a slot; a heavy one after a light one changes it for one
+        with a max_test_runs place, a light one after a heavy one keeps it."""
+        import ticket_issuer
+        from core import slots
+        self.config(machine_slots=4, max_test_runs=2, heavy_tests=["web_*"])
+        issuer = ticket_issuer.Issuer(self.cfg(), self.pool, "1", "int/g1")
+        issuer.wt = self.proj
+        seen = []
+
+        def gate(name):
+            return lambda *a: seen.append((name, [h["lock"] for h in slots.holders(self.cfg())]))
+        with mock.patch.object(issuer, "case_run", gate("cases")), \
+                mock.patch.object(issuer, "unit_ids", return_value=["web_1"]), \
+                mock.patch.object(issuer, "unit_run", gate("units")), \
+                mock.patch.object(issuer, "affected_ids", return_value=["case_2"]), \
+                mock.patch.object(issuer, "affected_run", gate("affected")), \
+                mock.patch.object(issuer, "selected_ids", return_value=[]):
+            self.assertIsNone(issuer.run_cases({"cases": {"run": ["case_1"]}}))
+        self.assertEqual(seen, [("cases", ["slot-0"]), ("units", ["slot-0", "test-0"]),
+                                ("affected", ["slot-0", "test-0"])])
+        self.assertEqual(slots.holders(self.cfg()), [])
+
     def release_when_the_worker_waited(self, fh, seconds):
         """Close `fh` (the slot this test holds) once the worker's live record has said for `seconds`
         that it waits for a slot. Returns [when the wait was seen, when the slot was freed]."""

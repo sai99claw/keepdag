@@ -300,6 +300,7 @@ before it is out of quota or parked. In depth:
 | `devloop.poll_seconds` | number | `10` | Controller tick (> 0). |
 | `devloop.machine_slots` | int? | null = no limit | At most this many agent and test runs at once on the machine (shared by every project). |
 | `devloop.max_test_runs` | int? | null = one per 8 GiB of memory, at least 1 | At most this many test runs at once on the machine (shared by every project), those agents start included. Needs `machine_slots`. |
+| `devloop.heavy_tests` | list? | null = every run counts | Patterns (`fnmatch`) of the test ids that start a browser or an emulator. Set, only a run with one of them or of more than 20 ids counts for `max_test_runs`; short runs start at once. |
 | `devloop.regression_exclusive` | bool | `false` | A regression takes the whole machine. Needs `machine_slots`. |
 | `devloop.slot_wait_seconds` | int? | `3600` | Longest wait for a machine slot; null = no limit. |
 | `devloop.min_free_memory_gib` | number? | `1` | Below this much free memory no new agent or regression starts; null = off. |

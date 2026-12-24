@@ -25,7 +25,7 @@ DEVLOOP_MACHINE set runs inside the holder of the machine: its test runs take no
 devloop.max_test_runs caps the test runs on the machine, those inside an agent's slot included: each
 take_test_run also holds one of <machine folder>/slots/test-<i> (i = 0..max-1; null = one per
 GIB_PER_TEST_RUN GiB of memory, at least 1). A process under a test command (DEVLOOP_TEST_RUN, set by
-testrun.run and a release) takes none.
+testrun.run and a release) takes none, and neither does a light run (light(): devloop.heavy_tests).
 
 Holder stamps (#35): the holder of a slot or of the exclusive mark (LOCK_EX) writes <lock file>.holder
 (JSON: pid, host, project, started, what) right after it takes the lock and removes it before it lets go,
@@ -35,6 +35,7 @@ bounds the waits that had no limit of their own: agents, the issuer's test runs,
 """
 
 import fcntl
+import fnmatch
 import json
 import os
 import threading
@@ -48,6 +49,7 @@ ENV = "DEVLOOP_SLOT"
 MACHINE_ENV = "DEVLOOP_MACHINE"
 RUN_ENV = "DEVLOOP_TEST_RUN"
 GIB_PER_TEST_RUN = 8
+LIGHT_IDS = 20       # a run of more ids than this is heavy, whatever they are
 GATE = "exclusive"
 TESTS = "tests"
 HOLDER = ".holder"
@@ -152,19 +154,30 @@ def take(cfg, deadline, what=None):
             return None
 
 
-def take_test_run(cfg, deadline, what=None, place_deadline=None):
+def light(cfg, ids):
+    """True when a run of the test `ids` takes no devloop.max_test_runs place (#108): the project says
+    which tests are heavy (devloop.heavy_tests, fnmatch patterns of ids), none of `ids` is one or
+    holds one, and they are at most LIGHT_IDS. ids None (not known) or no such setting: False."""
+    heavy = getattr(cfg, "heavy_tests", None)
+    if heavy is None or ids is None or len(ids) > LIGHT_IDS:
+        return False
+    return not any(fnmatch.fnmatchcase(i, p) or p.startswith((i + ".", i + "/", i + ":"))
+                   for i in ids for p in heavy)
+
+
+def take_test_run(cfg, deadline, what=None, place_deadline=None, ids=None):
     """A test run (run_tests.py, the issuer's red check and case runs, and the regression and release
     of a project without devloop.regression_exclusive): a free pass when devloop.machine_slots is
     null or DEVLOOP_MACHINE is set. Otherwise, whatever this project's regression_exclusive, waits
     until no regression holds the mark, then takes a slot (only when DEVLOOP_SLOT is unset), one of
-    the devloop.max_test_runs places (unless DEVLOOP_TEST_RUN is set) and a share of slots/tests,
+    the devloop.max_test_runs places (unless DEVLOOP_TEST_RUN is set or the run of `ids` is light()) and a share of slots/tests,
     held until release(). `place_deadline`: a later deadline that counts while only the place is missing. None when that did not happen before `deadline`
     (None = no limit)."""
     if cfg.machine_slots is None or os.environ.get(MACHINE_ENV):
         return Slot()
     folder = osx.makedirs(slot_dir(cfg))
     paths = [] if os.environ.get(ENV) else _paths(cfg, folder)
-    places = [] if os.environ.get(RUN_ENV) else _places(cfg, folder)
+    places = [] if os.environ.get(RUN_ENV) or light(cfg, ids) else _places(cfg, folder)
     while True:
         until = deadline
         gate = _try(os.path.join(folder, GATE), fcntl.LOCK_SH)

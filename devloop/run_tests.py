@@ -6,7 +6,7 @@ agent's own run directory ($DEVLOOP_RUN_DIR), never in the project checkout. Pri
 summary. Exit: 0 green · 1 red · 86 environment not usable · 2 could not measure.
 
 It takes a test run (core/slots.take_test_run: outside an agent's slot a machine slot; inside an
-agent too, one of the devloop.max_test_runs places and no regression holding the machine). It waits
+agent too, one of the devloop.max_test_runs places for a heavy run (devloop.heavy_tests) and no regression holding the machine). It waits
 at most WAIT seconds for a place, and not at all for the rest; when it gets none it runs nothing,
 says "machine busy" on stderr and exits 2.
 SIGTERM, SIGINT or SIGHUP stops the tests with it.
@@ -44,7 +44,7 @@ def main(argv=None):
     try:
         cfg = Config()
         slot = slots.take_test_run(cfg, time.time(), " ".join(
-            x for x in (os.environ.get("DEVLOOP_ROLE"), "run_tests") if x), time.time() + WAIT)
+            x for x in (os.environ.get("DEVLOOP_ROLE"), "run_tests") if x), time.time() + WAIT, ids)
         if slot is None:
             print("run_tests: machine busy (a full test run holds the machine or every machine "
                   "slot is taken); nothing was run", file=sys.stderr)

@@ -138,6 +138,9 @@ KEYS = [
     ("machine_slots", "int?", None),            # at most N agent / test runs at once on the machine; null = no limit
     ("max_test_runs", "int?", None),            # at most N test runs at once on the machine, agents' included (needs
                                                 # machine_slots); null = one per 8 GiB of memory, at least 1
+    ("heavy_tests", "list?", None),             # #108: fnmatch patterns of the test ids that start a browser or an
+                                                # emulator: only a run with one of them, or of more than 20 ids, counts
+                                                # for max_test_runs; null = every run counts; [] = only the long ones
     ("regression_exclusive", "bool", False),    # true: a regression runs alone on the machine (needs machine_slots)
     ("slot_wait_seconds", "int?", 3600),        # #35: longest wait for a machine slot by an agent, the issuer's test runs
                                                 # and the rehearsal (then it reports the holders); null = no limit
@@ -263,6 +266,10 @@ class Config:
         if runs is not None and (isinstance(runs, bool) or not isinstance(runs, int) or runs < 1):
             raise osx.OSFailure("board/config.json devloop.max_test_runs must be null or a whole number "
                                 ">= 1, not %r" % (runs,))
+        heavy = self.values.get("heavy_tests")
+        if heavy is not None and not (isinstance(heavy, list) and all(isinstance(p, str) and p for p in heavy)):
+            raise osx.OSFailure("board/config.json devloop.heavy_tests must be null or a list of test id "
+                                "patterns (non-empty strings), not %r" % (heavy,))
         cap = self.values.get("max_tickets_per_request")
         if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap < 1):
             raise osx.OSFailure("board/config.json devloop.max_tickets_per_request must be null or a whole "

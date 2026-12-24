@@ -12,6 +12,8 @@ All notable changes to KeepDAG are recorded here. The format follows
 - `devloop.max_test_runs` caps the test runs on the machine across projects, those inside an agent's
   slot included (null = one per 8 GiB of memory; applies when `machine_slots` is set). `run_tests.py`
   waits up to 300 s for a place before it says machine busy.
+- `devloop.heavy_tests` names the tests that start a browser or an emulator: with it set, only a run with one of
+  them, or of more than 20 ids, counts for `max_test_runs`, and short runs no longer wait behind long ones (#108).
 - What a finished test run or agent run left behind (a browser, a driver, an emulator, in any session)
   is stopped, a search left in the background included. Gradle, Kotlin and adb daemons are shared by later runs and stay.
 - macOS: a regression or release that outlived a controller restart is no longer declared dead when the system
