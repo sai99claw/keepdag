@@ -27,6 +27,10 @@ All notable changes to KeepDAG are recorded here. The format follows
   session's questions, sign-ins and payments, `hard_block` stops, groups waiting for a look and the user's own
   requests; the rest is folded under 主線在處理的 and not counted. The host tab has scales, units, a readout under
   the pointer and CPU usage (new sample field `cpu_percent`). `actl board serve` restarts itself on new KeepDAG code.
+- Answering a stuck ticket with a revision says which fields really changed and which the opener could not set
+  (`cases`, for one); a revision that could change nothing at all is refused instead of running the ticket again (#102).
+- Each test run of an agent keeps the git tree id of the content it ran on (`tree.json` next to its result), so that
+  repeated runs of the same content can be counted (#105).
 - The opener of a flaky case's fix ticket runs beside the controller. Until now a landing with a flaky case stopped
   landing, merging and dispatching until that ticket was written, for minutes; the page now says `being opened now`
   and is filled in when the opener ends.

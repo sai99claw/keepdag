@@ -147,6 +147,21 @@ class Git:
         res = self.run("rev-parse", "--verify", "--quiet", ref + "^{commit}", check=False)
         return res.out.strip() if res.ok else None
 
+    def content_tree(self):
+        """The git tree id of the working tree as it is, uncommitted and new files included (ignored ones
+        not): the id a commit of all of it would have. Nothing is written to the repository, not even its
+        index or objects. None when git cannot say."""
+        try:
+            index, objects = (os.path.join(self.cwd, self.out("rev-parse", "--git-path", x)) for x in ("index", "objects"))
+            with tempfile.TemporaryDirectory(prefix="devloop-tree-") as tmp:
+                env = {"GIT_INDEX_FILE": os.path.join(tmp, "index"), "GIT_OBJECT_DIRECTORY": tmp,
+                       "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
+                shutil.copyfile(index, env["GIT_INDEX_FILE"])
+                self.run("add", "-A", timeout=60, env=env)
+                return self.run("write-tree", timeout=60, env=env).out.strip() or None
+        except (OSFailure, OSError):
+            return None
+
     def is_ancestor(self, older, newer):
         return self.run("merge-base", "--is-ancestor", older, newer, check=False).rc == 0
 

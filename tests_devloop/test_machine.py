@@ -2085,6 +2085,26 @@ class T116Acceptance(LoopCase):
         self.hold_file("exclusive", 20)
         self.assert_busy()
 
+    def test_run_tests_records_the_content_its_results_are_for(self):
+        from core.gitx import Git
+        folder = self.env["DEVLOOP_RUN_DIR"] = os.path.join(self.tmp, "agent-run")
+        with open(os.path.join(self.proj, "new.txt"), "w") as fh:
+            fh.write("not committed yet\n")
+        status = git(self.proj, "status", "--porcelain")
+        res = self.run_py("run_tests.py", "case_1", timeout=60)
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertEqual(git(self.proj, "status", "--porcelain"), status, "the index or a file changed")
+        [out] = os.listdir(folder)
+        with open(os.path.join(folder, out, "tree.json")) as fh:
+            rec = json.load(fh)
+        self.assertTrue(rec["tree"])
+        self.assertNotEqual(subprocess.run(["git", "cat-file", "-e", rec["tree"]], cwd=self.proj, capture_output=True)
+                            .returncode, 0, "the tree was written to the repository")
+        git(self.proj, "add", "-A")
+        git(self.proj, "commit", "-q", "-m", "all of it")
+        self.assertEqual(rec, {"tree": git(self.proj, "rev-parse", "HEAD^{tree}"), "ids": ["case_1"]})
+        self.assertIsNone(Git(self.tmp).content_tree(), "no repository: no answer, no error")
+
     def test_7_run_tests_runs_under_its_own_slot_and_frees_it(self):
         from core import slots
         self.config(machine_slots=1)

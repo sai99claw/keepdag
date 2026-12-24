@@ -14,6 +14,7 @@ The test run gets DEVLOOP_SLOT when it took a slot, so anything devloop-started 
 slot of its own.
 """
 
+import json
 import os
 import signal
 import sys
@@ -24,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import osx, slots, testrun  # noqa: E402
 from core.config import Config  # noqa: E402
+from core.gitx import Git  # noqa: E402
 
 WAIT = 300      # seconds; it uses the agent's own time
 CODES = {testrun.GREEN: 0, testrun.RED: 1, testrun.ENV: 86, testrun.UNMEASURED: 2}
@@ -53,7 +55,11 @@ def main(argv=None):
             os.environ[slots.ENV] = slot.path
         base = os.environ.get("DEVLOOP_RUN_DIR") or tempfile.gettempdir()
         out = tempfile.mkdtemp(prefix="tests-", dir=osx.makedirs(base))
+        before = Git(os.getcwd()).content_tree()
         result = testrun.run(cfg, os.getcwd(), "run", ids, keep_dir=out)
+        # #105: which content these results are for; None when it changed while the tests ran
+        osx.atomic_write(os.path.join(out, "tree.json"), json.dumps(
+            {"tree": before if before == Git(os.getcwd()).content_tree() else None, "ids": ids}) + "\n")
     except osx.OSFailure as exc:
         print("run_tests: %s" % exc, file=sys.stderr)
         return 2
