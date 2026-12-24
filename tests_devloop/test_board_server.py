@@ -1398,5 +1398,45 @@ class ByNameHelpers(unittest.TestCase):
             self.assertIsNone(inspect.signature(getattr(ticket_creator, fn)).parameters["by"].default)
 
 
+class RestartsOnNewCode(LoopCase):
+    """A board runs for weeks: when KeepDAG's HEAD moves it starts again on the new code, same pid and port."""
+
+    def test_a_new_commit_is_served_by_the_same_process(self):
+        import urllib.request
+        home = os.path.join(self.tmp, "keepdag")
+        for name in ("devloop", "scripts"):
+            shutil.copytree(os.path.join(HOME, name), os.path.join(home, name),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        render, serve = (os.path.join(home, "devloop", n) for n in ("board_render.py", "board.py"))
+
+        def edit(path, old, new):
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertIn(old, text)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text.replace(old, new, 1))
+        edit(serve, "HOME_POLL_SECONDS = 10", "HOME_POLL_SECONDS = 0.2")
+        git(home, "init", "-q")
+        git(home, "add", "-A")
+        git(home, "commit", "-q", "-m", "old")
+        proc = subprocess.Popen([sys.executable, serve, "serve", "--port", "0"], cwd=self.proj, env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        first = proc.stdout.readline()
+        url = first.split()[-1]
+
+        def page():
+            with urllib.request.urlopen(url, timeout=10) as resp:
+                return resp.read().decode("utf-8")
+        self.assertIn("<h2>四個指標</h2>", page())
+        edit(render, "<h2>四個指標</h2>", "<h2>new code</h2>")
+        git(home, "commit", "-q", "-a", "-m", "new")
+        self.assertEqual(proc.stdout.readline(), first, "it serves again at the same address")
+        self.assertIn("<h2>new code</h2>", page())
+        self.assertIsNone(proc.poll(), "the same process")
+
+
 if __name__ == "__main__":
     unittest.main()

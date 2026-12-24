@@ -1453,7 +1453,7 @@ class T66Acceptance(LoopCase):
         self.assertEqual([t[0] for t in board.TABS], ["decide", "live", "tickets", "dag", "tokens", "host"])
         self.assertEqual(board.TABS[1][1], "進行中")
         self.assertTrue(callable(board.TABS[1][2]))
-        self.add(1, state="stuck", stuck={"reason": "env", "text": "screen locked", "at": osx.now()})
+        self.add(1, state="stuck", stuck={"reason": "hard_block", "text": "screen locked", "at": osx.now()})
         self.assertEqual(len(board.waiting_cards(self.snap(), self.NOW)), 1, "the fixture makes one card")
         hrefs = ["?tab=decide", "?tab=live", "?tab=tickets", "?tab=dag", "?tab=tokens", "?tab=host"]
         for query in ({}, {"tab": "live"}, {"tab": "tickets"}, {"tab": "decide"}):
@@ -1484,7 +1484,7 @@ class T66Acceptance(LoopCase):
                 page = board.render(self.cfg(), self.snap(), query=query, now=self.NOW)
                 self.assertEqual(self.shown(page), ["tickets"], "query %r shows 票" % (query,))
             self.assertEqual(board.decide_default(self.snap(), {name: value}, self.NOW), "tickets")
-        self.add(1, state="stuck", stuck={"reason": "env", "text": "screen locked", "at": osx.now()})
+        self.add(1, state="stuck", stuck={"reason": "hard_block", "text": "screen locked", "at": osx.now()})
         self.assertTrue(board.waiting_cards(self.snap(), self.NOW))
         for query in (None, {}, {"tab": "nope"}):
             page = board.render(self.cfg(), self.snap(), query=query, now=self.NOW)
@@ -2577,7 +2577,7 @@ class T68Acceptance(LoopCase):
 
     def test_item3_decision_stuck_ticket_only(self):
         import board
-        self.add(1, state="stuck", stuck={"reason": "env", "text": "screen locked", "at": osx.now()})
+        self.add(1, state="stuck", stuck={"reason": "hard_block", "text": "screen locked", "at": osx.now()})
         k = len(board.waiting_cards(self.snap(), self.NOW))
         self.assertEqual(k, 1, "the fixture makes one card")
         self.assert_why("decision", self.decision_text(k))
@@ -2591,7 +2591,7 @@ class T68Acceptance(LoopCase):
         self.pool.update(change, "test: paused g1")
         k = len(board.waiting_cards(self.snap(), self.NOW))
         self.assertEqual(k, 1, "the paused group makes one card")
-        self.assert_why("decision", self.decision_text(k))
+        self.assert_why("main", "沒有在跑的;剩下 1 件等主線處理。")
 
     def test_item3_decision_counts_every_card(self):
         import board
@@ -2600,12 +2600,12 @@ class T68Acceptance(LoopCase):
             tx.put_group({"id": "g1", "branch": "int/g1", "state": "pr", "members": [],
                           "paused": {"reason": "env", "text": "disk full", "at": osx.now()}})
         self.pool.update(change, "test: paused g1")
-        self.add(1, state="stuck", stuck={"reason": "env", "text": "screen locked", "at": osx.now()})
-        self.add(2, state="stuck", stuck={"reason": "env", "text": "screen locked", "at": osx.now()})
+        self.add(1, state="stuck", stuck={"reason": "hard_block", "text": "deploy.sh", "at": osx.now()})
+        self.add(2, state="stuck", stuck={"reason": "hard_block", "text": "deploy.sh", "at": osx.now()})
         self.write_lock("live")
         k = len(board.waiting_cards(self.snap(), self.NOW))
         self.assertEqual(k, 3, "the fixture makes three cards")
-        self.assert_why("decision", self.decision_text(3))
+        self.assert_why("decision", self.decision_text(2), "the paused group is the main session's")
 
     # ------------------------------------------------------------ item 4: controller
 

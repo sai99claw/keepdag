@@ -20,6 +20,13 @@ All notable changes to KeepDAG are recorded here. The format follows
   no longer the affected and selected runs too: the group regression covers those (D-164).
 - A `main` that moved only in `devloop.no_reverify_paths` is merged into an open group at once, with no merge job
   and no tests, and a ticket that takes in such a move does not run its tests again (#106).
+- Dashboard: the ticket graph fits the page (at most four tickets in a row; a line to another group's ticket shows
+  while the pointer is on either ticket, a stuck one always). 要你判 holds only what needs the user: the main
+  session's questions, sign-ins and payments, `hard_block` stops, groups waiting for a look and the user's own
+  requests; the rest is folded under 主線在處理的 and not counted. The host tab has scales, units, a readout under
+  the pointer and CPU usage (new sample field `cpu_percent`). `actl board serve` restarts itself on new KeepDAG code.
+- An agent run in a folder an earlier run used writes a log of its own: the earlier run's "no credit" was read as
+  this command's error, which parked the wrong account and paged about it.
 - The opener settles the design before it writes tickets: it walks every open decision, looks facts up itself and
   asks the user in rounds, all questions that can be answered now at once, each with its recommended answer
   (adapted from the `grilling` skill in [mattpocock/skills](https://github.com/mattpocock/skills), MIT). An answer

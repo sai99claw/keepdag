@@ -254,8 +254,33 @@ def card_details(snap, kind, subject):
     return None, None
 
 
+USER_PAGES = ("login-", "credit-", "human-")     # env pages only a person can settle: a sign-in, a payment
+
+
+def for_user(snap, kind, subject, page=None):
+    """Whether a card is the user's to settle; the main session settles the others. The user's: a
+    question the main session asked, a sign-in or payment, a hard_block stop, a group held until the
+    user looked at it, and what the opener said about a request the user typed on the board."""
+    page = page or {}
+    if page.get("audience") == pagemod.MAIN:
+        return False
+    if page.get("asked_by") == pagemod.MAIN:
+        return True
+    if kind == "ticket":
+        t = snap.tickets.get(subject) or {}
+        return t.get("state") == "stuck" and (t.get("stuck") or {}).get("reason") == "hard_block"
+    if kind == "group":
+        g = snap.groups.get(subject) or {}
+        return g.get("state") == "stuck" and bool(g.get("manual_wait"))
+    ref = str(page.get("ref") or "")
+    return ref.startswith(USER_PAGES) or (ref == "request" and (
+        page.get("cause") == "rejected"             # only board input is judged (prompts/web-guard.md)
+        or any(isinstance(r, dict) and r.get("via") == "web" for r in page.get("rounds") or [])))
+
+
 def waiting_cards(snap, now):
-    """One dict per thing that waits for the user, newest first: kind, subject, page ('' when none),
+    """One dict per thing that waits for an answer, newest first; "user" is True when it is the user's
+    (for_user), else the main session settles it. Keys: kind, subject, page ('' when none),
     at (when it began to wait), want, cat, feedback, text (the page's text or None), timeline (href or None);
     a page card whose row carries valid question keys (core/pages.problems() == []) also has question,
     options and recommendation. A question of the main session (asked_by main, #92) is an ask card:
@@ -273,7 +298,7 @@ def waiting_cards(snap, now):
             row = {"ticket": snap.tickets, "group": snap.groups}.get(kind, {}).get(subject) or {}
             cards.append({"kind": kind, "subject": subject, "page": name, "at": p.get("at"),
                           "want": ASK_WANT + str(p.get("ask_question") or ""), "cat": None, "feedback": None,
-                          "text": "" if p.get("text") is None else str(p.get("text")), "ask": True,
+                          "text": "" if p.get("text") is None else str(p.get("text")), "ask": True, "user": True,
                           "ask_question": str(p.get("ask_question") or ""),
                           "ask_default": str(p.get("ask_default") or ""), "ask_done": row.get("state") == "landed"})
             continue
@@ -281,7 +306,7 @@ def waiting_cards(snap, now):
         cat, feedback = card_details(snap, kind, subject)
         card = {"kind": kind, "subject": subject, "page": name, "at": p.get("at"),
                 "want": card_want(snap, kind, subject, subject, cause=p.get("cause")),
-                "cat": cat, "feedback": feedback,
+                "cat": cat, "feedback": feedback, "user": for_user(snap, kind, subject, p),
                 "text": "" if p.get("text") is None else str(p.get("text"))}
         if p.get("cause"):
             card["cause"] = str(p.get("cause"))
@@ -318,6 +343,7 @@ def waiting_cards(snap, now):
                       "cat": CATEGORY_TEXT.get(cat) if cat else None, "feedback": waiting.get("text"), "text": None,
                       "of": kind})
     for c in cards:
+        c.setdefault("user", for_user(snap, c["kind"], c["subject"]))
         if c["kind"] == "group":
             g = snap.groups.get(c["subject"]) or {}
             c["manual"] = g.get("state") == "stuck" and bool(g.get("manual_wait"))
@@ -332,8 +358,8 @@ def waiting_cards(snap, now):
 
 
 def user_waiting_cards(snap, now):
-    """Cards in `waiting_cards(snap, now)` addressed to the user (excludes audience == 'main')."""
-    return [c for c in waiting_cards(snap, now) if c.get("audience") != "main"]
+    """The cards of `waiting_cards(snap, now)` that are the user's to settle (for_user)."""
+    return [c for c in waiting_cards(snap, now) if c["user"]]
 
 
 def answered_for_you(snap, users=()):
@@ -654,9 +680,12 @@ def live_hold_rows(cfg):
 
 
 def live_decision_rows(snap, now):
-    """One row per card that waits for the user, with a link to the 要你判 tab."""
+    """One row per card, the user's and those the main session settles without a page of its own, with a
+    link to the 要你判 tab."""
     rows = []
-    for c in user_waiting_cards(snap, now):
+    for c in waiting_cards(snap, now):
+        if c.get("audience") == pagemod.MAIN:
+            continue
         what = live_ticket_text(snap, c["subject"]) if c["kind"] == "ticket" else str(c["subject"])
         rows.append({"name": "decision-" + str(c["subject"]), "kind": "decision", "state": "decision",
                      "text": c["want"], "what": what, "model": "", "attrs": {"data-subject": str(c["subject"])},
@@ -674,6 +703,9 @@ def live_idle_reason(cfg, snap, now):
     cards = user_waiting_cards(snap, now)
     if not work:
         if not cards:
+            held = len(waiting_cards(snap, now))
+            if held:
+                return "main", "沒有在跑的;剩下 %d 件等主線處理。" % held
             return "none", "沒有在跑的,也沒有待做的事。"
         return "decision", "沒有在跑的;剩下的都在等你判(要你判 %d 件)。" % len(cards)
     if not controller_alive(cfg):
@@ -1247,6 +1279,11 @@ def dag_wait_marks(snap, shown, waits):
     return edges, lanes
 
 
+def opener_page_lead(snap, page):
+    """Who answers an opener's page: the user or the main session."""
+    return "要你判:" if for_user(snap, *page_subject(snap, page), page=page) else "等主線:"
+
+
 def opener_pages(snap):
     """[(name, page)] of the unanswered decision pages an opener raised, newest first."""
     out = []
@@ -1277,7 +1314,7 @@ def dag_opening(snap, live, now):
         q = p.get("question")
         first = (str(p.get("text") or "").splitlines() or [""])[0]
         items.append(({"data-kind": "page", "data-page": name},
-                      "要你判:" + _clip(q if isinstance(q, str) and q else first, 40), "?tab=decide"))
+                      opener_page_lead(snap, p) + _clip(q if isinstance(q, str) and q else first, 40), "?tab=decide"))
     return items
 
 
@@ -1386,10 +1423,16 @@ TABLE_MEASURES = TOKEN_MEASURES[:-1] + (("subagent", "子代理"),) + TOKEN_MEAS
 # ---------------------------------------------------------------- tab: 主機
 
 HOST_WINDOWS = (("24h", "近 24 小時", 288, 300), ("7d", "近 7 天", 168, 3600))   # name, label, buckets, seconds
-HOST_CHARTS = (("load", "負載", ("load1", "load5"), "cpus"),
-               ("memory", "可用記憶體(GiB)", ("mem_available",), None),
-               ("disk", "磁碟剩餘(GiB)", ("disk_free",), None),
-               ("agents", "agent 與 slot", ("agents", "slots_used"), "slots"))
+# name, title, unit, fields, the newest sample's field drawn as the limit line
+HOST_CHARTS = (("cpu", "CPU 用量", "%", ("cpu_percent",), None),
+               ("load", "系統負載", "個程序", ("load1", "load5"), "cpus"),
+               ("memory", "可用記憶體", "GiB", ("mem_available",), None),
+               ("disk", "磁碟剩餘", "GiB", ("disk_free",), None),
+               ("agents", "agent 與測試名額", "個", ("agents", "slots_used"), "slots"))
+HOST_NAMES = {"cpu_percent": "CPU 用量", "load1": "1 分鐘平均", "load5": "5 分鐘平均", "cpus": "CPU 核心數",
+              "mem_available": "可用記憶體", "disk_free": "磁碟剩餘", "agents": "在跑的 agent",
+              "slots_used": "用掉的測試名額", "slots": "名額上限"}
+HOST_TOPS = {"cpu": 100.0}       # charts with a fixed top; the others fit their data
 HOST_GIB_FIELDS = ("mem_available", "disk_free")
 
 
@@ -1463,11 +1506,18 @@ def host_runs(values):
     return runs
 
 
-def host_text(sample, field, gib=False):
-    v = sample.get(field)
-    if v is None or isinstance(v, bool) or not isinstance(v, (int, float)):
-        return UNKNOWN if v is None or isinstance(v, bool) else str(v)
-    return "%.1f GiB" % (v / float(2 ** 30)) if gib else str(v)
+def host_number(v):
+    """A chart or tile number: one decimal below 10, whole above, no trailing .0."""
+    return UNKNOWN if v is None else ("%.1f" % v if abs(v) < 10 else "%.0f" % v).replace(".0", "")
+
+
+def host_top(top):
+    """The top of a chart's scale: the first of 1, 2, 4, 5, 8, 10 (times a power of ten) that holds `top`,
+    so the half-way label is a short number too."""
+    step = 1.0
+    while step * 10 < top:
+        step *= 10
+    return next(step * k for k in (1, 2, 4, 5, 8, 10) if step * k >= top)
 
 
 # ---------------------------------------------------------------- web input

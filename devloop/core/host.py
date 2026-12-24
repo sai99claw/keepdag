@@ -7,6 +7,7 @@ scripts/ is not put on sys.path because it holds modules named status and event.
 """
 
 import calendar
+import ctypes
 import errno
 import fcntl
 import importlib.util
@@ -24,7 +25,7 @@ from . import config, machine, osx, slots
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"      # the pool's format (osx.now)
 KEEP_SECONDS = 7 * 86400                 # lines kept
 PRUNE_AFTER_SECONDS = 8 * 86400          # the first line this old (or unreadable) triggers a rewrite
-KEYS = ("at", "host", "load1", "load5", "cpus", "mem_available", "disk_free", "agents",
+KEYS = ("at", "host", "cpu_percent", "load1", "load5", "cpus", "mem_available", "disk_free", "agents",
         "slots_used", "slots", "runs")
 
 _hostinfo = None
@@ -200,6 +201,46 @@ def disk_free(path):
     return shutil.disk_usage(path).free
 
 
+_mach_host = None                        # the kernel's host port, asked for once
+_cpu_last = None                         # (busy, total) ticks at this process's last cpu_percent()
+
+
+def cpu_ticks(proc_root=None):
+    """(busy, total) CPU ticks of the whole machine since boot: the "cpu" line of <proc_root>/stat when
+    proc_root is a folder, else macOS host_statistics. None = unknown."""
+    proc_root = proc_root or os.environ.get("KEEPDAG_PROC_ROOT") or "/proc"
+    if os.path.isdir(proc_root):
+        try:
+            with open(os.path.join(proc_root, "stat")) as handle:
+                name, *rest = handle.readline().split()
+            ticks = [int(v) for v in rest[:8]]      # user nice system idle iowait irq softirq steal
+        except (OSError, ValueError):
+            return None
+        return (sum(ticks) - ticks[3] - ticks[4], sum(ticks)) if name == "cpu" and len(ticks) == 8 else None
+    if sys.platform != "darwin":
+        return None
+    global _mach_host
+    lib = ctypes.CDLL(None)
+    if _mach_host is None:
+        lib.mach_host_self.restype = ctypes.c_uint
+        _mach_host = ctypes.c_uint(lib.mach_host_self())
+    ticks, count = (ctypes.c_uint * 4)(), ctypes.c_uint(4)      # user, system, idle, nice
+    if lib.host_statistics(_mach_host, 3, ticks, ctypes.byref(count)) != 0:
+        return None                                             # 3 = HOST_CPU_LOAD_INFO
+    return sum(ticks) - ticks[2], sum(ticks)
+
+
+def cpu_percent():
+    """How busy all CPUs were, 0-100, on average since this process last asked; None the first time,
+    when it cannot be read, or when a counter wrapped."""
+    global _cpu_last
+    last, _cpu_last = _cpu_last, cpu_ticks()
+    if last is None or _cpu_last is None:
+        return None
+    busy, total = _cpu_last[0] - last[0], _cpu_last[1] - last[1]
+    return round(100.0 * busy / total, 1) if total > 0 and 0 <= busy <= total else None
+
+
 def sample(cfg, now=None):
     """One host sample: the object with exactly KEYS."""
     try:
@@ -210,6 +251,7 @@ def sample(cfg, now=None):
     return {
         "at": stamp(now),
         "host": socket.gethostname(),
+        "cpu_percent": cpu_percent(),
         "load1": load1,
         "load5": load5,
         "cpus": os.cpu_count(),

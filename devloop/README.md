@@ -2657,8 +2657,9 @@ readers only; the pool's ticket `run` and group `job` stamps are what the contro
 While `ticket_controller.py` runs, a background thread appends one JSON line to
 `<worktrees>/runs/host/<hostname>.jsonl` (the hostname with path separators as `_`) when it starts and
 then every `devloop.host_sample_seconds` (default 60; null = off; anything else must be a whole number
->= 1). Each line has exactly: `at` (UTC, the pool's time format), `host`, `load1` / `load5` (load
-average, null when unavailable), `cpus`, `mem_available` (bytes: cgroup limit minus use, else
+>= 1). Each line has exactly: `at` (UTC, the pool's time format), `host`, `cpu_percent` (how busy all
+CPUs were since the last sample, 0-100, from `/proc/stat` or macOS `host_statistics`; null in a process's first
+sample and when unknown), `load1` / `load5` (load average, null when unavailable), `cpus`, `mem_available` (bytes: cgroup limit minus use, else
 `MemAvailable`, else macOS `vm_stat` - the unittest adapter's function in `scripts/hostinfo.py`, with
 its `KEEPDAG_CGROUP_ROOT` / `KEEPDAG_MEMINFO` / `KEEPDAG_VM_STAT` / `KEEPDAG_SYSCTL` overrides; null when unknown),
 `disk_free` (bytes free on the worktree root's filesystem), `agents`, `slots_used` and `slots`
@@ -2720,7 +2721,7 @@ The page has six tabs, chosen by `?tab=`: 要你判 (`?tab=decide`), 進行中 (
 (`?tab=tickets`; everything above but the four numbers, which every tab shows), DAG (`?tab=dag`),
 Token (`?tab=tokens`) and 主機 (`?tab=host`); `board.py html --query tab=dag` writes one tab. A page
 with no known tab opens 票 when the query has one of 票's filters (`ticket`, `group`, `state`, `cat`,
-`q`, `done`), else 要你判 whenever something waits for the user, else 進行中; the number of cards is on the 要你判 tab ("要你判 (3)")
+`q`, `done`), else 要你判 whenever something waits for the user, else 進行中; the number of the user's cards is on the 要你判 tab ("要你判 (3)")
 and in front of the browser's title ("(3) devloop · …"), never in the page heading.
 
 進行中 reads the live records (`<worktrees>/runs/live/`, read only; it creates nothing) and shows
@@ -2738,7 +2739,7 @@ agent's row stands for it). A release command may print lines `devloop-stage: <t
 shows the text of the last such line as its step. The tab has a 重新整理 link; the page reloads
 every 30 s anyway when nobody types. When no record is running the tab says in one sentence
 (`p.why`, `data-why`) why, the first that holds of: `none` (no work left, nothing waits for the user),
-`decision` (only cards for the user are left), `controller` (no live `controller.lock`), `deps` (every
+`decision` (only cards for the user are left), `main` (only cards the main session settles are left), `controller` (no live `controller.lock`), `deps` (every
 ready ticket waits for an unfinished dependency), `dispatch` (the controller picks it up next round). While the controller holds new work back because available memory is below `devloop.min_free_memory_gib`, a live `hold-memory` record gives one row first in the table (`data-kind="hold"`, `data-state="memory"`, what `controller`) that states the available GiB and the setting, with its start and elapsed taken from the record's `since` (no pid, run dir or log); a dead one gives no row, and a live one also suppresses `p.why`.
 
 While releases are paused (`actl release pause`) every tab shows one line under the four numbers with the pause number, since when, by whom and why, and that `actl release resume` releases only the newest landing; a group's release shows 暫緩 when held and 被取代 when superseded, in the 票 tab's integration-branch table and the group detail.
@@ -2748,13 +2749,22 @@ then the groups in reverse `core/chain.sequence()` order (the group that lands l
 cancelled groups at the bottom). Inside a lane each row is one dependency layer, the highest on top, so a
 ticket sits above what it depends on; a ticket edge runs from the dependency up to the ticket that waits
 for it (arrow at the waiting end), and a ticket keeps its dependency's column when no node is in the way,
-so lines do not cross nodes. Group edges (`board_data.dag_group_edges`, `path.gedge`, `data-kinds`) run
+so lines do not cross nodes. A layer with more than four tickets wraps into several rows, so the graph fits the
+page's width; a node's text is cut to the node and shown in full in its tooltip. A line to a ticket of another lane
+(`path.far`) shows while the pointer or the focus is on either ticket, and always when it is part of a stuck chain. Group edges (`board_data.dag_group_edges`, `path.gedge`, `data-kinds`) run
 on rails left of the lanes, from the group waited for up to the group that waits: `deps` (a ticket of
 one group depends on a ticket of the other, neither cancelled), `after` (dag.json's `group_after`,
 `actl dag after`) and, only when neither links the pair, `hold` (the earlier group that holds the chain,
 `chain.waits_for()`). The legend names every state (colour, glyph and text) and every kind of line.
 The page's colours are semantic tokens on `:root` (light and dark), icons are inline SVG and nothing
 is loaded from outside.
+
+主機 shows, per machine, the newest sample and one chart per measure (CPU, load, free memory, free disk, agents and
+test places) for the last 24 hours and 7 days, each with its unit, a scale from 0, local times, the limit where
+there is one (CPU count, `machine_slots`) and the values under the pointer.
+
+`board.py serve` looks at KeepDAG's own HEAD every 10 s and, when it moved, starts again on the new code: same
+process, same port.
 
 DAG draws one lane per group; the lane's title is the group id, its state, what runs for it, the
 last regression and the member count (`<n> 張`, `data-members`), and for a group in the chain
@@ -2795,7 +2805,13 @@ the `since` of the record that waits, oldest first, ties by record name). After 
 open group; then the decision rows, one per 要你判 card (`data-kind="decision"`), showing what the card
 asks and a link to that tab; the 結束了 rows stay last. Ticket and decision rows have no pid and no start.
 
-要你判 shows one card per thing that waits: each unread `decision` or `env` page (one card per page,
+要你判 shows first what only the user can settle, and counts only that (label, title, badge, metric and
+`api/status`): a question of the main session, a sign-in or payment (`login-` / `credit-` / `human-` pages), a
+ticket stopped by `hard_block`, a group held until the user looked at it (`manual_wait`), and an opener's question
+about, or refusal of, a request typed on the board (`board_data.for_user`). Every other card is the main
+session's and sits folded under 主線在處理的, with the same buttons.
+
+There is one card per thing that waits: each unread `decision` or `env` page (one card per page,
 even when its ticket is also stuck); each stuck ticket and each stuck or paused group (the
 env-pause mark `paused`) that no such page is about; and each running ticket or fixing group whose
 quota wait (`waiting.reason` `quota`) is more than 300 s past its `waiting.until`. A page is about

@@ -160,8 +160,8 @@ class AskCards(AskCase):
         self.assertIn('data-subject="1"', stuck)
         for value in ("revise", "retry", "cancel"):
             self.assertIn('<button name="action" value="%s"' % value, stuck)
-        self.assertEqual(board_data.metrics(self.snap(), T)["waiting"], "2 件")
-        self.assertTrue(re.search(r"<title>\(2\) ", page))
+        self.assertEqual(board_data.metrics(self.snap(), T)["waiting"], "1 件", "the stuck ticket is the main session's")
+        self.assertTrue(re.search(r"<title>\(1\) ", page))
 
     # ------------------------------------------------------------ 5
 
@@ -257,8 +257,8 @@ class AskCards(AskCase):
             self.assertEqual(board_data.metrics(snapshot({}), T)["waiting"], "5 件")
         self.assertIn("waiting", board_data.metrics(snapshot({})))
         one = snapshot({"p": {"kind": "decision", "ref": "1", "acked": False, "at": "2026-01-01T00:00:00Z"}},
-                       tickets={"1": {"id": "1", "state": "stuck"}})
-        grp = snapshot({}, groups={"g1": {"id": "g1", "state": "stuck", "history": []}})
+                       tickets={"1": {"id": "1", "state": "stuck", "stuck": {"reason": "hard_block"}}})
+        grp = snapshot({}, groups={"g1": {"id": "g1", "state": "stuck", "manual_wait": True, "history": []}})
         for snap in (one, grp):
             self.assertEqual(board_data.metrics(snap, T)["waiting"], "1 件")
             self.assertTrue(re.search(r"<title>\(1\) ", self.render(snap=snap)))

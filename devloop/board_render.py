@@ -21,15 +21,15 @@ from core import pages as pagemod  # noqa: E402
 from core.config import aggressive_parallel_now  # noqa: E402
 from board_data import (USAGE_WINDOWS, usage_breakdown, ASK_DEFAULT, ASK_DONE, ASK_PROCEEDS, answered_for_you, account_usage, cooldown_text, cooldowns, countdown, row_until,
     BLOCKED_TEXT, BLOCKER_TEXT, CATEGORY_TEXT, FILTER_STATES, HOST_CHARTS,
-    HOST_WINDOWS, JOB_DIED, MEMBER_TEXT, NOTE_ACTIONS, RELEASE_TEXT, STATE_TEXT, TABLE_MEASURES, TOKEN_MEASURES, UNKNOWN,
+    HOST_NAMES, HOST_TOPS, HOST_WINDOWS, JOB_DIED, MEMBER_TEXT, NOTE_ACTIONS, RELEASE_TEXT, STATE_TEXT, TABLE_MEASURES, TOKEN_MEASURES, UNKNOWN,
     WAIT_PATH_TEXT, _clip, _num_key, _number, act_draft, act_label, cache_written, card_actions, cell, clock, cost_rows,
     cost_value, GROUP_EDGE_TEXT, TICKET_EDGE_TEXT, dag_blocked, dag_blockers, dag_group_edges, dag_group_rows,
     dag_lanes, dag_last_regression, dag_layers, dag_node_live,
     dag_now_parts, dag_opening, dag_shown, dag_wait_marks, dag_waits, decide_default, detail_wanted, feedback_text,
-    group_category, group_shown, group_state_text, host_buckets, host_files, host_runs, host_samples, host_text,
+    group_category, group_shown, group_state_text, host_buckets, host_files, host_number, host_runs, host_samples, host_top,
     host_value, job_names, job_state, jobs_dir, last_acts, live_clock, live_decision_rows, live_elapsed,
     live_hold_rows, live_idle_reason, live_pid, live_rows, live_tail, live_ticket_rows, measure_sum, median_text,
-    metrics, minutes, money, page_subject_finished, row_day, run_count, seconds_text, subagent_tokens, ticket_category, ticket_complexity,
+    metrics, minutes, money, page_subject_finished, pool_seconds, row_day, run_count, seconds_text, subagent_tokens, ticket_category, ticket_complexity,
     ticket_dollars, ticket_filters, ticket_shown, ticket_tokens, timeline, token_days, tokens, user_waiting_cards, waiting_cards)  # noqa: E402
 
 
@@ -100,7 +100,7 @@ def render_metrics(snap, now=None):
     for label, name, note in (("每張落地票的 token(中位,含快取讀)", "tokens", "越少越好"),
                               ("每張落地票的時間(中位)", "minutes", "派工到落地"),
                               ("一次就過", "first_pass", "第 1 輪就合進、沒改過票"),
-                              ("每張票要你介入幾次", "asks", "決定頁與環境頁 ÷ 落地或卡住的票"),
+                              ("每張票停下來問幾次", "asks", "決定頁與環境頁 ÷ 落地或卡住的票"),
                               ("等你處理的", "waiting", "要你判的卡片數,與分頁標題相同")):
         out.append('<div class="card"><div class="k">%s</div><div class="v">%s</div><div class="n">%s</div></div>'
                    % (e(label), e(m[name]), e(note)))
@@ -160,6 +160,7 @@ form.act>div{display:flex;flex-wrap:wrap;gap:var(--s2)}
 section.wait[data-ask]{--kc:var(--accent);--glyph:var(--g-wait)}
 section.wait p.ask-default,section.wait p.ask-proceeds{margin:0}section.wait p.ask-proceeds{font-size:12.5px;color:var(--quiet)}
 form.act.ask-change{border-top:0;padding-top:0}
+details.for-main>summary{cursor:pointer;color:var(--accent);min-height:28px}details.for-main>section.wait{margin-top:var(--s3)}details.for-main>p{margin:var(--s2) 0 0;font-size:13px}
 .answered{display:grid;gap:2px;padding:var(--s2) var(--s3);background:var(--card);border:1px solid var(--line);border-radius:var(--r-md)}
 .answered p{margin:0}.answered p.who{font-size:12.5px;color:var(--quiet)}.answered span.action{font-weight:650}
 </style>"""
@@ -362,17 +363,25 @@ def render_decide_tab(cfg, snap, key, query, now):
     """`key` true means the viewer may submit (as for the request form): each card then gets its buttons."""
     cards = waiting_cards(snap, now)
     out = [DECIDE_STYLE, "<section><h2>要你判</h2>"]
-    if not cards:
-        out.append(empty_state("沒有要你判的事。", "卡住的票、要你決定的頁和環境壞了的頁會出現在這裡,每件一張卡,附上按鈕。"))
+    mine, others = [c for c in cards if c["user"]], [c for c in cards if not c["user"]]
+    if not mine:
+        out.append(empty_state("沒有要你判的事。", "主線問你的問題、要你登入或付款、碰到禁區的票、等你看過的群組,才會出現在這裡。"))
     sent = (query or {}).get("sent") or ""
     last = last_acts(cfg) if cards else {}
     def card_sent(c):
         draft = act_draft(c["subject"], c["page"])
         return bool(sent) and (sent == draft or sent.startswith(draft + "-o"))
-    out.extend(render_card(c, card_actions(snap, c) if key else (),
-                           last.get((str(c["subject"]), str(c.get("page") or ""))),
-                           bool(key), sent=card_sent(c))
-               for c in cards)
+    def shown(some):
+        return [render_card(c, card_actions(snap, c) if key else (),
+                            last.get((str(c["subject"]), str(c.get("page") or ""))),
+                            bool(key), sent=card_sent(c)) for c in some]
+    out.extend(shown(mine))
+    if others:
+        out.append('<details class="for-main"%s><summary>主線在處理的 (%d)</summary>'
+                   '<p class="quiet">卡住的票與群組、環境問題:主線會處理,你不用回;想自己決定也可以按。</p>'
+                   % (" open" if any(card_sent(c) for c in others) else "", len(others)))
+        out.extend(shown(others))
+        out.append("</details>")
     out.append("</section>")
     users = (cfg.raw.get("board") or {}).get("allowed_users")
     answered = answered_for_you(snap, users if isinstance(users, list) else [])
@@ -654,13 +663,15 @@ DAG_NODE_W, DAG_NODE_H, DAG_COL_W = 236, 38, 252
 DAG_LIVE_H, DAG_ROW_GAP = 15, 30
 DAG_LANE_HEAD, DAG_LANE_GAP, DAG_PAD, DAG_LANE_FOOT = 30, 26, 12, 14
 DAG_OPEN_H, DAG_RAIL, DAG_MIN_W = 22, 14, 640
+DAG_COLS = 4                     # tickets in one row of a lane: with the rails this fits main's 1280 px
+DAG_READABLE_W = 900             # a narrower page scrolls the graph instead of shrinking it further
 GROUP_STATE_TONE = {"landed": "landed", "cancelled": "cancelled", "stuck": "stuck", "open": "ready",
                     "pr": "running", "fixing": "running", "verified": "merged"}
 DAG_STYLE = """<style>
 #tab-dag{--s-ready:#475569;--s-running:#1d4ed8;--s-merged:#137333;--s-landed:#14532d;--s-stuck:#b91c1c;--s-cancelled:#5b6676;--chain:#b91c1c;--wait:#a3530a;--gedge:#6d28d9}
 @media (prefers-color-scheme:dark){#tab-dag{--s-ready:#9da7b3;--s-running:#6ea8fe;--s-merged:#56d364;--s-landed:#3fb950;--s-stuck:#ff7b72;--s-cancelled:#8b949e;--chain:#ff7b72;--wait:#e3b341;--gedge:#c4a5ff}}
 #tab-dag>section>p.quiet{margin:0 0 var(--s2);font-size:13px;max-width:96ch}
-#tab-dag .dagbox{padding:var(--s2)}#tab-dag svg{display:block;font-family:inherit}
+#tab-dag .dagbox{padding:var(--s2)}#tab-dag svg#dag{display:block;max-width:100%;height:auto;font-family:inherit}
 #tab-dag rect.lane-bg{fill:var(--sunken)}#tab-dag .lane rect.band{fill:none;stroke:var(--line)}
 #tab-dag .lane text.lh{fill:var(--ink);font-size:12px;font-weight:600;paint-order:stroke;stroke:var(--sunken);stroke-width:6px;stroke-linejoin:round}
 #tab-dag .lane text.lh a{fill:var(--accent);text-decoration:underline}
@@ -682,6 +693,7 @@ DAG_STYLE = """<style>
 #tab-dag path.edge{fill:none;stroke:var(--quiet);stroke-width:1.4}#tab-dag path.edge.wait{stroke:var(--wait);stroke-width:2.5}
 #tab-dag path.edge.chain{stroke:var(--chain);stroke-width:3}
 #tab-dag path.lanewait{fill:none;stroke:var(--wait);stroke-width:2;stroke-dasharray:6 3}#tab-dag path.lanewait.chain{stroke:var(--chain)}
+#tab-dag path.far{pointer-events:none}#tab-dag path.far:not(.chain):not(.on){visibility:hidden}#tab-dag path.on{stroke-width:3.5}
 #tab-dag path.gedge{fill:none;stroke:var(--gedge);stroke-width:2.25}#tab-dag path.gedge.ge-after{stroke-width:3}
 #tab-dag path.gedge.ge-hold{stroke-width:1.75;stroke-dasharray:2 4;stroke-linecap:round}
 #tab-dag marker polygon{fill:var(--quiet)}#tab-dag marker.m-wait polygon{fill:var(--wait)}#tab-dag marker.m-chain polygon{fill:var(--chain)}
@@ -739,19 +751,25 @@ def _text_px(text):
     return sum(12 if ord(ch) > 0x2e7f else 7 for ch in str(text))
 
 
-def _vcurve(x1, y1, x2, y2, bend=None, rise=0):
-    """A line from (x1, y1) to (x2, y2) that leaves and arrives vertically. With `bend` (px) the change
-    of column happens in a gap: straight on for `rise` px, then within `bend` px, and the rest runs
-    straight in the end's column."""
-    if bend is None or x1 == x2 or abs(y2 - y1) <= rise + bend:
+def _clip_px(text, px):
+    """`text` cut with "…" to about `px` wide at 12px."""
+    text = str(text or "")
+    if _text_px(text) <= px:
+        return text
+    while text and _text_px(text) > px - 12:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def _vcurve(x1, y1, x2, y2, bend):
+    """A line from (x1, y1) to (x2, y2) that leaves and arrives vertically: the change of column happens
+    within the first `bend` px (a gap between rows), the rest runs straight in the end's column."""
+    if x1 == x2 or abs(y2 - y1) <= bend:
         mid = (y1 + y2) / 2.0
         return "M%g %g C%g %g %g %g %g %g" % (x1, y1, x1, mid, x2, mid, x2, y2)
-    way = -1 if y2 < y1 else 1
-    ys = y1 + way * rise
-    yb = ys + way * bend
-    mid = (ys + yb) / 2.0
-    lead = "M%g %g" % (x1, y1) + (" L%g %g" % (x1, ys) if rise else "")
-    return "%s C%g %g %g %g %g %g L%g %g" % (lead, x1, mid, x2, mid, x2, yb, x2, y2)
+    yb = y1 + (-bend if y2 < y1 else bend)
+    mid = (y1 + yb) / 2.0
+    return "M%g %g C%g %g %g %g %g %g L%g %g" % (x1, y1, x1, mid, x2, mid, x2, yb, x2, y2)
 
 
 def _edge_ends(src, dst):
@@ -767,32 +785,39 @@ def _edge_ends(src, dst):
     return sx, sy + sh / 2.0, dx + dw, dy + dh / 2.0
 
 
-def dag_columns(snap, shown, row_of):
-    """{id: column}: tickets placed from the bottom row up so a dependency's line can run straight up.
-    row_of maps each shown id to its global row (0 = top). A ticket takes the column of one of its
-    dependencies when that column is free in its row and in every row between it and its farthest
-    dependency, else the leftmost column that is; the rows in between keep that column for its lines,
-    so no line runs through a node. Tickets without shown dependencies take the leftmost free column."""
-    used = set()       # (row, column) taken by a node or a line
-    cols = {}
-    order = sorted(shown, key=lambda i: (-row_of[i], not dagmod.deps(snap.dag, i), _num_key(i)))
-    for ident in order:
-        r = row_of[ident]
-        below = [d for d in dagmod.deps(snap.dag, ident) if d in shown and row_of[d] > r]
-        far = max([row_of[d] for d in below] or [r + 1])
-        span = range(r, far)
+def dag_place(snap, idents, cols=None):
+    """{id: (row, column)} of one lane's tickets, row 0 at the bottom: a ticket sits above the tickets of the
+    lane it depends on, at most `cols` (DAG_COLS) in a row, so the graph never grows wider than the page. A
+    ticket takes the column of one of its dependencies when that is free, else the leftmost one free up to its
+    farthest dependency; that column stays free of nodes in between, so no line runs through a ticket. When no
+    row offers one, the line passes under a ticket instead of widening the graph."""
+    cols = cols or DAG_COLS
+    lane = set(idents)
+    below = dict((i, [d for d in dagmod.deps(snap.dag, i) if d in lane and d != i]) for i in idents)
+    used, place, left = set(), {}, sorted(idents, key=_num_key)
+    while left:
+        ident = next((i for i in left if all(d in place for d in below[i])), left[0])    # a cycle: any of them
+        left.remove(ident)
+        deps = [d for d in below[ident] if d in place]
+        low = 1 + max([place[d][0] for d in deps] or [-1])
+        first = 1 + min([place[d][0] for d in deps] or [low - 1])
+        wanted = [place[d][1] for d in sorted(deps, key=lambda d: (-place[d][0], _num_key(d)))]
+        order = list(dict.fromkeys(wanted + list(range(cols))))
+        top = 1 + max([r for r, _ in used] or [-1])
 
-        def free(c):
-            return all((k, c) not in used for k in span)
-        wanted = [cols[d] for d in sorted(below, key=lambda d: (row_of[d], _num_key(d)))]
-        c = next((c for c in wanted if free(c)), None)
-        if c is None:
-            c = 0
-            while not free(c):
-                c += 1
-        cols[ident] = c
-        used.update((k, c) for k in span)
-    return cols
+        def spot(clear):
+            return next(((r, c) for r in range(low, max(low, top) + 1) for c in order
+                         if (r, c) not in used and (not clear or all((k, c) not in used for k in range(first, r)))), None)
+        r, c = spot(True) or spot(False)
+        place[ident] = (r, c)
+        used.update((k, c) for k in range(min(first, r), r + 1))
+    return place
+
+
+def _node_line(text):
+    """A node's line under its title: cut to the node's width, the whole of it as the tooltip."""
+    short = _clip_px(text, (DAG_NODE_W - 16) * 12 / 11.0)      # 11px text
+    return e(short) + ("" if short == text else "<title>%s</title>" % e(text))
 
 
 def _dag_defs():
@@ -810,18 +835,21 @@ def _dag_defs():
 
 def dag_svg(snap, shown, layers, blocked, blockers, cfg=None, live=None, now=None):
     """The <svg id="dag">, flowing top to bottom from new to old: the 待開 lane, then one band per
-    lane in dag_lanes order (newest first). Inside a band each row holds one layer, the highest on top,
-    so a ticket sits above what it depends on; a ticket edge runs from the dependency up to the ticket
-    that waits for it, arrow at the waiting end. Group edges (dag_group_edges) run along rails left of
+    lane in dag_lanes order (newest first). Inside a band a ticket sits above what it depends on
+    (dag_place); a ticket edge runs from the dependency up to the ticket that waits for it, arrow at the
+    waiting end. A line to another band's ticket is drawn only while the pointer is on one of its two
+    tickets, or when it is stuck: always shown, those lines cover the graph. Group edges (dag_group_edges) run along rails left of
     the bands, from the group waited for to the group that waits, arrow at the waiting band."""
     lanes = dag_lanes(snap, shown)
     gedges = dag_group_edges(snap, [gid for gid, _ in lanes])
-    rows = {}
+    members = {}
     for ident in shown:
-        rows.setdefault(snap.tickets[ident].get("group") or "", {}).setdefault(layers[ident], []).append(ident)
-    for by_layer in rows.values():
-        for v in by_layer.values():
-            v.sort(key=_num_key)
+        members.setdefault(snap.tickets[ident].get("group") or "", []).append(ident)
+    rows, column = {}, {}            # {lane: {row: ids}}, row 0 at the bottom
+    for gid, idents in members.items():
+        for ident, (r, c) in dag_place(snap, idents).items():
+            rows.setdefault(gid, {}).setdefault(r, []).append(ident)
+            column[ident] = c
     lines = dict((i, dag_node_live(i, live, cfg, now)) for i in shown)
     waits = dag_waits(cfg, snap, shown, live) if cfg is not None else {}
     for ident, (kind, text, on, _) in waits.items():
@@ -834,12 +862,6 @@ def dag_svg(snap, shown, layers, blocked, blockers, cfg=None, live=None, now=Non
 
     band_x = DAG_PAD + (10 + DAG_RAIL * len(gedges) if gedges else 0)
     node_x0 = band_x + 14
-    row_of, n = {}, 0
-    for gid, _ in lanes:
-        for layer in sorted(rows.get(gid, {}), reverse=True):
-            row_of.update((i, n) for i in rows[gid][layer])
-            n += 1
-    column = dag_columns(snap, shown, row_of)
     cols = 1 + max(column.values())
     titles = dict((gid, dag_lane_title(cfg, snap.groups.get(gid), gid, label, live, now, snap)) for gid, label in lanes)
     opening = dag_opening(snap, live, now)
@@ -872,8 +894,8 @@ def dag_svg(snap, shown, layers, blocked, blockers, cfg=None, live=None, now=Non
         tone = GROUP_STATE_TONE.get((g or {}).get("state")) if gid else None
         part = []
         cur = y + DAG_LANE_HEAD
-        for layer in sorted(rows.get(gid, {}), reverse=True):
-            idents = rows[gid][layer]
+        for r in sorted(rows.get(gid, {}), reverse=True):
+            idents = sorted(rows[gid][r], key=lambda i: column[i])
             row_h = max(node_h[i] for i in idents)
             for ident in idents:
                 t = snap.tickets[ident]
@@ -900,7 +922,7 @@ def dag_svg(snap, shown, layers, blocked, blockers, cfg=None, live=None, now=Non
                 live_text = "".join(
                     '<text class="%s" x="%d" y="%d"%s>%s</text>' % (
                         "live" if k < nlive else "wait", x + 10, ny + 31 + DAG_LIVE_H * (k + 1),
-                        "".join(' %s="%s"' % (a, e(v)) for a, v in attrs.items()), e(text))
+                        "".join(' %s="%s"' % (a, e(v)) for a, v in attrs.items()), _node_line(text))
                     for k, (text, attrs) in enumerate(lines[ident]))
                 glyph = ('<use class="glyph" href="#dag-g-%s" x="%d" y="%d" width="11" height="11"/>'
                          % (e(state), x + 10, ny + 21) if state in STATE_GLYPHS else "")
@@ -911,7 +933,7 @@ def dag_svg(snap, shown, layers, blocked, blockers, cfg=None, live=None, now=Non
                                 e(ident), e(" ".join(cls)), e(ident), e(state), e(t.get("group") or ""),
                                 layers[ident], extra, e(ident), e(t.get("title")),
                                 x, ny, DAG_NODE_W, node_h[ident],
-                                x + 10, ny + 16, e(ident), e(_clip(t.get("title"), 12)), glyph,
+                                x + 10, ny + 16, e(ident), e(_clip_px(t.get("title"), DAG_NODE_W - 32 - _text_px(ident))), glyph,
                                 x + 26 if glyph else x + 10, ny + 31, e(state_text), live_text))
             cur += row_h + DAG_ROW_GAP
         height = cur - DAG_ROW_GAP - y + DAG_LANE_FOOT
@@ -923,28 +945,26 @@ def dag_svg(snap, shown, layers, blocked, blockers, cfg=None, live=None, now=Non
         lane_out.append("\n".join(head + part + ["</g>"]))
         y += height + DAG_LANE_GAP
 
-    edges = []
+    edges, far = [], []              # far: a line between two bands, seen on hover (DAG_SCRIPT) or when stuck
     for a in sorted(shown, key=_num_key):
         for b in dagmod.deps(snap.dag, a):
             if b not in shown:
                 continue
             chain = a in blocked and (b in blocked or b in blockers)
             wait = (b, a) in wait_edges
-            # a line leaving the top row of a band changes column in the gap above the band, not
-            # across the band's title
-            top = lane_box[snap.tickets[b].get("group") or ""][1]
-            rise = DAG_LANE_HEAD + 4 if pos[b][1] == top + DAG_LANE_HEAD and pos[a][1] < top else 0
-            edges.append('<path class="edge%s%s" data-from="%s" data-to="%s" d="%s" marker-end="url(#dag-arrow%s)"/>' % (
-                " wait" if wait else "", " chain" if chain else "", e(b), e(a),
-                _vcurve(*_edge_ends(pos[b], pos[a]), bend=(DAG_LANE_GAP if rise else DAG_ROW_GAP) - 8, rise=rise),
-                "-chain" if chain else ("-wait" if wait else "")))
+            here = (snap.tickets[a].get("group") or "") == (snap.tickets[b].get("group") or "")
+            (edges if here else far).append(
+                '<path class="edge%s%s%s" data-from="%s" data-to="%s" d="%s" marker-end="url(#dag-arrow%s)"/>' % (
+                    "" if here else " far", " wait" if wait else "", " chain" if chain else "", e(b), e(a),
+                    _vcurve(*_edge_ends(pos[b], pos[a]), bend=DAG_ROW_GAP - 8 if here else float("inf")),
+                    "-chain" if chain else ("-wait" if wait else "")))
     for gid, a, stuck in lane_lines:
         if gid not in lane_box or a not in pos:
             continue
         bx, by, _, bh = lane_box[gid]
-        x1, y1, x2, y2 = _edge_ends((bx + 18, by, 0, bh), pos[a])
-        edges.append('<path class="lanewait%s" data-from="lane:%s" data-to="%s" d="%s" marker-end="url(#dag-arrow%s)"/>' % (
-            " chain" if stuck else "", e(gid), e(a), _vcurve(x1, y1, x2, y2), "-chain" if stuck else "-wait"))
+        far.append('<path class="lanewait far%s" data-from="lane:%s" data-to="%s" d="%s" marker-end="url(#dag-arrow%s)"/>' % (
+            " chain" if stuck else "", e(gid), e(a), _vcurve(*_edge_ends((bx + 18, by, 0, bh), pos[a]), bend=float("inf")),
+            "-chain" if stuck else "-wait"))
 
     rails = []
     place = dict((gid, i) for i, (gid, _) in enumerate(lanes))
@@ -961,12 +981,12 @@ def dag_svg(snap, shown, layers, blocked, blockers, cfg=None, live=None, now=Non
                      % (" ".join("ge-" + k_ for k_ in kinds), e(frm), e(to), e(" ".join(kinds)), d, e(text)))
     height = y - DAG_LANE_GAP + DAG_PAD
     # Paint order: lane fills, then the lines, then the lanes' frames, titles and nodes, so a line runs
-    # under a title (which keeps a halo) and ends at a node's border. Lines stay outside any <g>: the
+    # under a node and ends at its border. Lines stay outside any <g>: the
     # first <g> of the svg is the 待開 lane, or the first lane.
-    return ('<svg id="dag" xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" '
+    return ('<svg id="dag" xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" style="min-width:%dpx" '
             'role="img" aria-label="票的相依圖:上面是新的,下面是舊的">\n%s\n%s\n%s\n%s\n%s\n</svg>'
-            % (width, height, width, height, _dag_defs(), "".join(backs), "".join(rails), "".join(edges),
-               "\n".join(lane_out)))
+            % (width, height, width, height, min(width, DAG_READABLE_W), _dag_defs(), "".join(backs), "".join(rails), "".join(edges),
+               "\n".join(lane_out) + "\n" + "".join(far)))
 
 
 def render_dag_legend():
@@ -979,6 +999,24 @@ def render_dag_legend():
     return '<div class="legend">%s</div>' % "".join(items)
 
 
+DAG_SCRIPT = """<script>
+(function () {
+  var svg = document.getElementById('dag');
+  function show(el) {
+    var node = el && el.closest ? el.closest('.node') || (el.closest('a') || el).querySelector('.node') : null;
+    var id = node ? node.dataset.id : null;
+    svg.querySelectorAll('path.edge, path.lanewait').forEach(function (p) {
+      p.classList.toggle('on', id !== null && (p.dataset.from === id || p.dataset.to === id));
+    });
+  }
+  svg.addEventListener('pointerover', function (ev) { show(ev.target.closest('.node')); });
+  svg.addEventListener('pointerleave', function () { show(null); });
+  svg.addEventListener('focusin', function (ev) { show(ev.target); });
+  svg.addEventListener('focusout', function () { show(null); });
+})();
+</script>"""
+
+
 def render_dag_tab(cfg, snap, query, now):
     done = (query or {}).get("done") == "1"
     blockers = dag_blockers(snap)
@@ -988,8 +1026,8 @@ def render_dag_tab(cfg, snap, query, now):
               else '<a href="%s">顯示已落地與已取消</a>' % e("?tab=dag&done=1"))
     refresh = '<a class="refresh" href="%s">重新整理</a>' % e("?tab=dag&done=1" if done else "?tab=dag")
     out = [DAG_STYLE, '<section>%s<h2>DAG</h2><p class="quiet">由上到下是由新到舊:最上面是待開與未分組的票,'
-           '往下是鏈上越早落地的整合分支,最下面是已落地的。一條帶 = 一個整合分支,帶裡一列 = 一層相依;'
-           '箭頭從被依賴的票往上指向等它的票,左側的紫線是組與組的相依;紅線是卡住的鏈。 %s</p>'
+           '往下是鏈上越早落地的整合分支,最下面是已落地的。一條帶 = 一個整合分支,票在它依賴的票上面;'
+           '箭頭從被依賴的票往上指向等它的票。滑鼠移到票上,會畫出它跨組的相依;左側的紫線是組與組的相依;紅線是卡住的鏈。 %s</p>'
            % (refresh, toggle), render_dag_legend()]
     if not shown:
         out.append(empty_state("沒有要顯示的票", "還沒落地的票會畫在這裡;要看已落地與已取消的,按上面的連結。", "dag") + "</section>")
@@ -997,6 +1035,7 @@ def render_dag_tab(cfg, snap, query, now):
     layers = dag_layers(snap, shown)
     out.append('<div class="scroll dagbox" tabindex="0" role="region" aria-label="DAG 圖(可捲動)">%s</div></section>' % dag_svg(
         snap, shown, layers, blocked, blockers, cfg, [r for r in live_rows(cfg, snap, now) if r["state"] != "ended"], now))
+    out.append(DAG_SCRIPT)
     return "\n".join(out)
 
 
@@ -1177,33 +1216,77 @@ def render_tokens_tab(cfg, snap, query, now):
 
 
 HOST_STYLE = """<style>
-#tab-host section.host .charts{display:flex;flex-wrap:wrap;gap:var(--s3)}
-#tab-host figure{margin:0;padding:var(--s2) var(--s3);background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg);max-width:100%;overflow-x:auto}
-#tab-host figcaption{font-size:12px;color:var(--quiet);margin-bottom:4px}
-#tab-host svg.chart{display:block;background:var(--sunken);border-radius:var(--r-sm)}
-#tab-host polyline{fill:none;stroke-width:1.5}#tab-host circle{stroke:none}
-#tab-host g.series[data-series=load1],#tab-host g.series[data-series=mem_available],#tab-host g.series[data-series=disk_free],#tab-host g.series[data-series=agents]{stroke:var(--accent);fill:var(--accent)}
-#tab-host g.series[data-series=load5],#tab-host g.series[data-series=slots_used]{stroke:var(--quiet);fill:var(--quiet)}
-#tab-host line.limit{stroke:var(--quiet);stroke-dasharray:4 3}
+#tab-host{--h1:#257de0;--h2:#f47230}
+@media (prefers-color-scheme:dark){#tab-host{--h1:#338ced;--h2:#e76624}}
+#tab-host section.host .charts{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:var(--s3)}
+#tab-host figure{margin:0;padding:var(--s3);background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg);min-width:0}
+#tab-host figcaption{font-size:13px;font-weight:600}#tab-host figcaption span{font-weight:400;color:var(--quiet)}
+#tab-host svg.chart{display:block;width:100%;height:auto;font-family:inherit}
+#tab-host svg.chart text{fill:var(--quiet);font-size:11px;font-variant-numeric:tabular-nums}
+#tab-host line.grid{stroke:var(--line);stroke-width:1}
+#tab-host polyline{fill:none;stroke-width:2;stroke-linejoin:round}#tab-host g.series circle{stroke:none}
+#tab-host g.s1{stroke:var(--h1);fill:var(--h1)}#tab-host g.s2{stroke:var(--h2);fill:var(--h2)}
+#tab-host line.limit{stroke:var(--quiet);stroke-width:1.5;stroke-dasharray:5 4}
+#tab-host line.cross{stroke:var(--quiet);stroke-width:1;visibility:hidden}
+#tab-host .key{display:flex;flex-wrap:wrap;gap:2px var(--s3);min-height:20px;font-size:12px;color:var(--quiet);font-variant-numeric:tabular-nums}
+#tab-host .key i{display:inline-block;width:14px;border-top:2px solid var(--h1);vertical-align:4px;margin-right:5px}
+#tab-host .key i.s2{border-color:var(--h2)}#tab-host .key i.limit{border-top:2px dashed var(--quiet)}
+#tab-host .readout{min-height:18px;font-size:12px;font-variant-numeric:tabular-nums}
 #tab-host dl.newest{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s5);margin:0 0 var(--s3);padding:var(--s3) var(--s4);background:var(--card);border:1px solid var(--line);border-radius:var(--r-lg)}
 #tab-host dl.newest dt{font-size:12px;color:var(--quiet)}#tab-host dl.newest dd{margin:0;font-variant-numeric:tabular-nums}
 </style>"""
-HOST_W, HOST_H, HOST_PAD = 300, 90, 4
+HOST_W, HOST_H = 380, 170
+HOST_LEFT, HOST_RIGHT, HOST_HEAD, HOST_FOOT = 34, 8, 10, 20     # px around the plot: the scale left, the times below
+HOST_TICKS = {"24h": (6, (0, 2, 4, 6), "%H:%M"), "7d": (7, (1, 2, 3, 4, 5, 6), "%m-%d")}    # window: parts, marks shown, format
+
+HOST_SCRIPT = """<script>
+document.querySelectorAll('#tab-host svg.chart').forEach(function (svg) {
+  var out = svg.parentNode.querySelector('.readout'), cross = svg.querySelector('line.cross');
+  var n = +svg.dataset.count, start = +svg.dataset.start, step = +svg.dataset.step, unit = svg.dataset.unit;
+  var left = +svg.dataset.left, wide = +svg.dataset.wide;
+  var series = [].map.call(svg.querySelectorAll('g.series'), function (g) {
+    return {name: g.dataset.name, values: g.dataset.values.split(',')};
+  });
+  svg.addEventListener('pointermove', function (ev) {
+    var box = svg.getBoundingClientRect(), x = (ev.clientX - box.left) * svg.viewBox.baseVal.width / box.width;
+    var k = Math.max(0, Math.min(n - 1, Math.floor((x - left) / wide * n)));
+    var at = left + wide * (k + 0.5) / n;
+    cross.setAttribute('x1', at); cross.setAttribute('x2', at); cross.style.visibility = 'visible';
+    var when = new Date((start + k * step) * 1000), two = function (v) { return (v < 10 ? '0' : '') + v; };
+    out.textContent = two(when.getMonth() + 1) + '-' + two(when.getDate()) + ' ' + two(when.getHours()) + ':' +
+      two(when.getMinutes()) + ' · ' + series.map(function (s) {
+        return s.name + ' ' + (s.values[k] === '' ? '沒有紀錄' : (+s.values[k]).toFixed(1) + ' ' + unit);
+      }).join(' · ');
+  });
+  svg.addEventListener('pointerleave', function () { cross.style.visibility = 'hidden'; out.textContent = ''; });
+});
+</script>"""
 
 
-def host_chart(chart, label, fields, limit_field, window, samples, newest, now, count, width):
+def host_chart(chart, title, unit, fields, limit_field, window, samples, newest, now, count, width):
     series = [(f, [None if v is None else round(v, 2) for v in host_buckets(samples, f, now, count, width)])
               for f in fields]
     limit = host_value(newest, limit_field) if limit_field else None
-    top = max([v for _, vals in series for v in vals if v is not None] + ([limit] if limit is not None else []) + [0])
-    top = top or 1.0
-    x = lambda i: HOST_PAD + (HOST_W - 2 * HOST_PAD) * (i + 0.5) / count  # noqa: E731
-    y = lambda v: HOST_H - HOST_PAD - (HOST_H - 2 * HOST_PAD) * v / top  # noqa: E731
+    known = [v for _, vals in series for v in vals if v is not None]
+    top = HOST_TOPS.get(chart) or host_top(max(known + [limit or 0]))
+    wide, high = HOST_W - HOST_LEFT - HOST_RIGHT, HOST_H - HOST_HEAD - HOST_FOOT
+    x = lambda i: HOST_LEFT + wide * (i + 0.5) / count  # noqa: E731
+    y = lambda v: HOST_HEAD + high * (1 - v / top)  # noqa: E731
+    start = now - count * width
     parts = []
+    for v in (0, top / 2.0, top):
+        parts.append('<line class="grid" x1="%d" x2="%d" y1="%.1f" y2="%.1f"/><text x="%d" y="%.1f" text-anchor="end">%s</text>'
+                     % (HOST_LEFT, HOST_LEFT + wide, y(v), y(v), HOST_LEFT - 5, y(v) + 4, e(host_number(v))))
+    marks, at_marks, form = HOST_TICKS[window]
+    for k in at_marks:
+        at = start + count * width * k / float(marks)
+        parts.append('<text x="%.1f" y="%d" text-anchor="%s">%s</text>' % (
+            HOST_LEFT + wide * k / float(marks), HOST_H - 5, "start" if k == 0 else ("end" if k == marks else "middle"),
+            e(time.strftime(form, time.localtime(at)))))
     if limit is not None:
-        parts.append('<line class="limit" data-value="%s" x1="0" x2="%d" y1="%.1f" y2="%.1f"><title>%s %s</title></line>'
-                     % (e("%.2f" % limit), HOST_W, y(limit), y(limit), e(limit_field), e("%g" % limit)))
-    for field, vals in series:
+        parts.append('<line class="limit" data-value="%s" x1="%d" x2="%d" y1="%.1f" y2="%.1f"/>'
+                     % (e("%.2f" % limit), HOST_LEFT, HOST_LEFT + wide, y(limit), y(limit)))
+    for n, (field, vals) in enumerate(series):
         shapes = []
         for first, run in host_runs(vals):
             points = " ".join("%.1f,%.1f" % (x(first + j), y(v)) for j, v in enumerate(run))
@@ -1211,23 +1294,39 @@ def host_chart(chart, label, fields, limit_field, window, samples, newest, now, 
             if len(run) == 1:
                 shapes.append('<circle cx="%.1f" cy="%.1f" r="1.5"/>' % (x(first), y(run[0])))
         data = ",".join("" if v is None else "%.2f" % v for v in vals)
-        parts.append('<g class="series" data-series="%s" data-values="%s"><title>%s</title>%s</g>'
-                     % (e(field), e(data), e(field), "".join(shapes)))
-    return ('<figure><figcaption>%s(%s)</figcaption><svg class="chart" data-window="%s" data-chart="%s" '
-            'width="%d" height="%d" viewBox="0 0 %d %d">%s</svg></figure>'
-            % (e(label), e(" / ".join(fields)), e(window), e(chart), HOST_W, HOST_H, HOST_W, HOST_H, "".join(parts)))
+        parts.append('<g class="series s%d" data-series="%s" data-name="%s" data-values="%s">%s</g>'
+                     % (n + 1, e(field), e(HOST_NAMES[field]), e(data), "".join(shapes)))
+    parts.append('<line class="cross" x1="0" x2="0" y1="%d" y2="%d"/>' % (HOST_HEAD, HOST_HEAD + high))
+    key = ['<span><i class="s%d"></i>%s</span>' % (n + 1, e(HOST_NAMES[f])) for n, f in enumerate(fields)] \
+        if len(fields) > 1 else []
+    if limit is not None:
+        key.append('<span><i class="limit"></i>%s %s</span>' % (e(HOST_NAMES[limit_field]), e(host_number(limit))))
+    if not known:
+        key.append("<span>這段時間沒有紀錄</span>")
+    return ('<figure><figcaption>%s <span>(%s)</span></figcaption><div class="key">%s</div>'
+            '<svg class="chart" data-window="%s" data-chart="%s" data-unit="%s" data-count="%d" data-start="%d" '
+            'data-step="%d" data-left="%d" data-wide="%d" viewBox="0 0 %d %d" role="img" aria-label="%s">%s</svg>'
+            '<div class="readout"></div></figure>'
+            % (e(title), e(unit), "".join(key), e(window), e(chart), e(unit), count, start, width, HOST_LEFT, wide,
+               HOST_W, HOST_H, e("%s(%s)" % (title, unit)), "".join(parts)))
 
 
-def host_newest(sample):
-    """The newest sample's row: at, load1 / load5 / cpus, memory and disk in GiB, agents, slots."""
-    # Label/value pairs, not one table row: each value sits after its own label, so adjacent
-    # numbers (agents, then slots_used / slots) never run together in the page text.
-    pairs = (("最新一筆", sample.get("at") or UNKNOWN),
-             ("load1 / load5 / cpus", " / ".join(host_text(sample, f) for f in ("load1", "load5", "cpus"))),
-             ("可用記憶體", host_text(sample, "mem_available", gib=True)),
-             ("磁碟剩餘", host_text(sample, "disk_free", gib=True)),
-             ("agents", host_text(sample, "agents")),
-             ("slots_used / slots", "%s / %s" % (host_text(sample, "slots_used"), host_text(sample, "slots"))))
+def host_newest(sample, now):
+    """The newest sample in words: each value with its unit."""
+    def value(field, unit):
+        v = host_value(sample, field)
+        return UNKNOWN if v is None else "%s %s" % (host_number(v), unit)
+    at = pool_seconds(sample.get("at"))
+    pairs = (("最新一筆", live_clock(at) if at is not None else UNKNOWN),
+             ("CPU 用量", value("cpu_percent", "%")),
+             ("系統負載,1 分鐘 / 5 分鐘平均", "%s / %s 個程序" % tuple(
+                 host_number(host_value(sample, f)) for f in ("load1", "load5"))),
+             ("CPU 核心數", value("cpus", "核")),
+             ("可用記憶體", value("mem_available", "GiB")),
+             ("磁碟剩餘", value("disk_free", "GiB")),
+             ("在跑的 agent", value("agents", "個")),
+             ("測試名額,用掉 / 上限", "%s / %s 個" % tuple(
+                 host_number(host_value(sample, f)) for f in ("slots_used", "slots"))))
     return ('<dl class="newest">%s</dl>'
             % "".join('<div><dt>%s</dt><dd class="n">%s</dd></div>' % (e(k), e(v)) for k, v in pairs))
 
@@ -1235,7 +1334,7 @@ def host_newest(sample):
 def render_host(name, samples, now):
     out = ['<section class="host" data-host="%s"><h2>%s</h2>' % (e(name), e(name))]
     if samples:
-        out.append(host_newest(max(samples, key=lambda s: s[0])[1]))
+        out.append(host_newest(max(samples, key=lambda s: s[0])[1], now))
     recent = [s for s in samples if now - 7 * 86400 <= s[0] < now]
     if not recent:
         out.append("<p class='quiet'>近 7 天沒有紀錄</p></section>")
@@ -1243,8 +1342,9 @@ def render_host(name, samples, now):
     newest = max(samples, key=lambda s: s[0])[1]
     for window, label, count, width in HOST_WINDOWS:
         out.append('<h3>%s</h3><div class="charts">' % e(label))
-        for chart, clabel, fields, limit_field in HOST_CHARTS:
-            out.append(host_chart(chart, clabel, fields, limit_field, window, recent, newest, now, count, width))
+        for chart, title, unit, fields, limit_field in HOST_CHARTS:
+            out.append(host_chart(chart, title, unit, fields, limit_field, window, recent, newest, now,
+                                  count, width))
         out.append("</div>")
     out.append("</section>")
     return "".join(out)
@@ -1260,6 +1360,7 @@ def render_host_tab(cfg, snap, query, now):
         return "\n".join(out)
     for name in sorted(files):
         out.append(render_host(name, host_samples(files[name]), now))
+    out.append(HOST_SCRIPT)
     return "\n".join(out)
 
 
@@ -1388,7 +1489,7 @@ p.why{margin:0}
 #release-paused{margin:0;padding:10px 14px;border-radius:var(--r-md);background:var(--warn-soft);border:1px solid var(--warn);color:var(--ink)}
 .navbar{position:sticky;top:0;z-index:10;margin:0 calc(-1 * var(--s4));padding:0 var(--s4);background:var(--bg);border-bottom:1px solid var(--line)}
 @supports (backdrop-filter:blur(4px)){.navbar{background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px)}}
-nav.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
+nav.tabs{display:flex;gap:2px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;-webkit-overflow-scrolling:touch}
 nav.tabs a{flex:none;display:inline-flex;align-items:center;gap:7px;min-height:44px;padding:0 14px;color:var(--quiet);text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px;font-weight:500;white-space:nowrap;font-variant-numeric:tabular-nums;transition:color var(--dur) var(--ease),border-color var(--dur) var(--ease),background-color var(--dur) var(--ease)}
 nav.tabs a::before{content:"";width:16px;height:16px;flex:none;background:currentColor;-webkit-mask:var(--icon) center/contain no-repeat;mask:var(--icon) center/contain no-repeat}
 nav.tabs a:hover{color:var(--ink);background:var(--sunken)}

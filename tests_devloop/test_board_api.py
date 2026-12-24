@@ -227,6 +227,11 @@ class BoardApi(LoopCase):
         cookie = "%s=%s" % (board.COOKIE, board.cookie_value(KEY))
         self.assertEqual(self.call(port, "/api/status", {"Cookie": cookie})[0], 200)
 
+    def test_a_hard_block_stop_waits_for_the_user(self):
+        self.fixture()
+        self.add(2, title="Beta", state="stuck", stuck={"reason": "hard_block", "text": "x", "at": osx.now()})
+        self.assertEqual(self.get(self.start(), "status")[1]["waiting"], 1)
+
     def test_shapes_and_no_secrets(self):
         now = self.fixture()
         port = self.start()
@@ -243,7 +248,7 @@ class BoardApi(LoopCase):
         self.assertEqual([t["id"] for t in status["tickets"]["rows"]], ["1", "2"])
         self.assertEqual(status["tickets"]["rows"][0]["title"], "Alpha")
         self.assertIsInstance(status["groups"], list)
-        self.assertEqual(status["waiting"], 1)
+        self.assertEqual(status["waiting"], 0, "the stuck ticket is the main session's")
 
         inbox = bodies["inbox"][1]
         self.assertEqual([p["name"] for p in inbox["pages"]], ["p1"])

@@ -874,6 +874,8 @@ class Pending:
             except OSError as exc:
                 raise osx.OSFailure(osx.explain(exc, "cannot clear %s" % self.result_path))
             self.logs += 1
+            while os.path.exists(os.path.join(self.run_dir, "agent-%d.log" % self.logs)):
+                self.logs += 1      # an earlier run in this folder wrote it: its errors are not this command's
             self.log = os.path.join(self.run_dir, "agent-%d.log" % self.logs)
             self.attempt_started = time.time()
             self.chain_argv = argv   # as the chain gives it (no_credit records are keyed by it)

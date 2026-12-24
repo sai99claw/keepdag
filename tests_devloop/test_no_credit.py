@@ -135,6 +135,19 @@ class Wrapper(LoopCase):
     def pages(self, ref):
         return [r for r in self.snap().inbox.values() if r.get("kind") == "env" and r.get("ref") == ref]
 
+    def test_a_folder_used_again_does_not_blame_this_command_for_an_earlier_runs_error(self):
+        run = os.path.join(self.tmp, "run")
+        os.makedirs(run)
+        old = json.dumps({"type": "result", "is_error": True, "result": "Credit balance is too low"}) + "\n"
+        with open(os.path.join(run, "agent-1.log"), "w") as fh:
+            fh.write(old)
+        w = self.wrapper("solo.sh", ["You've hit your usage limit, resets in 2h"])
+        hand = self.go([w], [self.done])
+        self.assertEqual((hand.kind, hand.cost["fell_back_from"][0]["outcome"]), ("done", "out of quota"))
+        self.assertEqual((cooldown.credit_names(), self.pages("credit-solo.sh m")), ([], []))
+        with open(os.path.join(run, "agent-1.log")) as fh:
+            self.assertEqual(fh.read(), old, "the earlier run's log stays as it was")
+
     # ---------------------------------------------------------------- #32
 
     def test_32_mixed_lines_are_quota_with_the_earliest_reset_and_park_only_the_member(self):

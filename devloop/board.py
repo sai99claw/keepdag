@@ -55,7 +55,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from core import osx  # noqa: E402
+from core import home_version, osx  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
 
 # board_data and board_render are re-exported whole: tests and other scripts import their names from board.
@@ -505,6 +505,8 @@ def serve(cfg, pool, host, port, key):
     except OSError as exc:
         raise osx.OSFailure(osx.explain(exc, "cannot listen on %s:%s" % (host, port)))
     served.update(served_hosts(settings, host, server.server_address[1]))
+    moved = threading.Event()
+    threading.Thread(target=watch_home, args=(cfg.home, server, moved), daemon=True).start()
     print("board: http://%s:%d/" % (host, server.server_address[1]), flush=True)
     try:
         server.serve_forever()
@@ -512,7 +514,35 @@ def serve(cfg, pool, host, port, key):
         pass
     finally:
         server.server_close()
+    if moved.is_set():
+        restart(server.server_address[1])
     return 0
+
+
+HOME_POLL_SECONDS = 10
+
+
+def watch_home(home, server, moved, poll=HOME_POLL_SECONDS):
+    """Stop `server` and set `moved` once KeepDAG's HEAD is another commit than the one this process
+    started on: a board runs for weeks and would go on serving old code."""
+    sha, watch = home_version.head(home), home_version.HeadWatch(home)
+    while sha is not None:
+        time.sleep(poll)
+        new = home_version.head(home) if watch.changed() else sha
+        if new is not None and new != sha:
+            print("board: KeepDAG moved from %s to %s: restarting on the new code" % (sha[:12], new[:12]),
+                  file=sys.stderr, flush=True)
+            moved.set()
+            server.shutdown()
+            return
+
+
+def restart(port):
+    """Replace this process with the same command on the same port (same pid, so a service manager
+    sees one process)."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)] + sys.argv[1:] + ["--port", str(port)])
 
 
 def main(argv=None):

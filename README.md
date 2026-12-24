@@ -43,6 +43,16 @@ It runs on your own machine, on top of the agent CLIs you already use. Python st
 | **Requirements** | In the conversation and its summary | A ticket each, open until it lands or is cancelled with a reason |
 | **Done** | When the agent says so | When tests from a second agent, which never saw the code, and your full suite pass |
 
+**Pile up the requests; the graph sorts them out.** 24 requests came in within 19 hours and became these 53 tickets
+in 5 batches: green ones have passed, yellow lines show what the others wait for, and batches land from the bottom up.
+
+<a href="docs/assets/requests-en-dark.svg"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/requests-en-dark.svg">
+  <img alt="The live ticket graph of a production project: 53 tickets from 24 requests within 19 hours, in 5 batches stacked in landing order. In the bottom batch 19 tickets have passed; 34 tickets are still to do. 74 dependencies, many of them between batches, decide what waits for what." src="docs/assets/requests-en-light.svg" width="100%">
+</picture></a>
+
+<sub>The dashboard's real graph on that project, labels translated and ticket titles reduced to their area. Click to enlarge.</sub>
+
 ## Quick start
 
 You need Git, Python 3.8+ and at least one of Claude Code, Codex CLI or agy. There is nothing to `pip install`.

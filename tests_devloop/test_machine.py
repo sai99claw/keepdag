@@ -535,6 +535,30 @@ class TestHostSampler(LoopCase):
         with open(path) as fh:
             self.assertEqual(len(fh.read().splitlines()), count, "a stopped sampler wrote on")
 
+    def test_cpu_percent_is_the_share_since_the_last_call(self):
+        from core import host
+        root = os.path.join(self.tmp, "proc")
+        os.makedirs(root)
+
+        def stat(*ticks):
+            with open(os.path.join(root, "stat"), "w") as fh:
+                fh.write("cpu  %s 0 0\ncpu0 1 1 1 1 1 1 1 1 0 0\n" % " ".join(map(str, ticks)))
+        with mock.patch.dict(os.environ, KEEPDAG_PROC_ROOT=root), mock.patch.object(host, "_cpu_last", None):
+            stat(100, 0, 100, 700, 100, 0, 0, 0)
+            self.assertIsNone(host.cpu_percent(), "nothing to compare with yet")
+            stat(130, 0, 120, 840, 110, 0, 0, 0)            # 50 busy, 150 idle or waiting for a disk
+            self.assertEqual(host.cpu_percent(), 25.0)
+            self.assertIsNone(host.cpu_percent(), "no tick passed")
+            stat(1, 0, 1, 1, 1, 0, 0, 0)
+            self.assertIsNone(host.cpu_percent(), "the counters went back")
+            os.unlink(os.path.join(root, "stat"))
+            self.assertIsNone(host.cpu_percent())
+
+    def test_cpu_ticks_of_this_machine(self):
+        from core import host
+        busy, total = host.cpu_ticks()
+        self.assertTrue(0 < busy < total, (busy, total))
+
     def test_null_never_starts_a_thread(self):
         from core import host
         self.config(host_sample_seconds=None)
@@ -712,7 +736,7 @@ class T44Acceptance(LoopCase):
     """Ticket #44: while it runs, the controller samples the machine into
     <worktrees>/runs/host/<hostname>.jsonl."""
 
-    KEYS = {"at", "host", "load1", "load5", "cpus", "mem_available", "disk_free", "agents",
+    KEYS = {"at", "host", "cpu_percent", "load1", "load5", "cpus", "mem_available", "disk_free", "agents",
             "slots_used", "slots", "runs"}
     X = 1767225600            # 2026-01-01T00:00:00Z
     DAY = 86400
@@ -771,7 +795,7 @@ class T44Acceptance(LoopCase):
         import socket
         self.assertEqual(row["host"], socket.gethostname())
         self.assertEqual(row["cpus"], os.cpu_count())
-        for key in ("load1", "load5"):
+        for key in ("cpu_percent", "load1", "load5"):
             self.assertTrue(row[key] is None or isinstance(row[key], (int, float)), row)
             self.assertNotIsInstance(row[key], bool)
         for key in ("mem_available", "disk_free", "agents", "slots_used"):

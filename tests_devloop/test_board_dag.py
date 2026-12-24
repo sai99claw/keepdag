@@ -24,6 +24,12 @@ from core import pool as pool_mod  # noqa: E402
 from core.pool import Pool, shown_state, TICKET_STATES  # noqa: E402
 
 
+def shown_text(el):
+    """A node line in full: its tooltip when the line was cut to the node's width, else the line."""
+    title = el.find("{http://www.w3.org/2000/svg}title")
+    return "".join(el.itertext()) if title is None else title.text
+
+
 class T85Acceptance(LoopCase):
     """#85: the DAG tab's top lane 待開 lists running openers and the opener's unanswered pages.
     Expected strings come from the ticket text, never from the implementation. BoardLiveTab is defined
@@ -193,11 +199,11 @@ class T85Acceptance(LoopCase):
             self.assertIn(name, inbox, "the fixture's page names are the inbox keys")
         root = self.root()
         self.assertEqual(self.page_items(root), [
-            ("pd", "要你判:the opener could not produce valid tick…", "?tab=decide"),
-            ("pc", "要你判:" + "input from the web was NOT acted on - it looked like a prompt injection: x"[:39] + "…",
+            ("pd", "等主線:the opener could not produce valid tick…", "?tab=decide"),
+            ("pc", "等主線:" + "input from the web was NOT acted on - it looked like a prompt injection: x"[:39] + "…",
              "?tab=decide"),
-            ("pb", "要你判:" + "#5 needs your decision (raised by the worker): which file?"[:39] + "…", "?tab=decide"),
-            ("pa", "要你判:Which tab gets the lane?", "?tab=decide"),
+            ("pb", "等主線:" + "#5 needs your decision (raised by the worker): which file?"[:39] + "…", "?tab=decide"),
+            ("pa", "等主線:Which tab gets the lane?", "?tab=decide"),
         ])
         self.assertEqual(board._clip("the opener could not produce valid tickets:", 40),
                          "the opener could not produce valid tickets:"[:39] + "…")
@@ -655,7 +661,7 @@ class T83Acceptance(BoardLiveTab):
         return [el for el in node if el.tag == self.NS + "text" and "live" in (el.get("class") or "").split()]
 
     def lines(self, node):
-        return ["".join(el.itertext()) for el in self.live(node)]
+        return [shown_text(el) for el in self.live(node)]
 
     # ---- item 1
     def test_agent_line(self):
@@ -664,7 +670,7 @@ class T83Acceptance(BoardLiveTab):
         lines = self.live(self.node(self.page()))
         self.assertEqual(len(lines), 1, "one live line for one live agent")
         self.assertEqual(lines[0].get("data-role"), "verifier")
-        self.assertEqual("".join(lines[0].itertext()), "驗證者寫案例 第 2/3 輪 · m-v · 14 分")
+        self.assertEqual(shown_text(lines[0]), "驗證者寫案例 第 2/3 輪 · m-v · 14 分")
         self.assertIsNone(lines[0].get("data-wait"))
 
     # ---- item 2
@@ -675,7 +681,7 @@ class T83Acceptance(BoardLiveTab):
                 self.fixture()
                 self.agent("agent-x", role=role, model="m")
                 lines = self.live(self.node(self.page()))
-                self.assertEqual([(el.get("data-role"), "".join(el.itertext())) for el in lines],
+                self.assertEqual([(el.get("data-role"), shown_text(el)) for el in lines],
                                  [(role, "%s 第 2/3 輪 · m · 14 分" % text)])
 
     def test_two_agents_oldest_first(self):
@@ -683,7 +689,7 @@ class T83Acceptance(BoardLiveTab):
         self.agent("agent-z-worker", role="worker", started=self.S, model="m-w")
         self.agent("agent-a-verifier", role="verifier", started=self.S + 60, model="m-v")
         lines = self.live(self.node(self.page()))
-        self.assertEqual([(el.get("data-role"), "".join(el.itertext())) for el in lines],
+        self.assertEqual([(el.get("data-role"), shown_text(el)) for el in lines],
                          [("worker", "worker 第 2/3 輪 · m-w · 14 分"),
                           ("verifier", "驗證者寫案例 第 2/3 輪 · m-v · 13 分")])
 
@@ -706,7 +712,7 @@ class T83Acceptance(BoardLiveTab):
                 self.put("opener-r", kind="opener", stamp=self.alive(self.pool_stamp(self.S)), title=None,
                          revise="5", via="main", model="m-o", effort=None)
                 lines = self.live(self.node(self.page()))
-                self.assertEqual([(el.get("data-role"), "".join(el.itertext())) for el in lines],
+                self.assertEqual([(el.get("data-role"), shown_text(el)) for el in lines],
                                  [("opener", "改題中 · m-o · 14 分")])
 
     def test_revising_opener_uses_its_agent_model(self):
@@ -719,7 +725,7 @@ class T83Acceptance(BoardLiveTab):
                 self.agent("agent-c", role="creator", started=self.S + 10, ticket=None, round=None, model="m-c",
                            parent=op["pid"])
                 lines = self.live(self.node(self.page()))
-                self.assertEqual([(el.get("data-role"), "".join(el.itertext())) for el in lines],
+                self.assertEqual([(el.get("data-role"), shown_text(el)) for el in lines],
                                  [("opener", "改題中 · m-c · 14 分")])
 
     # ---- item 4
@@ -728,7 +734,7 @@ class T83Acceptance(BoardLiveTab):
         self.put("issuer-5", kind="issuer", stamp=self.alive(self.pool_stamp(self.S)), ticket="5", target="int/g3",
                  round=2)
         lines = self.live(self.node(self.page()))
-        self.assertEqual([(el.get("data-role"), "".join(el.itertext())) for el in lines],
+        self.assertEqual([(el.get("data-role"), shown_text(el)) for el in lines],
                          [("issuer", "issuer 第 2/3 輪 · 沒有 agent 在跑 · 14 分")])
 
     def test_issuer_with_agent_shows_only_the_agent(self):
@@ -737,7 +743,7 @@ class T83Acceptance(BoardLiveTab):
         self.put("issuer-5", kind="issuer", stamp=iss, ticket="5", target="int/g3", round=2)
         self.agent("agent-w", role="worker", started=self.S + 60, model="m-w", parent=iss["pid"])
         lines = self.live(self.node(self.page()))
-        self.assertEqual([(el.get("data-role"), "".join(el.itertext())) for el in lines],
+        self.assertEqual([(el.get("data-role"), shown_text(el)) for el in lines],
                          [("worker", "worker 第 2/3 輪 · m-w · 13 分")])
 
     # ---- item 5
@@ -746,7 +752,7 @@ class T83Acceptance(BoardLiveTab):
         self.agent("agent-w", role="worker", started=self.S, model="m-w", state="slot", since=self.S + 200)
         self.agent("agent-v", role="verifier", started=self.S + 60, model="m-v", state="slot", since=self.S + 100)
         lines = self.live(self.node(self.page()))
-        self.assertEqual([("".join(el.itertext()), el.get("data-wait"), el.get("data-queue")) for el in lines], [
+        self.assertEqual([(shown_text(el), el.get("data-wait"), el.get("data-queue")) for el in lines], [
             ("worker 第 2/3 輪 · m-w · 14 分 · 等機器名額:第 2 個(共 2 個在等)", "slot", "2/2"),
             ("驗證者寫案例 第 2/3 輪 · m-v · 13 分 · 等機器名額:第 1 個(共 2 個在等)", "slot", "1/2")])
 
@@ -757,7 +763,7 @@ class T83Acceptance(BoardLiveTab):
                  since=self.pool_stamp(self.S - 600))
         self.agent("agent-v", state="slot", since=self.S + 100)
         lines = self.live(self.node(self.page()))
-        self.assertEqual([("".join(el.itertext()), el.get("data-wait"), el.get("data-queue")) for el in lines], [
+        self.assertEqual([(shown_text(el), el.get("data-wait"), el.get("data-queue")) for el in lines], [
             ("驗證者寫案例 第 2/3 輪 · m-v · 14 分 · 等機器名額:第 1 個(共 1 個在等)",
              "slot", "1/1")])
         self.assertNotIn("data-yield", self.page())
@@ -767,7 +773,7 @@ class T83Acceptance(BoardLiveTab):
         self.fixture()
         self.agent("agent-v", state="quota", since=self.S + 100, until=self.UNTIL)
         lines = self.live(self.node(self.page()))
-        self.assertEqual([("".join(el.itertext()), el.get("data-wait")) for el in lines], [
+        self.assertEqual([(shown_text(el), el.get("data-wait")) for el in lines], [
             ("驗證者寫案例 第 2/3 輪 · m-v · 14 分 · 額度用完,到 "
              + board.countdown(self.UNTIL, self.S + 860), "quota")])
 
@@ -866,7 +872,7 @@ class T83Acceptance(BoardLiveTab):
         self.assertLess(time.time() - started, 899, "the GET came too late for the 14 分 oracle")
         self.assertEqual(status, 200)
         lines = self.live(self.node(page))
-        self.assertEqual([(el.get("data-role"), "".join(el.itertext())) for el in lines],
+        self.assertEqual([(el.get("data-role"), shown_text(el)) for el in lines],
                          [("verifier", "驗證者寫案例 第 2/3 輪 · m-v · 14 分")])
 
 
@@ -947,7 +953,7 @@ class T84Acceptance(BoardLiveTab):
         lines = self.waits(node)
         self.assertEqual(len(lines), 1, "#%s: one <text class=\"wait\"> line, got %d"
                          % (node.get("data-id"), len(lines)))
-        return "".join(lines[0].itertext())
+        return shown_text(lines[0])
 
     def st(self, node):
         found = [el for el in node.iter(self.NS + "text") if "st" in self.cls(el)]
@@ -1972,10 +1978,10 @@ class DagTabUnit(LoopCase):
         paths = dict(((p.get("data-from"), p.get("data-to")), p.get("class").split()) for p in root.iter(ns + "path"))
         self.assertIn("wait", paths[("3", "5")])
         self.assertIn("wait", paths[("5", "6")])
-        self.assertEqual(paths[("8", "9")], ["edge", "chain"])
+        self.assertEqual(paths[("8", "9")], ["edge", "far", "chain"], "#8 is in another lane")
         self.assertEqual(paths[("10", "11")], ["edge", "chain"])
-        self.assertEqual(paths[("1", "2")], ["edge"])
-        self.assertEqual(paths[("lane:g21", "2")], ["lanewait"])
+        self.assertEqual(paths[("1", "2")], ["edge", "far"])
+        self.assertEqual(paths[("lane:g21", "2")], ["lanewait", "far"])
         self.assertEqual(len([k for k in paths if k[0].startswith("lane:")]), 1)
         self.assertIn("等待路徑", board.render_dag_legend())
 
@@ -2004,11 +2010,12 @@ class DagTabUnit(LoopCase):
             "g": pg("decision", "request", "x", "2026-11-08T13:00:00Z", acked=True),
         })
         self.assertEqual([n for n, _ in board.opener_pages(snap)], ["c", "b", "a"])
+        snap.tickets, snap.groups = {}, {}
         items = board.dag_opening(snap, [], 0)
         self.assertEqual([t for _, t, _ in items],
-                         ["要你判:input from the web was NOT acted on: x",
-                          "要你判:" + board._clip("#5 needs your decision (raised by the worker): which file?", 40),
-                          "要你判:line one"])
+                         ["等主線:input from the web was NOT acted on: x",
+                          "等主線:" + board._clip("#5 needs your decision (raised by the worker): which file?", 40),
+                          "等主線:line one"])
         self.assertTrue(all(h == "?tab=decide" for _, _, h in items))
 
 
@@ -2107,6 +2114,51 @@ class DagTopDown(LoopCase):
         self.assertEqual([(a, k) for a, b, k in edges if b == "g3"], [("g2", ("hold",))],
                          "a cancelled ticket links no groups")
         self.assertEqual(board.dag_group_edges(self.snap(), ["g4", "g3"]), [("g3", "g4", ("hold",))])
+
+    def test_a_line_to_another_lane_shows_on_hover_only_unless_it_is_stuck(self):
+        import board
+        self.fixture()
+        page, root = self.root()
+        far = {(p.get("data-from"), p.get("data-to")) for p in root.iter(self.NS + "path")
+               if "far" in (p.get("class") or "").split()}
+        self.assertEqual(far, {("1", "2"), ("1", "5")})
+        self.assertIn("path.far:not(.chain):not(.on){visibility:hidden}", board.DAG_STYLE)
+        self.assertIn(board.DAG_SCRIPT, page)
+
+    def test_many_tickets_side_by_side_wrap_and_fit_the_page(self):
+        self.pool.update(lambda tx: tx.put_group({"id": "g1", "state": "open", "branch": "int/g1",
+                                                  "members": [str(n) for n in range(1, 31)]}), "test: group")
+        for n in range(1, 31):
+            self.add(n, group="g1", title="a long title of a ticket that says what it is about " * 2,
+                     deps=[1, 2, 3, 4, 5] if n > 25 else [])
+        _, root = self.root()
+        self.assertLessEqual(float(root.get("width")), 1200, "main is 1280 px wide")
+        nodes = self.boxes(root, "node", "data-id")
+        self.assertEqual(len(nodes), 30)
+        self.assertEqual(len(set((x, y) for x, y, _, _ in nodes.values())), 30, "no two tickets in one place")
+        for n in range(26, 31):
+            for d in range(1, 6):
+                self.assertLessEqual(nodes[str(n)][1] + nodes[str(n)][3], nodes[str(d)][1], "#%d above #%d" % (n, d))
+        import board_render
+        for g in root.iter(self.NS + "g"):
+            for t in g.findall(self.NS + "text") if g.get("data-id") else ():
+                self.assertLessEqual(board_render._text_px(t.text) * 11 / 12, 236, t.text)
+
+    def test_no_line_runs_through_a_ticket_when_a_column_is_free(self):
+        import board
+        from types import SimpleNamespace
+        snap = SimpleNamespace(dag={"tickets": {"2": {"depends_on": ["1"]}, "3": {"depends_on": ["2"]},
+                                                "4": {"depends_on": ["3", "1"]}, "1": {"depends_on": []}}})
+        place = board.dag_place(snap, ["1", "2", "3", "4"])
+        row, col = place["4"]
+        between = {(r, c) for i, (r, c) in place.items() if i in ("2", "3")}
+        self.assertFalse({(k, col) for k in range(1, row)} & between, place)
+
+    def test_dag_place_survives_a_cycle(self):
+        import board
+        from types import SimpleNamespace
+        snap = SimpleNamespace(dag={"tickets": {"1": {"depends_on": ["2"]}, "2": {"depends_on": ["1"]}}})
+        self.assertEqual(sorted(board.dag_place(snap, ["1", "2"])), ["1", "2"])
 
     def test_legend_names_every_line(self):
         import board

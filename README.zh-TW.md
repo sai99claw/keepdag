@@ -40,6 +40,16 @@ Session 結束、context 塞滿、額度用完，coding agent 就會停下來；
 | **需求** | 在對話和它的摘要裡 | 每件事一張票，直到落地或寫明理由取消 |
 | **完成** | agent 說了算 | 另一個沒看過程式的 agent 寫的測試，加上全套測試，都要通過 |
 
+**需求儘管一次丟進來，順序交給相依圖。** 19 小時內進來 24 個需求，變成這 53 張票、5 批工作：綠色已通過測試，
+黃線標出其他票在等誰，批次由下往上依序進 `main`。
+
+<a href="docs/assets/requests-zh-dark.svg"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/requests-zh-dark.svg">
+  <img alt="一個正式專案當下的票相依圖：19 小時內送出的 24 個需求，變成 53 張票，分成 5 批，照落地順序由下往上排。最下面那批有 19 張票已通過，還有 34 張待做。74 條相依(很多是跨批的)決定誰等誰。" src="docs/assets/requests-zh-light.svg" width="100%">
+</picture></a>
+
+<sub>看板上的真實相依圖，票的標題只留類別。點圖可放大。</sub>
+
 ## 快速開始
 
 需要 Git、Python 3.8+，以及 Claude Code、Codex CLI、agy 至少一個。不用 `pip install` 任何東西。

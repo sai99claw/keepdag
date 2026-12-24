@@ -209,7 +209,7 @@ class T38Acceptance(LoopCase):
                 self.assertIn("四個指標", "".join(p.outside))
                 self.assertNotIn("四個指標", "".join(p.inside))
                 self.assertEqual((p.cards_out, p.cards_in), (5, 0), "five cards, none inside tab-" + t)
-                for label in ("每張落地票的 token", "每張落地票的時間", "一次就過", "每張票要你介入幾次", "等你處理的"):
+                for label in ("每張落地票的 token", "每張落地票的時間", "一次就過", "每張票停下來問幾次", "等你處理的"):
                     self.assertIn(label, "".join(p.outside))
 
     def test_item5_every_link_and_action_is_relative(self):
@@ -398,10 +398,11 @@ class BoardWaitingCount(LoopCase):
     @staticmethod
     def snap():
         from core.pool import Snapshot
-        inbox = {str(i): {"kind": k, "acked": a} for i, (k, a) in enumerate(
-            [("created", False), ("created", False), ("decision", False), ("env", False),
-             ("landed", False), ("decision", True)])}
-        return Snapshot({"dag": {"tickets": {}}, "tickets": {"1": {"id": "1", "state": "stuck"}}, "groups": {},
+        inbox = {str(i): {"kind": k, "ref": ref, "cause": "rejected", "acked": a} for i, (k, ref, a) in enumerate(
+            [("created", "1", False), ("created", "2", False), ("decision", "request", False),
+             ("env", "login-agy/a", False), ("landed", "g1", False), ("decision", "request", True)])}
+        return Snapshot({"dag": {"tickets": {}}, "groups": {},
+                         "tickets": {"1": {"id": "1", "state": "stuck", "stuck": {"reason": "hard_block"}}},
                          "inbox": inbox, "lessons": {}, "memory_state": {}})
 
     def test_waiting_skips_created_pages(self):
@@ -413,7 +414,8 @@ class BoardWaitingCount(LoopCase):
         from core.pool import Snapshot
         inbox = {
             "p_user_dec": {"kind": "decision", "ref": "1", "acked": False},
-            "p_user_env": {"kind": "env", "ref": "runnable", "acked": False},
+            "p_user_env": {"kind": "env", "ref": "credit-codex/a", "acked": False},
+            "p_main_env": {"kind": "env", "ref": "runnable", "acked": False},
             "p_landed": {"kind": "landed", "ref": "g1", "acked": False},
             "p_created": {"kind": "created", "ref": "1", "acked": False},
             "p_main": {"kind": "decision", "ref": "1", "audience": "main", "acked": False},
@@ -423,7 +425,7 @@ class BoardWaitingCount(LoopCase):
         }
         snap = Snapshot({
             "dag": {"tickets": {}},
-            "tickets": {"1": {"id": "1", "state": "stuck"}, "2": {"id": "2", "state": "landed"}},
+            "tickets": {"1": {"id": "1", "state": "stuck", "stuck": {"reason": "hard_block"}}, "2": {"id": "2", "state": "landed"}},
             "groups": {"g1": {"id": "g1", "state": "cancelled"}},
             "inbox": inbox, "lessons": {}, "memory_state": {},
         })

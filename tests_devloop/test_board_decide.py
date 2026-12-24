@@ -38,7 +38,8 @@ class T56Acceptance(LoopCase):
         "p6": {"kind": "decision", "ref": "6", "text": "old answered page", "at": "2026-11-06T11:59:00Z", "acked": True},
         "pg1": {"kind": "decision", "ref": "g1", "text": "g1 red after 3 rounds", "at": "2026-11-06T10:30:01Z", "acked": False},
         "pg2": {"kind": "env", "ref": "g2", "text": "g2 preflight failed", "at": "2026-11-06T11:00:01Z", "acked": False},
-        "preq": {"kind": "decision", "ref": "request", "text": "Which <one> & why?", "at": "2026-11-06T06:00:00Z", "acked": False},
+        "preq": {"kind": "decision", "ref": "request", "text": "Which <one> & why?", "at": "2026-11-06T06:00:00Z", "acked": False,
+                 "rounds": [{"via": "web", "text": "a request from the board", "question": "Which <one> & why?"}]},
         "pc": {"kind": "created", "ref": "1,2", "text": "opened 1, 2", "at": "2026-11-06T11:59:30Z", "acked": False},
         "pl": {"kind": "landed", "ref": "g1", "text": "g1 landed", "at": "2026-11-06T11:59:40Z", "acked": False},
     }
@@ -124,7 +125,7 @@ class T56Acceptance(LoopCase):
             links = self.nav(self.page(query))
             self.assertEqual([h for h, _ in links], ["?tab=decide", "?tab=live", "?tab=tickets", "?tab=dag", "?tab=tokens",
                                                      "?tab=host"], "nav links for %r" % (query,))
-            self.assertEqual([t for _, t in links], ["要你判 (8)", "進行中", "票", "DAG", "Token", "主機"],
+            self.assertEqual([t for _, t in links], ["要你判 (1)", "進行中", "票", "DAG", "Token", "主機"],
                              "nav texts for %r" % (query,))
         page = self.page({"tab": "decide"})
         self.assertEqual(page.count('id="tab-decide"'), 1, "exactly one tab-decide element")
@@ -173,7 +174,7 @@ class T56Acceptance(LoopCase):
             head = self.h1(page)
             self.assertNotIn("(", head, "the <h1> never carries the count")
             self.assertTrue(head, "the <h1> keeps today's title")
-            self.assertEqual(self.doc_title(page), "(8) " + head, "<title> is '(8) ' + today's title")
+            self.assertEqual(self.doc_title(page), "(1) " + head, "<title> is '(1) ' + today's title")
 
     def test_item3_title_without_cards_has_no_count(self):
         page = self.page(None)
@@ -188,8 +189,9 @@ class T56Acceptance(LoopCase):
         self.fill()
         cards = self.cards(self.page({"tab": "decide"}))
         self.assertEqual([c["key"] for c in cards], [
+            ("other", "request", "preq"),            # the user's; the main session's follow, folded
             ("quota", "4", ""), ("group", "g3", ""), ("group", "g2", "pg2"), ("group", "g1", "pg1"),
-            ("ticket", "1", "p1"), ("ticket", "2", ""), ("ticket", "3", "p3"), ("other", "request", "preq")])
+            ("ticket", "1", "p1"), ("ticket", "2", ""), ("ticket", "3", "p3")])
 
     def test_item4_no_card_for_a_short_quota_wait_or_read_and_info_pages(self):
         self.fill()
@@ -207,6 +209,7 @@ class T56Acceptance(LoopCase):
         self.fill()
         cards = self.cards(self.page({"tab": "decide"}))
         self.assertEqual(len(cards), 8, [c["key"] for c in cards])
+        cards = cards[1:] + cards[:1]                # the user's card, shown first, is the oldest
         want = ["#4 等額度重置,已過了 2026-11-06T11:50:00Z 還在等",
                 "g3 的 regression 沒跑成:環境修好後重跑",
                 "g2 的 regression 沒跑成:環境修好後重跑",
@@ -302,10 +305,48 @@ class DecideTabCards(LoopCase):
         cards = board.waiting_cards(self.snap(), self.NOW)
         self.assertEqual([c["subject"] for c in cards], ["4", "2", "3", "1"])
 
+    def test_only_what_the_main_session_cannot_settle_is_the_users(self):
+        import board
+        web = [{"via": "web", "text": "t", "question": "q"}]
+        cases = [   # (page or ticket or group, the user's?)
+            ({"kind": "env", "ref": "credit-codex/a"}, True), ({"kind": "env", "ref": "login-agy/a"}, True),
+            ({"kind": "decision", "ref": "question", "asked_by": "main", "ask_question": "q", "ask_default": "d"}, True),
+            ({"kind": "decision", "ref": "request", "cause": "question", "rounds": web}, True),
+            ({"kind": "decision", "ref": "request", "cause": "rejected"}, True),
+            ({"kind": "decision", "ref": "request", "cause": "question", "rounds": [dict(web[0], via="main")]}, False),
+            ({"kind": "decision", "ref": "request", "cause": "quota"}, False),
+            ({"kind": "env", "ref": "controller"}, False),
+            ({"kind": "env", "ref": "credit-codex/a", "audience": "main"}, False)]
+        for page, mine in cases:
+            self.pool.update(lambda tx: tx.write("inbox/p.json", dict(page, text="t", at="2026-11-06T08:00:00Z",
+                                                                     acked=False)), "test: page")
+            self.assertEqual([c["user"] for c in board.waiting_cards(self.snap(), self.NOW)], [mine], page)
+        self.pool.update(lambda tx: tx.write("inbox/p.json", dict(cases[0][0], acked=True)), "test: acked")
+        for reason, mine in (("rounds", False), ("env", False), ("hard_block", True)):
+            self.add(1, state="stuck", stuck={"reason": reason, "text": "x", "at": "2026-11-06T08:00:00Z"})
+            self.assertEqual([c["user"] for c in board.waiting_cards(self.snap(), self.NOW)], [mine], reason)
+        self.add(1, state="landed")
+        for mark in (False, True):
+            self.pool.update(lambda tx: tx.put_group({"id": "g1", "state": "stuck", "members": [], "history": [],
+                                                      "manual_wait": mark}), "test: group")
+            self.assertEqual([c["user"] for c in board.waiting_cards(self.snap(), self.NOW)], [mark])
+
+    def test_what_the_main_session_settles_is_folded_and_not_counted(self):
+        import board
+        from core.config import Config
+        self.add(1, state="stuck", stuck={"reason": "rounds", "text": "x", "at": "2026-11-06T08:00:00Z"})
+        page = board.render(Config(self.proj), self.snap(), query={"tab": "decide"}, now=self.NOW)
+        self.assertIn("沒有要你判的事", page)
+        self.assertIn('<details class="for-main"><summary>主線在處理的 (1)</summary>', page)
+        self.assertLess(page.index('<details class="for-main">'), page.index('data-subject="1"'))
+        self.assertNotIn('class="waitbadge', page)
+
     def test_default_tab_needs_a_card_and_no_ticket_parameter(self):
         import board
         self.assertEqual(board.decide_default(self.snap(), None, self.NOW), "live")
         self.add(1, state="stuck", stuck={"reason": "env", "text": "x", "at": "2026-11-06T08:00:00Z"})
+        self.assertEqual(board.decide_default(self.snap(), {}, self.NOW), "live", "the main session settles it")
+        self.add(2, state="stuck", stuck={"reason": "hard_block", "text": "x", "at": "2026-11-06T08:00:00Z"})
         snap = self.snap()
         self.assertEqual(board.decide_default(snap, {}, self.NOW), "decide")
         for name in ("ticket", "group", "state", "cat", "q", "done"):

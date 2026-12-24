@@ -538,7 +538,7 @@ class T45Acceptance(LoopCase):
     fixture, never from the code."""
 
     GIB = 2 ** 30
-    CHARTS = (("load", ("load1", "load5")), ("memory", ("mem_available",)), ("disk", ("disk_free",)),
+    CHARTS = (("cpu", ("cpu_percent",)), ("load", ("load1", "load5")), ("memory", ("mem_available",)), ("disk", ("disk_free",)),
               ("agents", ("agents", "slots_used")))
 
     def setUp(self):
@@ -554,7 +554,7 @@ class T45Acceptance(LoopCase):
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
 
     def sample(self, t, **values):
-        row = {"at": self.at(t), "host": "h", "load1": 1.0, "load5": 0.5, "cpus": 4,
+        row = {"at": self.at(t), "host": "h", "cpu_percent": 40.0, "load1": 1.0, "load5": 0.5, "cpus": 4,
                "mem_available": 2 * self.GIB, "disk_free": 10 * self.GIB, "agents": 1, "slots_used": 1,
                "slots": 2}
         row.update(values)
@@ -814,10 +814,12 @@ class T45Acceptance(LoopCase):
         self.fixture()
         alpha = self.section(self.tab(), "alpha")
         shown = self.squash(self.text(alpha, skip=("svg", "style")))
-        self.assertIn(self.at(self.now - 100), shown)
-        self.assertRegex(shown, r"1(\.0+)?/0\.50*/4")          # load1 / load5 / cpus
-        self.assertIn("2.0", shown)                            # mem_available in GiB
-        self.assertIn("10.0", shown)                           # disk_free in GiB
+        self.assertIn(time.strftime("%m-%d%H:%M:%S", time.localtime(self.now - 100)), shown)
+        self.assertIn("40%", shown)
+        self.assertIn("1/0.5個程序", shown)                    # load1 / load5
+        self.assertIn("4核", shown)                            # cpus
+        self.assertIn("2GiB", shown)                           # mem_available
+        self.assertIn("10GiB", shown)                          # disk_free
         self.assertNotIn("2.00", shown)
         self.assertNotIn("10.00", shown)
         self.assertRegex(shown, r"(?<![\d.])1/2(?![\d.])")     # slots_used / slots
@@ -828,7 +830,7 @@ class T45Acceptance(LoopCase):
         self.fixture()
         gamma = self.section(self.tab(), "gamma")
         shown = self.squash(self.text(gamma, skip=("svg", "style")))
-        self.assertIn(self.at(self.now - 50), shown)
+        self.assertIn(time.strftime("%m-%d%H:%M:%S", time.localtime(self.now - 50)), shown)
         # load5, mem_available, disk_free, slots_used and slots are null
         self.assertGreaterEqual(shown.count("未知"), 5, shown)
 
@@ -914,6 +916,36 @@ class HostTabHelpers(LoopCase):
         self.assertIn('class="limit" data-value="8.00"', svg)           # the newest sample's cpus
         agents = html.split('data-window="24h" data-chart="agents"')[1].split("</svg>")[0]
         self.assertNotIn('class="limit"', agents)                        # slots null: no limit line
+
+    def test_every_chart_has_its_unit_a_scale_and_times(self):
+        import board
+        import re
+        from core.config import Config
+        n = self.now
+        self.write("h.jsonl", [{"at": self.at(n - 100), "cpu_percent": 37.5, "load1": 21.0, "load5": 3.0, "cpus": 10,
+                                "mem_available": 3 * 2 ** 30, "disk_free": 115 * 2 ** 30, "agents": 3,
+                                "slots_used": 2, "slots": 4}])
+        html = board.render_host_tab(Config(self.proj), None, {}, n)
+        scales = {"cpu": ("%", ["0", "50", "100"]), "load": ("個程序", ["0", "20", "40"]), "memory": ("GiB", ["0", "2", "4"]),
+                  "disk": ("GiB", ["0", "100", "200"]), "agents": ("個", ["0", "2", "4"])}
+        for window, form, at in (("24h", "%H:%M", 0), ("7d", "%m-%d", 86400)):
+            for chart, (unit, scale) in scales.items():
+                fig = [f for f in html.split("<figure>") if 'data-window="%s" data-chart="%s"' % (window, chart) in f][0]
+                self.assertIn("<span>(%s)</span></figcaption>" % unit, fig)
+                texts = re.findall(r"<text [^>]*>([^<]*)</text>", fig)
+                self.assertEqual(texts[:3], scale, chart)
+                first = n - (86400 if window == "24h" else 7 * 86400) + at
+                self.assertEqual(texts[3], time.strftime(form, time.localtime(first)), chart)
+        self.assertIn('<i class="limit"></i>CPU 核心數 10', html)
+        self.assertNotIn("load1 / load5", html)
+
+    def test_a_host_file_without_cpu_samples_says_so(self):
+        import board
+        from core.config import Config
+        self.write("h.jsonl", [{"at": self.at(self.now - 100), "load1": 1.0}])
+        html = board.render_host_tab(Config(self.proj), None, {}, self.now)
+        cpu = [f for f in html.split("<figure>") if 'data-chart="cpu"' in f][0]
+        self.assertIn("這段時間沒有紀錄", cpu)
 
     def test_order_and_empty(self):
         import board
