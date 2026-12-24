@@ -2382,7 +2382,9 @@ class NoReverifyPaths(LoopCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertGreaterEqual(self.snap().groups["g1"]["fix_round"], 1)
         self.assertNotIn(self.NRV, self.events())
-        self.assertGreaterEqual(self.full_runs(), 2)
+        self.assertEqual(self.full_runs(), 1, "the resolved merge changed only a no-reverify path (D-169)")
+        self.assertTrue(any("no new regression" in e for e in self.events()), self.events())
+        self.assertEqual(self.snap().groups["g1"]["state"], "landed")
         self.assertEqual(glob.glob(os.path.join(self.tmp, "wt", "nrv-*")), [])
 
     def test_a_conflict_aborts_and_leaves_the_branch(self):
