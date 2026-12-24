@@ -59,9 +59,30 @@ class GroupsMixin:
                 if g.get("fix_retry") and g.get("fix_report") and os.path.isfile(g["fix_report"]):
                     self.start_fixer(g["id"], g["fix_report"], int(g.get("fix_round") or 0) + 1)
                     continue                   # the last round never reached the fixer agent
-                self.start_regression(g)
+                if not self.still_verified(g):
+                    self.start_regression(g)
             elif state == "verified":
                 self.land(g)
+
+    def still_verified(self, g):
+        """True when the group needs no new regression and was landed or left verified: its branch holds the
+        sha a full regression was green on, and all that differs from it lies in devloop.no_reverify_paths
+        (a merge of main that conflicted only there, resolved by the merge step or by hand). Not after a
+        phase without a regression (`no_regression`), nor when a later regression was red (`red_sha`)."""
+        green, head = g.get("verified_sha"), self.repo.sha("refs/heads/" + str(g.get("branch")))
+        if not green or not head or g.get("no_regression") or g.get("red_sha"):
+            return False
+        if not self.repo.is_ancestor(green, head):
+            return False
+        diff = self.repo.run("diff", "--name-only", "--no-renames", green, head, check=False)
+        files = diff.out.splitlines() if diff.ok else None
+        if files is None or not noreverify.only_no_reverify(files, noreverify.entries(self.cfg)):
+            return False
+        self.set_group(g["id"], "verified", "no new regression: %s differs from the green %s only in "
+                       "devloop.no_reverify_paths (%s)" % (head[:12], green[:12], ", ".join(files[:5]) or "nothing"),
+                       verified_sha=head, drop=("fix_retry", "paused"))
+        self.land(self.pool.snapshot().groups[g["id"]])
+        return True
 
     def waits_for_rerun(self, g):
         """A paused group waits for `tickets.py rerun gN`: any pause under --forever, and a pause for

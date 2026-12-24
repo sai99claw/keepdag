@@ -209,7 +209,7 @@ the test named at the top. Only `devloop.release` is required.
 | `devloop.remote` | string? | `"origin"` | Remote main is pushed to after a landing, when the repository has it; null = never push. |
 | `devloop.worktree_setup` | string? | null | Shell command run in every new worktree devloop makes (tickets, cases, red check, regression, fixer, release), cwd = the worktree, `KEEPDAG_ROOT` = the project. Install dependencies here, keyed on the worktree's own lockfile. A failure is an environment problem (an `env` page), never a red. Stopped after 600 s. |
 | `devloop.preview_command` | string? | null | For a group with a `verify: "manual"` ticket: run (60 s limit) at the verified sha; what it prints (URL or path) goes on the manual-check page. |
-| `devloop.no_reverify_paths` | list | `["memory/", "docs/DECISIONS.md", "docs/HANDOFF.md"]` | When main moved after verification only in these paths, the group lands without a second regression. `[]` = off. |
+| `devloop.no_reverify_paths` | list | `["memory/", "docs/DECISIONS.md", "docs/HANDOFF.md"]` | When main moved after verification only in these paths, the group lands without a second regression, also when that merge conflicted there and was resolved by the merge step or by hand. `[]` = off. |
 
 Example:
 

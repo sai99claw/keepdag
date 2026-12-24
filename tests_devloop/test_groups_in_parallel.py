@@ -506,6 +506,59 @@ class MergeBeforeStart(Dispatch):
         self.assertEqual(self.moved_in("docs/ruling.md", "src/a.py"), ([], ["merge"], False))
 
 
+class GreenOutlivesADocumentsMerge(Dispatch):
+    """A green regression still holds when all that changed since lies in devloop.no_reverify_paths."""
+
+    def commit(self, where, **files):
+        for name, text in files.items():
+            path = os.path.join(where, "docs", name + ".md") if name != "code" else os.path.join(where, "code.txt")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(text)
+        git(where, "add", "-A")
+        git(where, "commit", "-q", "-m", "change")
+
+    def resolved(self, extra=None, **fields):
+        """g1 green at V; main and int/g1 both changed docs/rulings.md, and the merge was resolved by hand."""
+        self.config(no_reverify_paths=["docs/"])
+        self.commit(self.proj, rulings="one\n")
+        tree = os.path.join(self.tmp, "g1")
+        git(self.proj, "worktree", "add", "-q", "-b", "int/g1", tree, "main")
+        self.commit(tree, rulings="one\nthe group's\n", code="x\n")
+        green = git(tree, "rev-parse", "HEAD")
+        self.commit(self.proj, rulings="one\nmain's\n")
+        self.add(1, group="g1", state="merged", target="int/g1", merged_sha=green)
+        self.group("g1", ["1"], state="pr", verified_sha=green, **fields)
+        subprocess.run(["git", "merge", "-q", "main"], cwd=tree, capture_output=True)
+        self.commit(tree, rulings="one\nthe group's\nmain's\n", **(extra or {}))
+        git(self.proj, "worktree", "remove", "--force", tree)
+        c = self.ctl()
+        c.jobs = []
+        c._start_job = lambda gid, kind, argv, out, **kw: c.jobs.append(kind)
+        c.advance_groups(self.snap())
+        g = self.snap().groups["g1"]
+        return g, [k for k in c.jobs if k == "regression"]
+
+    def test_a_conflict_only_in_documents_lands_without_a_second_regression(self):
+        g, regressions = self.resolved()
+        self.assertEqual((g["state"], regressions), ("landed", []), g["history"][-3:])
+        self.assertTrue(any("no new regression" in h["event"] and "docs/rulings.md" in h["event"]
+                            for h in g["history"]), g["history"])
+        self.assertEqual(git(self.proj, "show", "main:docs/rulings.md"), "one\nthe group's\nmain's")
+
+    def test_any_other_change_a_later_red_or_an_unmeasured_group_is_verified_again(self):
+        for name, kw in (("code", {"extra": {"code": "y\n"}}), ("red", {"red_sha": "a" * 40}),
+                         ("explore", {"no_regression": True})):
+            with self.subTest(name):
+                g, regressions = self.resolved(**kw)
+                self.assertEqual((g["state"], regressions), ("pr", ["regression"]))
+            self.tearDown_project()
+
+    def tearDown_project(self):
+        self.doCleanups()
+        self.setUp()
+
+
 class MergeBeforeStartLoop(LoopCase):
     """Issue #75 end to end: g2's branch was made long ago and holds merged ticket #3, which changed
     app.txt; main changed app.txt too. With groups not in parallel, g2's turn comes: the merger

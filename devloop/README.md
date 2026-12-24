@@ -508,7 +508,10 @@ regression and without a fix round. A move that touches anything else is merged 
 (#72, below) and the merged branch is verified again without a fix round; only a conflict, a clean
 merge that takes a test line both sides changed the same way, or any other merge failure costs a fix
 round: auto_fixer's merge step merges main (the merger resolves a conflict or reviews those lines,
-see **Merge step**), then the regression runs again. When `devloop.merge_tests_clean` is true (the
+see **Merge step**), then the regression runs again - unless the branch then holds the sha the last full
+regression was green on and differs from it only in these paths (main conflicted only there): that result
+still holds, and the group lands without another one (`still_verified`; the same after a merge by hand and
+`actl tickets ready gN`). When `devloop.merge_tests_clean` is true (the
 default) and the group has a merged ticket with a test id, the controller does not commit a clean
 merge of a code change itself either: the merge step commits it after the merged tickets' own tests
 pass on it (#74), in a round that is not counted when they do (auto_fixer exit 7). The docs-only
