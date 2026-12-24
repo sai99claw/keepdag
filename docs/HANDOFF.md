@@ -1131,7 +1131,8 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 ## 2026-12-24 D-167:看板與 README 的圖(直接改)
 - 主線要多看「主線在處理的」那一區(看板或 `actl tickets inbox`):那些卡不再算進使用者的件數，沒人處理就會一直放著。
 - 真的要使用者決定的事，一律用 `actl tickets ask` 放進票池，才會出現在要你判。
-- 看板服務是 launchd `com.franksai.agent-control-board`;這次手動重啟過一次，之後會自己換新版。
+- 看板服務由 launchd 帶起來;這次手動重啟過一次，之後會自己換新版。
+- 實測:macOS 有一個「要不要讓某程式讀外接碟」的視窗沒人按時，之後新開的程序(早就核准過的也一樣)讀外接碟都會一直等。這次看板重啟後，進行中與 DAG 兩頁因此沒回應;`sample <tccd pid>` 看到 `CFUserNotificationReceiveResponse` 就是這個情況。只有使用者能按。
 - README 的圖 `docs/assets/requests-*.svg` 是用改版前的寬版 DAG 畫的，沒有留產生的腳本。
 - 還沒處理:#103、#105、#102,Linux 上 3 條 CI 紅燈;SSD 寫入量的比較還沒做。
 - 待使用者：下游專案的 `tests.timeout_seconds.full` 調到 5400，要使用者在那個專案的 session 直接同意。
