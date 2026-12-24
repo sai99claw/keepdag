@@ -22,7 +22,9 @@ old value the acceptance changes listed in updates_tests or updates_tests_declin
 there, a path ending in "/") and written to the pool in one
 push; one retry with the validation errors if it is wrong. Every ticket and opener page of one
 request records the same request_id. Anything that touches direction, business logic or
-user experience the request does not settle comes back as a question for the main session.
+user experience the request does not settle comes back as one round of questions for the main session;
+the answer (--request A --page <that page> --by NAME) starts the opener again with the request, every
+round it asked and every answer.
 
 Revising (run by ticket_issuer in its own process when a worker or verifier hands in kind
 "revise", or by the main session / the user answering a page; its prompt is creator.md's role card
@@ -96,8 +98,9 @@ def _report_and_ack(pool, page, by, why, kind, ref, text, **extra):
         return pool.report(kind, ref, text, **extra)
 
     def change(tx):
-        page_in(tx, kind, ref, text, **extra)
+        name = page_in(tx, kind, ref, text, **extra)
         ack_in(tx, page, by, "request", why)
+        return name
     return pool.update(change, "inbox: %s %s" % (kind, ref))
 
 
@@ -688,15 +691,41 @@ def new_request_id():
     return "r-%s-%d" % (osx.now().replace("-", "").replace(":", ""), os.getpid())
 
 
+def earlier_rounds(row):
+    """The rounds before an answer to the opener's question page `row`: [{"via", "text", "question"}], what the
+    user wrote and what the opener asked back. A page written before D-165 kept only the request's start."""
+    if row.get("cause") != "question":
+        return []
+    return row.get("rounds") or [{"via": "web", "text": row.get("request") or "", "question": row.get("text") or ""}]
+
+
+def request_section(rounds, request, via):
+    """The request as the user wrote it, then every question round with its answer; each text the user
+    wrote passes the web check on its own."""
+    said = [(r["text"], r["via"]) for r in rounds] + [(request, via)]
+    out = ["## The request\n\n%s" % guarded(*said[0])]
+    for n, r in enumerate(rounds, 1):
+        out.append("## What you asked, round %d\n\n%s" % (n, r["question"]))
+        out.append("## The user's answer to round %d\n\n%s" % (n, guarded(*said[n])))
+    return "\n\n".join(out)
+
+
+def request_record(rounds, request):
+    """What the opened tickets record as their request: the user's texts, the first request first."""
+    return "\n\n".join([r["text"] for r in rounds] + [request])
+
+
 def open_tickets(cfg, pool, request, via="main", by=None, origin=None, page=None):
+    rounds = []
     if page:
         row = pool.snapshot().inbox.get(page)
         if row is None or row.get("kind") != "decision" or str(row.get("ref")) != "request":
             print("ticket_creator: --page %s is not a decision page for request" % page, file=sys.stderr)
             return 2
-    name = opener_live(cfg, title=inflight.title_of(request), via=via)
+        rounds = earlier_rounds(row)
+    name = opener_live(cfg, title=inflight.title_of(request_record(rounds, request)), via=via)
     try:
-        return _open_tickets(cfg, pool, request, via, by, origin, page=page)
+        return _open_tickets(cfg, pool, request, via, by, origin, page=page, rounds=rounds)
     finally:
         inflight.drop(cfg, name)
 
@@ -733,7 +762,7 @@ def live_dag(snap):
     return {k: snap.dag[k] for k in snap.dag if k in keep}
 
 
-def open_sections(cfg, snap, request, via):
+def open_sections(cfg, snap, request, via, rounds=()):
     """The opener's prompt built from `snap`: the pool parts are read again for each attempt."""
     grouped = {str(m) for gid in chainmod.order(snap) for m in snap.groups[gid].get("members") or []}
     summary = [{"id": k, "title": v.get("title"), "state": v.get("state")}
@@ -755,7 +784,7 @@ def open_sections(cfg, snap, request, via):
         % json.dumps(summary, indent=2, ensure_ascii=False),
         "## Current DAG\n\n```json\n%s\n```" % json.dumps(live_dag(snap), indent=2, ensure_ascii=False),
         groups_section(snap),
-        "## The request\n\n%s" % guarded(request, via),
+        request_section(rounds, request, via),
     ])
 
 
@@ -840,14 +869,14 @@ def write_placed(cfg, pool, result, seen, stamp, request, by, rows, origin, rid)
     return ids, errors, stale
 
 
-def _open_tickets(cfg, pool, request, via, by, origin=None, page=None):
+def _open_tickets(cfg, pool, request, via, by, origin=None, page=None, rounds=()):
     errors, rows = [], []
     rid = new_request_id()
     for attempt in (1, 2):
         stamp = "%s-%d" % (osx.now().replace(":", ""), os.getpid())   # two openers may start in one second
         run_dir = cfg.runs_dir("creator", "%s-a%d" % (stamp, attempt))
         snap = pool.snapshot()
-        base = open_sections(cfg, snap, request, via)
+        base = open_sections(cfg, snap, request, via, rounds)
         prompt = base + ("\n\n## Your previous hand-in was rejected\n\n- " + "\n- ".join(errors)
                          if errors else "")
         prompt += "\n\nWrite your hand-in as JSON to: %s\n" % os.path.join(run_dir, "result.json")
@@ -935,10 +964,13 @@ def _open_tickets(cfg, pool, request, via, by, origin=None, page=None):
             return rejected(pool, "request", hand.result.get("text"), via, cost=rows,
                             ack_page=page, ack_by=by, ack_why=request[:2000], request_id=rid)
         if hand.kind == "question":
-            _report_and_ack(pool, page, by, request[:2000], "decision", "request", "the opener needs your decision before opening "
+            name = _report_and_ack(pool, page, by, request[:2000], "decision", "request", "the opener needs your decision before opening "
                             "tickets:\n%s" % hand.result.get("text"), cause="question",
-                            request=request[:2000], request_id=rid, cost=rows)
+                            request=request[:2000], request_id=rid, cost=rows,
+                            rounds=list(rounds) + [{"via": via, "text": request,
+                                                    "question": hand.result.get("text") or ""}])
             print(hand.result.get("text"))
+            print("\nanswer: actl new --request \"<the answer>\" --page %s --by NAME" % name)
             return 3
         if hand.kind != "tickets":
             errors = ["\"kind\" must be \"tickets\", \"question\" or \"rejected\""]
@@ -947,7 +979,7 @@ def _open_tickets(cfg, pool, request, via, by, origin=None, page=None):
         if errors:
             continue
         ids, errors, stale = write_placed(cfg, pool, hand.result, set(snap.tickets), "%s-a%d" % (stamp, attempt),
-                                          request, by, rows, origin, rid)
+                                          request_record(rounds, request), by, rows, origin, rid)
         if errors:
             continue
         now = pool.snapshot().tickets

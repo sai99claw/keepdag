@@ -18,6 +18,10 @@ All notable changes to KeepDAG are recorded here. The format follows
   clock was adjusted meanwhile; the boot is told by `kern.bootsessionuuid`, not `kern.boottime` (#104).
 - A ticket that takes in another ticket's merge right before its own runs its cases and unit tests again,
   no longer the affected and selected runs too: the group regression covers those (D-164).
+- The opener settles the design before it writes tickets: it walks every open decision, looks facts up itself and
+  asks the user in rounds, all questions that can be answered now at once, each with its recommended answer
+  (adapted from the `grilling` skill in [mattpocock/skills](https://github.com/mattpocock/skills), MIT). An answer
+  now reaches the opener with the original request and every earlier question; it used to see the answer alone (D-165).
 - Claude agents may not search the whole machine or home folder (`grep -r ... /`, `find ~`): such a search
   runs for hours, and on macOS each protected folder it meets opens a permission request. Every agent's
   prompt says so too (Codex and agy have no such hook), and the memory consolidator is told the full

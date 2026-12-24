@@ -1552,6 +1552,43 @@ class OpenerGroupChoice(LoopCase):
                 ticket_creator.open_tickets(Config(self.proj), self.pool, "x", page=p3)
         self.assertFalse(self.snap().inbox[p3].get("acked"), "exception before outcome leaves p3 unread")
 
+    def opener_prompts(self):
+        root = os.path.join(self.tmp, "wt", "runs", "creator")
+        found = [os.path.join(root, d, "prompt.md") for d in os.listdir(root)]
+        return [open(p).read() for p in sorted(found, key=os.path.getmtime)]
+
+    def test_an_answer_reaches_the_opener_with_the_request_and_every_earlier_question(self):
+        self.plan(creator={"-": ["question", "question", "tickets"]})
+        first = self.run_py("ticket_creator.py", "--request", "R-FIRST a shop")
+        self.assertEqual(first.returncode, 3)
+
+        def asked():
+            return [n for n, r in self.snap().inbox.items() if r.get("cause") == "question" and not r.get("acked")][0]
+        self.assertIn("--page %s --by NAME" % asked(), first.stdout)
+        res = self.run_py("ticket_creator.py", "--request", "A-ONE", "--page", asked(), "--by", "user", "--via", "web")
+        self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+        self.assertIn("--page %s --by NAME" % asked(), res.stdout)
+        res = self.run_py("ticket_creator.py", "--request", "A-TWO", "--page", asked(), "--by", "user")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        last = self.opener_prompts()[-1]
+        body = last[last.index("## The request"):]
+        order = [body.index(x) for x in ("R-FIRST a shop", "## What you asked, round 1\n\nB2B or B2C?",
+                                         "A-ONE", "## What you asked, round 2\n\nB2B or B2C?", "A-TWO")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(body.count("<<<WEB INPUT\n"), 1, "only the answer typed into the board is web input")
+        self.assertIn("<<<WEB INPUT\nA-ONE\nWEB INPUT>>>", body)
+        ticket = [t for t in self.snap().tickets.values()][0]
+        self.assertEqual(ticket["request"], "R-FIRST a shop\n\nA-ONE\n\nA-TWO")
+
+    def test_an_answer_to_a_page_without_rounds_still_brings_its_question(self):
+        page = self.pool.report("decision", "request", "which color?", cause="question", request="R-OLD paint it")
+        self.plan(creator={"-": ["tickets"]})
+        res = self.run_py("ticket_creator.py", "--request", "blue", "--page", page, "--by", "user")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        body = self.opener_prompts()[-1]
+        order = [body.rindex(x) for x in ("R-OLD paint it", "which color?", "blue")]
+        self.assertEqual(order, sorted(order))
+
     def test_request_decision_pages_record_cause(self):
         import ticket_creator
         self.plan(creator={"-": ["question"]})
