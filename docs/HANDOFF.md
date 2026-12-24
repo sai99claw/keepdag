@@ -1116,3 +1116,10 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - #103(tccd 開檔數用盡時 controller 在外接碟遇到 EPERM 就停)還沒處理。
 - 在這台手動跑全套時，先佔一個 `~/.keepdag/machine/slots/test-<i>` 再跑;沒佔的話不算進上限，推論 12-24 02:38 有個下游專案的全套因此逾時。
 - 待使用者:README 第六版能不能公開;該下游專案的 `tests.timeout_seconds.full` 要不要從 3600 調到 5400(它平常就要 48–62 分鐘)。
+
+## 2026-12-24 README 第六版、D-164、D-165(直接改)
+- README 兩個語言版改寫完成並公開(使用者:「OK 都照建議」);數據與圖表在 `docs/RESULTS*.md`,日常使用與指令在 `docs/GUIDE*.md`。圖由 `docs/assets/make_charts.py`、`make_flow.py` 產生,不要手改 SVG。
+- 全套 3594 綠、2 略過(README、D-164、D-165 合在一起跑)。
+- 要觀察:開題者會不會問太多。以前某下游專案 281 次開票對 16 次提問;若使用者嫌煩，調 `prompts/creator.md`「Ask what matters, state the rest」那條。
+- 待使用者:下游專案的 `tests.timeout_seconds.full` 調到 5400,要使用者在那個專案的 session 直接同意。
+- 還沒處理:#103。

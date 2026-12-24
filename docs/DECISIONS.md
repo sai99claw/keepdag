@@ -939,3 +939,16 @@ agy/API key 轉接器與 D-102 第 3 點「多 CLI 轉接器與多帳號這一�
 1. 根因:`boot_id` 用 `kern.boottime`,系統校時它就變;controller 重啟後接手的 regression 因此被當成上次開機的程序。改用 `kern.bootsessionuuid`。
 2. 舊格式的 stamp 改看該 pid 的啟動時間：比 stamp 早就是同一個程序，所以升級當下不會誤判。
 3. 實測：新測試 5 條，改前紅 2 條、改後全綠;全套 3590 綠、2 略過。
+
+## D-164(2026-12-24)接上別票的改動後重跑檢查，不再重跑 affected／selected
+主線建議，使用者原話:「OK 都照建議」。
+1. 票在合入前若別的票先合入，接上新 target 後只重跑驗收案例與單元測試;affected、selected 這一輪已跑過，留給整組的 regression。票上留一筆 `affected and selected tests not run again`。
+2. 實測(某下游專案的全部歷史，從留下的 worker prompt 統計，可能漏算):重跑 163 次,affected／selected 抓到 2 次,驗收案例與單元測試抓到 13 次。20 小時內這種重跑用掉 2.8 小時。
+3. 代價:那類問題晚到組的 regression 才抓到，仍在進 main 之前。SSD 寫入會少多少沒有量。
+
+## D-165(2026-12-24)開題者開票前先把設計問清楚
+使用者原話:「https://github.com/mattpocock/skills  找他的動手前先把我問清楚的skill 放入開題者prompt」。
+1. 依 `grilling`(MIT)改寫進 `prompts/creator.md`:逐一走過未定的決定,事實自己查,一輪問完目前能答的，每題附建議答案。
+2. 與原文不同(主線決定):小而答案明顯的不列成問題，寫「Unless you object」或記在票上(照原文試跑，第二輪問了 7 題);不要求最後再確認一次。
+3. 補缺口:回答問題頁時，開題者原本只看到回答;現在帶上原始需求、每一輪問題與回答(頁的 `rounds`)。網頁來的文字各自過注入檢查。主線回答要帶 `--page`,`actl new` 印出整行指令。
+4. 實測:真的開題者(opus medium)在暫存專案跑「Let me share my to-do list with my partner.」,一輪 2 題，回「Yes to both.」後開出 1 張票。只試了這一個需求。
