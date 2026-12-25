@@ -69,7 +69,7 @@ Before you write anything, note what you must not change at all:
    parameter) an assertion that fails on the code before the ticket.
    A script checks this before your cases are used, so a case that passes here, or errors,
    comes back to you. Run them with: {test_cmd}
-   Run tests only with that command, never with another test runner or the project's own test scripts. When it prints machine busy it ran nothing: do not wait for it or retry it in a loop; go on, and name in your hand-in the checks that were not measured (machine busy).
+   Run tests only with that command, never with another test runner or the project's own test scripts. When it prints machine busy it ran nothing: go on with your other work and give the same command again before you hand in, at most three times in all (it keeps its place in the line and waits up to 5 minutes); then name in your hand-in the checks that were not measured (machine busy).
 3. Commit the cases on {cases_branch}.
    Commit source and test files only - never generated files (caches such as __pycache__,
    build output, logs). If such files show up in `git status`, add them to .gitignore instead.

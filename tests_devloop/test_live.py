@@ -1756,6 +1756,10 @@ class T66Acceptance(LoopCase):
         self.assertEqual((row["attrs"].get("data-kind"), row["attrs"].get("data-state")), ("issuer", "running"))
         self.assertEqual(self.cell(row, "what"), "#2 Beta title 第 3 輪")
         self.assertEqual(self.cell(row, "state"), "沒有 agent 在跑")
+        from core import slots
+        with mock.patch.object(slots, "line", lambda cfg: [{"pid": 1}, {"pid": lone["stamp"]["pid"]}]):
+            self.assertEqual(self.cell(self.one(self.rows(), lone["stamp"]["pid"]), "state"),
+                             "等測試名額:第 2 個(共 2 個在等)")
         self.assertEqual(self.by_pid(rows, busy["stamp"]["pid"]), [], "an issuer with a running agent has no row")
         self.assertEqual([r["attrs"].get("data-kind") for r in rows if r["attrs"].get("data-kind") == "issuer"],
                          ["issuer"])

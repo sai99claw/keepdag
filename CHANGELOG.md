@@ -14,6 +14,9 @@ All notable changes to KeepDAG are recorded here. The format follows
   waits up to 300 s for a place before it says machine busy.
 - `devloop.heavy_tests` names the tests that start a browser or an emulator: with it set, only a run with one of
   them, or of more than 20 ids, counts for `max_test_runs`, and short runs no longer wait behind long ones (#108).
+- Runs that wait for a `max_test_runs` place get it in the order in which they began to wait, a ticket that only has
+  to merge first; the wait is in the ticket's history and on the board (#112). An agent's `run_tests.py` keeps its
+  position over calls, and a round is free when the worker could not run the unit tests that are red (#111).
 - What a finished test run or agent run left behind (a browser, a driver, an emulator, in any session)
   is stopped, a search left in the background included. Gradle, Kotlin and adb daemons are shared by later runs and stay.
 - macOS: a regression or release that outlived a controller restart is no longer declared dead when the system

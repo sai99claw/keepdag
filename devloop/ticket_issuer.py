@@ -1495,7 +1495,7 @@ class Issuer:
             self.check_time()
             if held:
                 held.pop().release()
-            held.append(self.test_slot(run))
+            held.append(self.test_slot(run, accepted=not advisory))
             weight.append(is_light)
         self._take = take         # loadable (unit_ids) imports the worker's modules: in the slot too
         try:
@@ -1937,6 +1937,30 @@ class Issuer:
                 ids[at:at + 1] = [x for x in split if x not in ids]
         return ids
 
+    def not_run_by_worker(self, ids):
+        """True when this round's worker asked for a run of every one of `ids` and got none (#111:
+        run_tests.py found no test place, slots.NOT_RUN in its run directory)."""
+        r = int(self.ticket().get("round") or 0)
+        for p in self.started_agents:
+            if p.role != "worker" or p.round_no != r:
+                continue
+            try:
+                with open(os.path.join(p.run_dir, slots.NOT_RUN)) as fh:
+                    asked = json.load(fh).get("ids") or []
+            except (OSError, ValueError, AttributeError):
+                continue
+            if ids and all(any(testrun.ids_overlap(str(a), i) for a in asked) for i in ids):
+                return True
+        return False
+
+    def unit_red(self, label, v):
+        """strict() of a red unit run; the round is free when the worker could not run what is red (#111)."""
+        text = self.strict(label, v)
+        if v.kind == testrun.RED and self.not_run_by_worker(v.ids(v.red)):
+            self._free = "agent_env"
+            text += ("\nthe worker asked to run these and the machine had no free test place; the round is free")
+        return text
+
     def unit_run(self, ids):
         """The worker's unit tests (D-118). A counted red is run once more on the ticket's base
         (base_failures, #64): a failing test that fails there the same way (testrun.red_before with
@@ -1953,10 +1977,10 @@ class Issuer:
         if old is None:
             self.save(lambda x: event(x, "unit tests not compared with the base", ids=v.ids(v.red)[:20],
                                       why=why), "unit tests not compared with the base")
-            return self.strict(label, v)
+            return self.unit_red(label, v)
         before = [r for r in v.red if testrun.red_before(r, old.red, same=True)]
         if not before:
-            return self.strict(label, v)
+            return self.unit_red(label, v)
         self.note_base_red(v.ids(before), old.base)
         kind = (testrun.RED if len(before) < len(v.red) else
                 testrun.NOT_FINISHED if v.unfinished else testrun.GREEN)
@@ -1964,7 +1988,7 @@ class Issuer:
             return None
         rest = testrun.Verdict(kind, v.out, [r for r in v.red if r not in before], v.unfinished)
         rest.budget, rest.gate = v.budget, getattr(v, "gate", None)
-        return self.strict(label, rest) + "\nred on %s before this ticket, not counted: %s" % (
+        return self.unit_red(label, rest) + "\nred on %s before this ticket, not counted: %s" % (
             self.target, " ".join(v.ids(before)[:10]))
 
     def note_base_red(self, ids, base):
@@ -2514,19 +2538,31 @@ class Issuer:
     def left(self):
         return max(1.0, self.deadline - time.time())
 
-    def test_slot(self, ids=None):
+    def test_slot(self, ids=None, accepted=False):
         """A test run of `ids` (core/slots.take_test_run: a machine slot, and with devloop.regression_exclusive
         no regression holding the machine), waiting at most devloop.slot_wait_seconds (null = as long
         as it takes); the wait is added to the issuer's deadline. Stuck env naming the holders when
-        nothing came free in time (#35)."""
-        began = time.time()
+        nothing came free in time (#35). `accepted`: only the merge is left, so it goes before other
+        waiting runs. A long wait is in the ticket's history from when it is known to be one (#112)."""
+        began, told = time.time(), []
+
+        def tell(why):
+            told.append(why)
+            self.save(lambda t: event(t, "waiting to run tests", why=why), "waiting to run tests")
         slot = slots.take_test_run(self.cfg, slots.wait_deadline(self.cfg, began),
-                                   "issuer test run ticket %s" % self.id, ids=ids)
+                                   "issuer test run ticket %s" % self.id, ids=ids, accepted=accepted,
+                                   on_wait=tell)
         took = time.time() - began
         self.test_waited += took
         if slot is None:
             raise Stuck("env", "the issuer's test run did not start: " + (
                 slots.wait_busy(self.cfg, took)))
+        if told:
+            try:
+                self.save(lambda t: event(t, "test run started", waited=round(took)), "test run started")
+            except BaseException:
+                slot.release()
+                raise
         return slot
 
     def check_time(self):

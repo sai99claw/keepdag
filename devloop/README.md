@@ -1455,6 +1455,13 @@ more than 20 ids, takes a place; every other run of the issuer, a merge gate or 
 once, still under its agent's or its own machine slot and never beside an exclusive regression. A
 regression, a release and the rehearsal always count. `[]` = only the runs of more than 20 ids.
 
+Runs get a `max_test_runs` place in the order in which they began to wait (#112), across projects. Before them go
+what holds up a whole group (a merge gate, a non-exclusive regression or release), then the tests of a
+ticket that only has to merge and those a fixer or merger asks for. The line is `<machine folder>/slots/line`, one locked file per waiting run. A
+ticket whose tests wait longer than 30 s gets the history events `waiting to run tests` (with the reason) and
+`test run started`; the board shows its position. When the worker asked to run its tests and got no
+place, and just those tests are then red in the issuer's run, the round is free (`agent_env`, #111).
+
 When a test run or an agent run ends in any way, devloop stops every process group that still holds
 a process with that run's `KEEPDAG_TEST_OUT` or `DEVLOOP_RUN_DIR` in its environment
 (`core/osx.stop_marked`): a browser driver or emulator in a session of its own is not reached by
@@ -1475,7 +1482,8 @@ slot (`slots/slot-<i>`, none when `DEVLOOP_SLOT` is set: it uses its parent's sl
 LOCK_SH on `slots/tests` for its whole run. The issuer's wait for it is a slot wait (at most `slot_wait_seconds`, its
 time limit counts from when the slot is taken). `run_tests.py` does not wait, inside an agent
 neither (the wait would use up the agent's own timeout): while the mark is held it runs nothing and
-exits 2 with machine busy on stderr. Only for a `max_test_runs` place it waits, at most 300 s. The regression's test commands get `DEVLOOP_MACHINE` (the
+exits 2 with machine busy on stderr. Only for a `max_test_runs` place it waits, at most 300 s, and the next call of the same agent keeps
+its position in the line. The regression's test commands get `DEVLOOP_MACHINE` (the
 mark's path) in the environment, and a test run with it set takes nothing (no slot, no lock, never
 busy). A regression waits for the whole machine at most `regression_timeout_seconds` ("unmeasured" when the
 machine is not free in time) and its run gets `regression_timeout_seconds` from when the machine is taken, and a regression that dies leaves nothing locked. With

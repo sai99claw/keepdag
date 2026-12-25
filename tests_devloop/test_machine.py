@@ -288,8 +288,9 @@ class T143Acceptance(LoopCase):
     BUSY = ("run_tests: machine busy (a full test run holds the machine or every machine slot is "
             "taken); nothing was run")
     RULE = ("Run tests only with that command, never with another test runner or the project's own "
-            "test scripts. When it prints machine busy it ran nothing: do not wait for it or retry it "
-            "in a loop; go on, and name in your hand-in the checks that were not measured (machine busy).")
+            "test scripts. When it prints machine busy it ran nothing: go on with your other work and give "
+            "the same command again before you hand in, at most three times in all (it keeps its place in the "
+            "line and waits up to 5 minutes); then name in your hand-in the checks that were not measured (machine busy).")
 
     def setUp(self):
         super().setUp()
@@ -346,6 +347,25 @@ class T143Acceptance(LoopCase):
         path = os.path.join(self.tmp, "intervals.txt")
         self.env["FAKE_INTERVALS"] = path
         return path
+
+    def test_what_an_agent_could_not_run_is_kept_until_it_runs(self):
+        run = os.path.join(self.tmp, "agent-run")
+        self.exclusive()
+        released = self.hold_mark(12)
+        self.env.update(DEVLOOP_SLOT=os.path.join(self.slot_dir, "slot-0"), DEVLOOP_RUN_DIR=run)
+        began = time.time()
+        kept = []
+        for ids in (["case_1"], ["case_1", "case_2"]):
+            self.assertEqual(self.run_py("run_tests.py", *ids, timeout=60).returncode, 2)
+            with open(os.path.join(run, "not-run.json")) as fh:
+                kept.append(json.load(fh))
+        self.assertEqual([k["ids"] for k in kept], [["case_1"], ["case_1", "case_2"]])
+        self.assertEqual(kept[0]["since"], kept[1]["since"], "the second call waits since the first")
+        self.assertGreaterEqual(kept[0]["since"], began)
+        while not released and time.time() < began + 40:
+            time.sleep(0.2)
+        self.run_py("run_tests.py", "case_1", "case_2", timeout=60)
+        self.assertFalse(os.path.exists(os.path.join(run, "not-run.json")))
 
     # ---- item 1
     def test_item1_a_nested_run_tests_says_machine_busy_while_the_mark_is_held(self):

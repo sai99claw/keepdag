@@ -113,6 +113,65 @@ class Cap(unittest.TestCase):
             self.assertEqual(order[0], True, order)
             self.assertEqual(sorted(order), [False] * 4 + [True] * 2, "nobody is left out")
 
+    def waiter(self, cfg, order, name, **how):
+        def run():
+            got = slots.take_test_run(cfg, time.time() + 20, name, **how)
+            order.append(name)
+            time.sleep(0.1)
+            got.release()
+        t = threading.Thread(target=run)
+        t.start()
+        self.addCleanup(t.join)
+        return t
+
+    def until_in_line(self, cfg, names):
+        end = time.time() + 5
+        while [w.get("what") for w in slots.line(cfg)] != names and time.time() < end:
+            time.sleep(0.05)
+        self.assertEqual([w.get("what") for w in slots.line(cfg)], names)
+
+    def test_a_place_goes_to_who_waited_longest_and_first_to_accepted_work(self):
+        cfg, order = self.cfg(max_test_runs=1, machine_slots=9), []
+        held = self.take(cfg)
+        waiting = [self.waiter(cfg, order, "a")]
+        self.until_in_line(cfg, ["a"])
+        waiting.append(self.waiter(cfg, order, "b"))
+        self.until_in_line(cfg, ["a", "b"])
+        waiting.append(self.waiter(cfg, order, "back again", since=time.time() - 60))
+        waiting.append(self.waiter(cfg, order, "merge", accepted=True))
+        self.until_in_line(cfg, ["merge", "back again", "a", "b"])
+        held.release()
+        self.assertIsNone(slots.take_test_run(cfg, time.time(), "late"), "a newcomer does not jump the line")
+        for t in waiting:
+            t.join()
+        self.assertEqual(order, ["merge", "back again", "a", "b"])
+        self.assertEqual(slots.line(cfg), [])
+
+    def test_a_dead_waiter_or_one_without_a_machine_slot_holds_nobody_up(self):
+        cfg = self.cfg(max_test_runs=1, machine_slots=1)
+        folder = os.path.join(slots.slot_dir(cfg), slots.LINE)
+        os.makedirs(folder)
+        open(os.path.join(folder, "0-0000000001.000000-1-0"), "w").close()
+        held, order = slots.take(cfg, time.time()), []
+        t = self.waiter(cfg, order, "no slot")
+        time.sleep(0.7)
+        with mock.patch.dict(os.environ, {slots.ENV: held.path}):
+            got = self.take(cfg)
+        self.assertTrue(got)
+        self.assertEqual(os.listdir(folder), [])
+        got.release()
+        held.release()
+        t.join()
+
+    def test_a_long_wait_is_told_once_with_its_reason(self):
+        cfg, told = self.cfg(max_test_runs=1), []
+        held = self.take(cfg)
+        with mock.patch.object(slots, "TELL_AFTER", 0.1):
+            self.assertIsNone(slots.take_test_run(cfg, time.time() + 1.5, "t", on_wait=told.append))
+            held.release()
+            self.assertTrue(slots.take_test_run(cfg, time.time(), "t", on_wait=told.append))
+        self.assertEqual(told, ["every test place is taken"])
+
     def test_an_agents_own_test_leaves_the_place_but_not_for_a_waiting_fixer(self):
         cfg = self.cfg(machine_slots=1, max_test_runs=1)
         slot = slots.take(cfg, time.time())

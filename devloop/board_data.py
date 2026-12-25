@@ -533,6 +533,10 @@ def live_rows(cfg, snap, now=None):
         return best[1]
 
     waiters = {}
+    try:
+        line = slots.line(cfg)
+    except osx.OSFailure:
+        line = []
 
     owned = set()
     for _, r in running:
@@ -565,7 +569,7 @@ def live_rows(cfg, snap, now=None):
         elif kind == "issuer":
             if children(rec):
                 continue
-            row.update(state="running", text=LIVE_NO_AGENT)
+            row.update(state="running", text=live_line_text(line, rec) or LIVE_NO_AGENT)
         elif kind == "regression":
             stage = rec.get("stage")
             row.update(state="slot" if stage in ("slot", "machine") else "running",
@@ -599,6 +603,15 @@ def live_rows(cfg, snap, now=None):
     rows.sort(key=lambda r: (r["state"] == "ended", r["started"] is None, r["started"] or 0, r["name"]))
     live_queue(rows)
     return rows
+
+
+def live_line_text(line, rec):
+    """The position of the live record `rec`'s process in the line for a test place (slots.line), "" when it is not in it (#112)."""
+    pid = (rec.get("stamp") or {}).get("pid")
+    for k, st in enumerate(line, 1):
+        if pid is not None and st.get("pid") == pid:
+            return "等測試名額:第 %d 個(共 %d 個在等)" % (k, len(line))
+    return ""
 
 
 def live_machine_text(cfg):

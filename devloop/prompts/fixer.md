@@ -46,7 +46,7 @@ Fix by the tickets' current content, shown above: a merged ticket is frozen and 
 revised, so the fix makes the code do what each ticket says now. Commit source files only,
 never generated files (caches, build output); a generated file already committed by a ticket
 may be removed with `git rm --cached` and ignored. Run the failing tests with: {test_cmd}
-Run tests only with that command, never with another test runner or the project's own test scripts. When it prints machine busy it ran nothing: do not wait for it or retry it in a loop; go on, and name in your hand-in the checks that were not measured (machine busy).
+Run tests only with that command, never with another test runner or the project's own test scripts. When it prints machine busy it ran nothing: go on with your other work and give the same command again before you hand in, at most three times in all (it keeps its place in the line and waits up to 5 minutes); then name in your hand-in the checks that were not measured (machine busy).
 
 Make the tests that passed before and fail now pass again, by fixing the code. Fix with the
 least code - reuse what the branch or the project already has before writing new code, add no

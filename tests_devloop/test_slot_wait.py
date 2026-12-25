@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -155,6 +156,43 @@ class SlotWaitUnits(LoopCase):
         slot = iss.test_slot()
         self.addCleanup(slot.release)
         self.assertTrue(slot.held)
+
+    def test_a_long_wait_of_the_issuers_test_run_is_in_the_tickets_history(self):
+        import ticket_issuer
+        from core import slots
+        iss = object.__new__(ticket_issuer.Issuer)
+        iss.cfg, iss.id, iss.test_waited = self.cfg(machine_slots=1, max_test_runs=1, slot_wait_seconds=30), "7", 0.0
+        ticket = {"history": []}
+        iss.save = lambda mutate, what: mutate(ticket)
+        holder = slots.take_test_run(iss.cfg, time.time())
+        os.environ[slots.ENV] = "the agent's"
+        self.addCleanup(os.environ.pop, slots.ENV, None)
+        threading.Timer(1.5, holder.release).start()
+        with mock.patch.object(slots, "TELL_AFTER", 0.2):
+            iss.test_slot().release()
+        self.assertEqual([(h["event"], h.get("why")) for h in ticket["history"]],
+                         [("waiting to run tests", "every test place is taken"), ("test run started", None)])
+
+    def test_red_unit_tests_the_worker_could_not_run_make_the_round_free(self):
+        import types
+        import ticket_issuer
+        from core import slots, testrun
+        run = os.path.join(self.tmp, "worker-run")
+        os.makedirs(run)
+        iss = object.__new__(ticket_issuer.Issuer)
+        iss.ticket = lambda: {"round": 2}
+        iss.strict = lambda label, v: label
+        worker = types.SimpleNamespace(role="worker", round_no=2, run_dir=run)
+        red = testrun.Verdict(testrun.RED, None, [{"id": "test_web.A.test_b", "status": "fail"}], [])
+        for asked, round_no, free in ((None, 2, None), (["test_web"], 2, "agent_env"), (["test_other"], 2, None),
+                                      (["test_web"], 1, None)):
+            if asked:
+                with open(os.path.join(run, slots.NOT_RUN), "w") as fh:
+                    json.dump({"since": 1.0, "ids": asked}, fh)
+            iss._free, worker.round_no, iss.started_agents = None, round_no, [worker]
+            text = iss.unit_red("unit tests", red)
+            self.assertEqual(iss._free, free, (asked, round_no))
+            self.assertEqual("the round is free" in text, bool(free))
 
     def test_the_rehearsal_exits_1_naming_the_holder(self):
         import contextlib
