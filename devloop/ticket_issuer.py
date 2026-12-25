@@ -1753,7 +1753,9 @@ class Issuer:
                  % " ".join(v.ids(v.unfinished)[:10])) if v.unfinished else ""
         if v.kind == testrun.RED:
             text = "%s: %s" % (label, testrun.Outcome(testrun.RED, failures=v.red).summary())
-            return text + ("\n" + later if later else "")
+            log = getattr(v.out, "log_dir", None)
+            return text + ("\n" + later if later else "") + (
+                "\nfull output: " + os.path.join(log, "run.log") if log else "")
         if v.kind == testrun.NOT_FINISHED:
             self._free = "unfinished"
             seconds, limit = v.budget

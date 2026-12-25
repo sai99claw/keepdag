@@ -63,9 +63,22 @@ class Outcome:
             return "could not measure: " + self.detail
         lines = ["%d failing:" % len(self.failures)]
         for row in self.failures[:limit]:
-            lines.append("- %s %s %s" % (row.get("id"), row.get("exception") or "",
-                                         (row.get("excerpt") or "").strip().splitlines()[-1:] or ""))
+            why = reason(row)
+            lines.append("- %s%s" % (row.get("id"), ": " + why if why else ""))
         return "\n".join(lines)
+
+
+def reason(row, limit=300):
+    """Why a failing row failed, on one line (#113): the first lines of its message, or the last of its
+    excerpt, with the exception's name when they do not say it; "" when the row has none of them."""
+    def lines(key):
+        text = re.sub(r"\x1b\[[0-9;]*m", "", str(row.get(key) or ""))
+        return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
+    text = " | ".join(lines("message")[:3] or lines("excerpt")[-1:])
+    exc = str(row.get("exception") or "")
+    if exc and exc.split(".")[-1] not in text:
+        text = exc + ": " + text if text else exc
+    return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
 class Verdict:

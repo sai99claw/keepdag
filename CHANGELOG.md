@@ -9,6 +9,8 @@ All notable changes to KeepDAG are recorded here. The format follows
 
 ### Added
 
+- The feedback of a red test run says why each test failed (the first lines of its message) and where the full
+  output is; before, a row without an excerpt gave only its id (#113).
 - `devloop.max_test_runs` caps the test runs on the machine across projects, those inside an agent's
   slot included (null = one per 8 GiB of memory; applies when `machine_slots` is set). `run_tests.py`
   waits up to 300 s for a place before it says machine busy.

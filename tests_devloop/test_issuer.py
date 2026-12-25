@@ -5698,7 +5698,23 @@ class NoTestsIsRed(LoopCase):
         v.budget = (100, "x")
         text = iss.strict("verifier cases", v)
         self.assertIsNone(iss._free, text)
-        self.assertIn("1 failing", text)
+        self.assertEqual(text, "verifier cases: 1 failing:\n- test_x.T5AcceptanceFoo: loads no tests\n"
+                         "full output: %s" % os.path.join(out.log_dir, "run.log"))
+        self.assertTrue(os.path.exists(os.path.join(out.log_dir, "run.log")))
+
+    def test_the_summary_says_why_each_test_failed(self):
+        from core import testrun
+        for row, want in (
+                ({"message": "scroll was not in flight (top=166)", "exception": None}, ": scroll was not in flight (top=166)"),
+                ({"message": "AssertionError: 1 != 2", "exception": "AssertionError"}, ": AssertionError: 1 != 2"),
+                ({"message": "1 != 2", "exception": "AssertionError"}, ": AssertionError: 1 != 2"),
+                ({"message": "\x1b[31mTimeout 10000ms\x1b[39m\n\nCall log:\n  - waiting\n  - more"},
+                 ": Timeout 10000ms | Call log: | - waiting"),
+                ({"excerpt": "Traceback\nValueError: x\n"}, ": ValueError: x"),
+                ({"exception": "KeyError"}, ": KeyError"), ({}, ""),
+                ({"message": "x" * 400}, ": " + "x" * 297 + "...")):
+            out = testrun.Outcome(testrun.RED, failures=[dict(row, id="a.b")])
+            self.assertEqual(out.summary(), "1 failing:\n- a.b" + want)
 
     def test_only_a_cut_run_or_a_marked_row_is_not_finished(self):
         from core import testrun
