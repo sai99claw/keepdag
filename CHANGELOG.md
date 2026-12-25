@@ -14,6 +14,14 @@ All notable changes to KeepDAG are recorded here. The format follows
 - The tests run before a merge no longer include an older ticket's recorded case id that names a file its cases have
   left; the cases run under the id they have now (#114).
 - Reading a pool that has no remote no longer adds a line to its git reflog; on a busy pool that file grew to 180 MB.
+- `devloop.issuer_timeout_seconds` no longer stops a round whose agents are done: its tests and its merge run to
+  their end, each under its own limit; only a red result stops the ticket (#115).
+- A ticket whose tests had to run again because others merged first keeps the merge turn from the second time on, so
+  it cannot be overtaken again and again (#115).
+- `actl tickets wait` goes on after a failed read of the pool, and ends only when 15 minutes pass without a good
+  one (#116).
+- The fixer's prompt names an updated test's acceptance item by its number instead of repeating its text: with 28
+  tickets the list was 353 KB, which took the prompt over `devloop.prompt_max_bytes`; it is now 195 KB with the same content.
 - `devloop.max_test_runs` caps the test runs on the machine across projects, those inside an agent's
   slot included (null = one per 8 GiB of memory; applies when `machine_slots` is set). `run_tests.py`
   waits up to 300 s for a place before it says machine busy.

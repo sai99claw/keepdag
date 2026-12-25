@@ -483,6 +483,7 @@ def carried_rows(carried):
             for i, o in carried.items()]
 
 
+FINISH_ROOM = 24 * 3600   # s a finishing round (#115) has left: each run is held by its own limit instead
 ISSUER_LEFT = "the issuer's time left under devloop.issuer_timeout_seconds"   # a limit name
 AFFECTED_LIMIT = "devloop.affected_tests_seconds"                               # a limit name
 MAIN_POLL = 3          # seconds between looks at whether the target holds main (#109)
@@ -650,6 +651,7 @@ class Issuer:
             self._round_no, self._gates, self._unfinished, self._carried = r, {}, None, {}
             self._round_tested, self._round_runs = 0.0, 0
             self._gate_units = None
+            self._finishing = False
             self.live(t)
             feedback, costs = self.one_round(t, r)
             if feedback is None:
@@ -875,6 +877,7 @@ class Issuer:
 
         self.hard_block(g, t)
 
+        self._finishing = True     # #115: finished work is tested and merged, also past the issuer's time
         # D-148 item 5: the cases run first; a red run goes back to the worker with no reviewer run
         failed = self.run_cases(t)
         if failed:
@@ -1308,35 +1311,66 @@ class Issuer:
     def integrate(self, g, t):
         """Take in the latest target, re-test if it changed more than no-reverify paths, move the target.
         With devloop.aggressive_parallel the target must hold main first, also a main that moved while
-        the tests ran (wait_for_main, #109)."""
-        for _ in range(8):
-            self.wait_for_main()
-            old = self.repo.sha(self.target)
-            if not g.is_ancestor(old, "HEAD"):
+        the tests ran (wait_for_main, #109). The target moves only under its merge turn (#115), which a
+        ticket keeps while it tests a second time: else quicker tickets of the group could make one with
+        long tests repeat them every time it is done."""
+        turn, tested = None, False
+        try:
+            for _ in range(8):
+                if tested and turn is None:
+                    turn = self.merge_turn()
+                self.wait_for_main()
+                old = self.repo.sha(self.target)
+                if not g.is_ancestor(old, "HEAD"):
+                    self.owned(self.ticket())
+                    quiet = noreverify.brings_only(self.cfg, self.repo, g.sha("HEAD"), old)
+                    ok, why = g.merge(old)
+                    if not ok:
+                        self._free = "merge"
+                        return ("merging the latest %s into %s failed (%s) - another ticket of "
+                                "this group changed the same files; the next round starts on the "
+                                "latest %s and replays this ticket's own commits on it" % (
+                                    self.target, self.branch, why, self.target))
+                    if quiet:                   # #106: nothing the tests could see
+                        self.save(lambda x: event(x, "tests not run again", why="%s moved only in "
+                                                  "devloop.no_reverify_paths" % self.target), "tests not run again")
+                    failed = None if quiet else self.run_cases(t, advisory=False)
+                    if failed:
+                        return "after taking in %s: %s" % (self.target, failed)
+                    tested = tested or not quiet
+                if turn is None:
+                    turn = self.merge_turn()
                 self.owned(self.ticket())
-                quiet = noreverify.brings_only(self.cfg, self.repo, g.sha("HEAD"), old)
-                ok, why = g.merge(old)
-                if not ok:
-                    self._free = "merge"
-                    return ("merging the latest %s into %s failed (%s) - another ticket of "
-                            "this group changed the same files; the next round starts on the "
-                            "latest %s and replays this ticket's own commits on it" % (
-                                self.target, self.branch, why, self.target))
-                if quiet:                   # #106: nothing the tests could see
-                    self.save(lambda x: event(x, "tests not run again", why="%s moved only in "
-                                              "devloop.no_reverify_paths" % self.target), "tests not run again")
-                failed = None if quiet else self.run_cases(t, advisory=False)
-                if failed:
-                    return "after taking in %s: %s" % (self.target, failed)
-            self.owned(self.ticket())
-            if self.lacks_main():
-                continue
-            head = g.sha("HEAD")
-            if self.repo.move_ref(self.target, head, old):
-                self._integrated = head
-                return None
-            time.sleep(1)
-        return "%s kept moving while merging; try again" % self.target
+                if self.lacks_main():
+                    continue
+                head = g.sha("HEAD")
+                if self.repo.move_ref(self.target, head, old):
+                    self._integrated = head
+                    return None
+                time.sleep(1)
+            return "%s kept moving while merging; try again" % self.target
+        finally:
+            if turn is not None:
+                os.close(turn)
+
+    def merge_turn(self):
+        """The target's merge turn (ticketlock.take_merge_turn's fd), waited for at most
+        devloop.slot_wait_seconds; the wait does not use up the issuer's time. None when it did not
+        come: the ticket goes on without it, and moves the target only if nobody else did."""
+        began, told = time.time(), False
+        until = slots.wait_deadline(self.cfg, began)
+        try:
+            while True:
+                fd = ticketlock.take_merge_turn(self.cfg, self.target)
+                if fd is not None or (until is not None and time.time() >= until):
+                    return fd
+                if not told:
+                    told = True
+                    self.save(lambda x: event(x, "waits for its merge turn", why="another ticket is merging into "
+                                              "%s and tests what it took in" % self.target), "waits for its merge turn")
+                time.sleep(MAIN_POLL)
+        finally:
+            self.test_waited += time.time() - began
 
     def lacks_main(self):
         """main's sha when groups run in parallel and the target does not hold it (an earlier group
@@ -1511,10 +1545,13 @@ class Issuer:
                 failed = self.unit_run(units)
                 if failed:
                     return failed
-            if not advisory:
-                self.save(lambda x: event(x, "affected and selected tests not run again",
-                                          why="another ticket moved the target; left to the group regression"),
-                          "affected and selected tests not run again")
+            over = time.time() >= self.own_deadline
+            if not advisory or over:
+                self.save(lambda x: event(x, "affected and selected tests not run%s" % (" again" if not advisory else ""),
+                                          why="%s; left to the group regression" % (
+                                              "another ticket moved the target" if not advisory else
+                                              "the issuer's time (devloop.issuer_timeout_seconds) is over")),
+                          "affected and selected tests not run")
                 return None
             touched = self.affected_ids(ids, units)
             if touched:
@@ -1560,13 +1597,14 @@ class Issuer:
                 return None
         return self.memo(("text", path), read)
 
-    def budget(self, cap=None, limit=None, least=RUN_MIN):
+    def budget(self, cap=None, limit=None, least=RUN_MIN, advisory=False):
         """(seconds, limit name) a pre-merge test run may take (#59): `cap` (named `limit`; none =
         no cap of its own), or less when the issuer has less time left than that plus MERGE_MARGIN
         (at most a quarter of devloop.issuer_timeout_seconds) for the merge; seconds None when that
-        is under `least` (RUN_MIN; the cases and unit tests, which must run, take 1)."""
+        is under `least` (RUN_MIN; the cases and unit tests, which must run, take 1). A finishing
+        round (#115) holds only an `advisory` run to the issuer's time left."""
         margin = min(MERGE_MARGIN, self.cfg.issuer_timeout_seconds / 4.0)
-        room = self.deadline - time.time() - margin
+        room = (self.own_deadline if advisory else self.deadline) - time.time() - margin
         if cap is not None and cap <= room:
             return int(cap), limit
         return (int(room) if room >= least else None), ISSUER_LEFT
@@ -1591,7 +1629,7 @@ class Issuer:
             verdict.budget, verdict.gate = (None, limit), kind
             self.note_gate(kind, ids, todo, carried, verdict, [])
             return verdict
-        seconds, limit = self.budget(cap, limit, least)
+        seconds, limit = self.budget(cap, limit, least, advisory=kind in ADVISORY_RUNS and tree is None)
         if kind in MUST_RUN and seconds is None:      # budget() gives None under `least`
             raise Stuck("timeout", "no time left for the %s run before merging: under %d s of "
                         "devloop.issuer_timeout_seconds (%d s) is left after the %d s kept for the merge"
@@ -2532,8 +2570,19 @@ class Issuer:
             self.save(lambda t: (t.pop("waiting", None), event(t, "quota wait over")),
                       "quota wait over")
 
+    _finishing = False     # this round's agents handed in and its gates began (_round)
+
     @property
     def deadline(self):
+        """own_deadline; in a finishing round (#115: the agents handed in, only the gates, the
+        reviewer and the merge are left) at least FINISH_ROOM away, so each of those runs has its own
+        limit (tests.timeout_seconds, devloop.agent_timeout_seconds) and nothing stops work that is
+        done. A round that ends red stops at the next round's first check_time."""
+        own = self.own_deadline
+        return max(own, time.time() + FINISH_ROOM) if self._finishing else own
+
+    @property
+    def own_deadline(self):
         """The deadline set (started + issuer_timeout_seconds) plus every second this issuer's
         agents and test runs spent waiting for a machine slot, its agents waiting for a quota reset
         or a parked command, and its test runs in rounds that ended free 'unfinished' under a test

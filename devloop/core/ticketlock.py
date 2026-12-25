@@ -15,6 +15,9 @@ the fixer holds it from its start until it exits and refuses to run while anothe
 controller treats a held lock as a live fixer of that group whatever the group's job stamp says,
 and starts no fixer for the group while it is held.
 
+The merge turn of an integration branch (#115) uses the same kind of lock on
+<worktrees>/locks/merge-<branch>.lock: only the issuer that holds it moves the branch to its ticket.
+
 take and take_keeper try for about a second (TRIES tenths) before they give up: the controller's
 held() probe holds the lock for a moment, and a process starting right then must not take that for
 a live holder (U2). held() and the other probes try once.
@@ -107,3 +110,8 @@ def fixer_held(cfg, gid):
     """True when a fixer of group gid holds its lock (taken for a moment when free, so never call
     it while this process is about to start that group's fixer and the fixer may already run)."""
     return _held(take_fixer(cfg, gid))
+
+
+def take_merge_turn(cfg, branch):
+    """The merge turn of integration branch `branch` (one try): its fd, or None when another ticket has it."""
+    return _take(os.path.join(cfg.worktree_root, "locks", "merge-%s.lock" % branch.replace("/", "-")), "merge turn")

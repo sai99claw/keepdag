@@ -404,7 +404,13 @@ def cmd_inbox(pool, args):
     return 0
 
 
+WAIT_UNREADABLE = 900    # #116: `wait` ends once the pool could not be read for this many seconds in a row
+
+
 def cmd_wait(pool, args, poll):
+    """Print the first new page (of --kind) and return 0, or 1 after --timeout. A read of the pool
+    that fails inside the loop (one slow `git fetch`) is no news: one stderr line, read again at the
+    next poll; it ends the wait only after WAIT_UNREADABLE seconds without one good read (#116)."""
     kinds = None
     if args.kind is not None:
         kinds = {k.strip() for k in args.kind.split(",") if k.strip()}
@@ -417,13 +423,24 @@ def cmd_wait(pool, args, poll):
         raise osx.OSFailure("--timeout must be greater than 0")
     seen = set(pool.snapshot().inbox)
     end = None if args.timeout is None else time.monotonic() + args.timeout
+    good, failing = time.monotonic(), False
     while True:
         left = None if end is None else end - time.monotonic()
         if left is not None and left <= 0:
             print("wait: no new page after %gs" % args.timeout)
             return 1
         time.sleep(poll if left is None else max(0.0, min(poll, left)))
-        inbox = pool.snapshot().inbox
+        try:
+            inbox = pool.snapshot().inbox
+        except osx.OSFailure as exc:
+            since = time.monotonic() - good
+            if since >= WAIT_UNREADABLE:
+                raise osx.OSFailure("wait: the pool could not be read for %d s: %s" % (since, exc))
+            if not failing:
+                print("wait: the pool could not be read, trying again: %s" % exc, file=sys.stderr, flush=True)
+            failing = True
+            continue
+        good, failing = time.monotonic(), False
         rows = [(k, v) for k, v in sorted(inbox.items())   # its own questions (asked_by main) do not wake the main session
                 if k not in seen and not v.get("acked") and v.get("asked_by") != pages.MAIN
                 and (kinds is None or v.get("kind") in kinds)]

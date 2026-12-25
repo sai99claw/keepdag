@@ -5792,23 +5792,42 @@ class GateBudgetsAndUnfinished(LoopCase):
         self.assertTrue(log.split(), "no round 1 feedback")
         return json.loads(git(self.pool_path, "show", "%s:tickets/1.json" % log.split()[0]))
 
-    def test_a_slow_case_run_keeps_the_merge_margin_and_is_not_red(self):
-        self.config(issuer_timeout_seconds=24)
-        self.env["FAKE_CASE_SLEEP"] = "60"
-        self.add(1)
-        began = time.time()
+    def test_a_green_case_run_past_the_issuers_time_merges_in_its_round(self):
+        # #115: the agents are done, so the time limit no longer cuts the gates or stops the merge
+        self.existing('# about "Total amount"\n')
+        self.config(issuer_timeout_seconds=20)
+        self.env["FAKE_CASE_SLEEP"] = "25"
+        t = self.run_pad()
+        self.assertEqual((t["state"], t["round"]), ("landed", 1), t["history"])
+        self.assertGreater(self.limits("cases")[0], 25)
+        why = [h["why"] for h in t["history"] if h["event"] == "affected and selected tests not run"]
+        self.assertEqual(why, ["the issuer's time (devloop.issuer_timeout_seconds) is over; left to the "
+                               "group regression"], t["history"])
+        self.assertEqual(self.pages("decision"), [])
+
+    def test_a_red_unit_run_past_the_issuers_time_stops_the_ticket(self):
+        self.config(issuer_timeout_seconds=20)
+        self.add(1, needs_verifier=False)
+        self.env["FAKE_WORKER_FILES"] = json.dumps({"tests/test_unit_1.py": "# sleeps 25\n# FAIL\n"})
+        self.plan(worker={"1": ["write_files"] * 3})
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertLess(time.time() - began, 80)
-        old = self.first_feedback()
-        fb = old["feedback"][-1]
-        self.assertIn("did not finish", fb)
-        self.assertNotIn("failing", fb)
-        self.assertEqual(old["round_log"][-1]["free"], "unfinished", old["round_log"])
-        self.assertLessEqual(self.limits("cases")[0], 24 - 6)
+        t = self.snap().ticket("1")
+        self.assertEqual((t["state"], t["stuck"]["reason"]), ("stuck", "timeout"), t["history"])
+        self.assertLessEqual(len([h for h in t["history"] if h["event"] == "round start"]), 2)
+        self.assertIn("failing", self.first_feedback()["feedback"][-1])
 
-    def test_a_slow_unit_run_keeps_the_merge_margin_and_is_not_red(self):
-        self.config(issuer_timeout_seconds=24)
+    def pages(self, kind):
+        return [k for k, v in self.snap().inbox.items() if v.get("kind") == kind]
+
+    def test_a_unit_run_cut_by_its_own_test_limit_is_not_red(self):
+        path = os.path.join(self.proj, "board", "config.json")
+        with open(path) as fh:
+            cfg = json.load(fh)
+        cfg["tests"]["timeout_seconds"] = {"run": 5}
+        with open(path, "w") as fh:
+            json.dump(cfg, fh)
+        git(self.proj, "commit", "-qam", "a 5 s test limit")
         self.add(1, needs_verifier=False)
         self.env["FAKE_WORKER_FILES"] = json.dumps({"tests/test_unit_1.py": "# sleeps 60\n"})
         self.plan(worker={"1": ["write_files"] * 3})
@@ -5820,7 +5839,6 @@ class GateBudgetsAndUnfinished(LoopCase):
         self.assertIn("did not finish", fb)
         self.assertNotIn("failing", fb)
         self.assertEqual(old["round_log"][-1]["free"], "unfinished", old["round_log"])
-        self.assertLessEqual(self.limits("ids")[0], 24 - 6)
 
     def test_a_unit_row_that_only_says_it_did_not_run_is_red(self):
         # D-126 re-review item 1: the run finished in time and the adapter did not mark the row

@@ -1,17 +1,21 @@
 """#238 (GitHub issue #92): the main session's questions are inbox pages that block nothing and close
 only when answered; every page ack records who answered what (answer {action, why, by})."""
 
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from loop_harness import LOOP, LoopCase, git, own_origin  # noqa: E402
 from core import osx, pages  # noqa: E402
 from core import pool as pool_mod  # noqa: E402
+from core.gitx import GitError  # noqa: E402
 
 PREFIX = "main session asks: "
 FP = "ab" * 32
@@ -499,6 +503,50 @@ class AskBoard(LoopCase):
         self.assertIn("u@x", [e.get("by") for e in t["history"]])
         self.assertFalse([e for e in t["history"] if "by main" in e.get("event", "")])
         self.assertEqual(self.snap().inbox["p1"]["answer"], {"action": "retry", "why": "", "by": "u@x"})
+
+
+class WaitReadsAgain(unittest.TestCase):
+    """#116: one failed read of the pool does not end `tickets wait`."""
+
+    def wait(self, reads, unreadable=900, timeout=None):
+        import tickets
+        rows = iter(reads)
+
+        def snapshot():
+            row = next(rows)
+            if isinstance(row, Exception):
+                raise row
+            return mock.Mock(inbox=row)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(tickets, "WAIT_UNREADABLE", unreadable), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = tickets.cmd_wait(mock.Mock(snapshot=snapshot), mock.Mock(kind="idle", timeout=timeout), 0.01)
+            except osx.OSFailure as exc:
+                rc = str(exc)
+        return rc, out.getvalue(), err.getvalue()
+
+    PAGE = {"kind": "idle", "ref": "run", "text": "the new page", "at": "2026-12-26T00:00:00Z"}
+
+    def test_a_page_that_comes_after_failed_reads_is_printed(self):
+        slow = GitError("git fetch -q origin failed in /p: rc -9")
+        rc, out, err = self.wait([{}, slow, slow, {"p1": self.PAGE}])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("the new page", out)
+        self.assertEqual(err.count("could not be read"), 1, err)
+
+    def test_reads_that_keep_failing_end_the_wait_and_say_why(self):
+        rc, out, _ = self.wait([{}, osx.OSFailure("rc -9"), osx.OSFailure("no such remote")], unreadable=0)
+        self.assertRegex(str(rc), r"could not be read for \d+ s: rc -9")
+        self.assertEqual(out, "")
+
+    def test_the_timeout_ends_it_while_reads_fail(self):
+        rc, out, _ = self.wait([{}] + [osx.OSFailure("rc -9")] * 1000, timeout=0.05)
+        self.assertEqual(rc, 1)
+        self.assertIn("no new page", out)
+
+    def test_a_failure_of_the_first_read_ends_at_once(self):
+        self.assertEqual(self.wait([osx.OSFailure("not a pool")])[0], "not a pool")
 
 
 if __name__ == "__main__":

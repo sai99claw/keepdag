@@ -349,6 +349,22 @@ def group_members(snap, group):
     return members
 
 
+def prompt_members(members):
+    """`members` (group_members) as the fixer's prompt shows them: an `updates_tests` entry whose
+    acceptance is one of the ticket's own items, word for word, names it by number (`acceptance_item`,
+    from 1) instead of repeating it. A large group's prompt was mostly those copies (D-175)."""
+    rows = []
+    for m in members:
+        items, updates = m.get("acceptance") or [], []
+        for e in m.get("updates_tests") or []:
+            if isinstance(e, dict) and e.get("acceptance") in items:
+                e = dict(e, acceptance_item=items.index(e["acceptance"]) + 1)
+                del e["acceptance"]
+            updates.append(e)
+        rows.append(dict(m, updates_tests=updates))
+    return rows
+
+
 def merge_before_start(cfg, pool, gid, main_sha, live=None):
     """#75: merge main_sha into the integration branch of open group `gid` before its tickets start
     (the merge step, merge_main, labelled "start": no round is marked or counted). Returns 0 when
@@ -430,7 +446,7 @@ def fix(cfg, pool, gid, report, live=None, rnd=None, report_path=None, guard=Non
         "report_source": report_source(report_path, report),
         "ruling": ruling_section(group),
         "test_grants": grants_section(group),
-        "tickets_json": json.dumps(members, indent=2, ensure_ascii=False),
+        "tickets_json": json.dumps(prompt_members(members), indent=2, ensure_ascii=False),
         "diffstat": g.out("diff", "--stat", "%s...HEAD" % main) or "(none)",
         "result_path": os.path.join(run_dir, "result.json"),
         "test_cmd": "python3 %s <ids>" % os.path.join(LOOP, "run_tests.py"),

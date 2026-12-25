@@ -1520,6 +1520,11 @@ Each limit, its key and its default:
   because a test limit (not the issuer's own time left) cut its case or unit run do not count
   against it either (#78): a limit too small for the selection does not starve the next worker;
   such rounds are bounded by the round cap and `devloop.max_unfinished_rounds`.
+  Once a round's agents have handed in and its gates began, the limit no longer cuts anything
+  (#115): the cases, the unit tests, the reviewer and the merge run to their end, each under its own
+  limit, and the ticket merges. With the time over, the affected and selected runs are left out (one
+  `affected and selected tests not run` event) and the group regression covers them. A round that ends
+  red stops the ticket (`timeout`) at the start of the next one.
 - `tests.timeout_seconds.<command>` (testiface's defaults: preflight 60, quick 600, select 60,
   run 1800, full 3600, regression 2700): one test command; a caller's smaller `KEEPDAG_TEST_TIMEOUT`
   wins.
@@ -2329,6 +2334,11 @@ Platform notes:
 - When another ticket moved the target while these ran, the ticket takes the new target in and runs the
   cases and the unit tests again. The affected and selected runs are not repeated in that round: one
   `affected and selected tests not run again` event leaves them to the group regression (D-164).
+- A ticket moves the group's branch only while it holds that branch's merge turn
+  (`<worktrees>/locks/merge-<branch>.lock`, #115). It takes the turn right before the merge, and keeps it
+  while it tests again a second time, so quicker tickets cannot make one with long tests start over each
+  time it is done. The others wait (one `waits for its merge turn` event, at most
+  `devloop.slot_wait_seconds`, not counted against the issuer's time).
 - devloop calls only `tests.preflight`, the optional `tests.quick`, `tests.run`, `tests.full` and,
   for the worker's unit tests before merging, `tests.select` and the optional `tests.loadable` (it does not use `regression`). `full` is the regression and must run every layer the
   project has (unit tests, a separate verification layer, every browser engine). `tests.quick`, when

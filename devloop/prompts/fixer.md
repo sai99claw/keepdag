@@ -25,6 +25,9 @@ merged it into this branch (a merger resolved any conflict, and its merge was ch
 {tickets_json}
 ```
 
+In `updates_tests`, `acceptance_item` is the number (from 1) of the ticket's own `acceptance` item
+that redefines the test.
+
 What the branch changes compared with {main}:
 
 {diffstat}

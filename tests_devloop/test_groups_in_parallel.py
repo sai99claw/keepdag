@@ -401,6 +401,50 @@ class MergeBeforeStart(Dispatch):
         self.assertIn("int/g2 still lacks main " + main[:12], stop.exception.text)
         self.assertFalse(self.carries(iss.branch, "int/g2"))
 
+    def test_a_ticket_that_tests_again_a_second_time_keeps_the_merge_turn(self):
+        """#115: other tickets of the group merged each time its long tests were done."""
+        from core import ticketlock
+        from core.gitx import Git
+        self.config(aggressive_parallel=False)
+        self.moved(state="running")
+        iss, turns = self.issuer(), []
+
+        def other_merges():
+            fd = ticketlock.take_merge_turn(iss.cfg, "int/g2")
+            turns.append(fd is not None)
+            if fd is not None:
+                name = "other_%d" % len(turns)
+                git(self.proj, "worktree", "add", "-q", "--detach", os.path.join(self.tmp, name), "int/g2")
+                with open(os.path.join(self.tmp, name, name + ".txt"), "w") as fh:
+                    fh.write(name)
+                git(os.path.join(self.tmp, name), "add", "-A")
+                git(os.path.join(self.tmp, name), "commit", "-q", "-m", name)
+                git(self.proj, "update-ref", "refs/heads/int/g2", git(os.path.join(self.tmp, name), "rev-parse", "HEAD"))
+                os.close(fd)
+        other_merges()
+        with mock.patch.object(iss, "run_cases", lambda t, advisory=True: other_merges()):
+            self.assertIsNone(iss.integrate(Git(iss.wt), iss.ticket()))
+        self.assertEqual(turns, [True, True, False], "the third would have made it test a third time")
+        self.assertTrue(self.carries(iss.branch, "int/g2"))
+        fd = ticketlock.take_merge_turn(iss.cfg, "int/g2")
+        self.assertIsNotNone(fd, "given back after the merge")
+        os.close(fd)
+
+    def test_a_merge_turn_that_does_not_come_is_not_waited_for_for_ever(self):
+        import ticket_issuer
+        from core import ticketlock
+        from core.gitx import Git
+        self.config(aggressive_parallel=False, slot_wait_seconds=1)
+        self.moved(state="running")
+        iss = self.issuer()
+        fd = ticketlock.take_merge_turn(iss.cfg, "int/g2")
+        self.addCleanup(os.close, fd)
+        with mock.patch.object(ticket_issuer, "MAIN_POLL", 0.2):
+            self.assertIsNone(iss.integrate(Git(iss.wt), iss.ticket()))
+        self.assertTrue(self.carries(iss.branch, "int/g2"))
+        self.assertGreaterEqual(iss.test_waited, 1)
+        self.assertEqual([h["event"] for h in self.snap().ticket("2")["history"]].count("waits for its merge turn"), 1)
+
     def test_off_a_running_ticket_does_not_wait_for_main(self):
         from core.gitx import Git
         self.config(aggressive_parallel=False)

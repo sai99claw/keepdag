@@ -44,6 +44,18 @@ class VerifierUpdateGrants(unittest.TestCase):
         self.assertEqual([e["path"] for e in members[0]["updates_tests"]],
                          ["tests/test_opened.py", "tests/test_found.py::OldTest"])
 
+    def test_the_prompt_names_a_tickets_own_item_by_number(self):
+        import auto_fixer
+        own = {"path": "tests/a.py", "acceptance": ITEM, "old": "a"}
+        other = {"path": "tests/b.py", "acceptance": ITEM + " and more", "old": "b"}
+        members = [{"id": "1", "acceptance": ["first", ITEM], "updates_tests": [own, other]},
+                   {"id": "2", "acceptance": None, "updates_tests": []}]
+        before = json.dumps(members)
+        rows = auto_fixer.prompt_members(members)
+        self.assertEqual(rows[0]["updates_tests"], [{"path": "tests/a.py", "acceptance_item": 2, "old": "a"}, other])
+        self.assertEqual(rows[1], members[1])
+        self.assertEqual(json.dumps(members), before, "the audit of the round reads the full entries")
+
 
 class CaseGrantUnits(GitIsolatedCase):
     """Q1 (A.0): auto_fixer.audit_round grants a rewrite of a case of a ticket that is not a member
