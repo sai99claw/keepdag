@@ -1381,7 +1381,9 @@ class T142Acceptance(LoopCase):
         times = os.path.join(self.tmp, "release-times.txt")
         self.env["FAKE_INTERVALS"] = intervals
         now = "python3 -c 'import time; print(time.time())' >> %s" % times
-        self.config(release='if [ "$DEVLOOP_GROUP" = g1 ]; then %s; sleep 8; %s; fi' % (now, now))
+        # g1's release lasts until worker 2 ran, at most 120 s: a fixed length is too short on a loaded machine
+        until = 'for i in $(seq 240); do grep -qs "^agent worker 2 " %s && break; sleep 0.5; done' % intervals
+        self.config(release='if [ "$DEVLOOP_GROUP" = g1 ]; then %s; %s; %s; fi' % (now, until, now))
         self.add(1)
         self.add(2, deps=["1"], verify="alone")
         res = self.controller()

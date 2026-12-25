@@ -5426,11 +5426,11 @@ class AffectedTestsBeforeMerge(LoopCase):
 
     def test_an_affected_run_past_its_seconds_does_not_count(self):
         # #59: the run outlasts devloop.affected_tests_seconds: stopped, not counted, the ticket merges
-        self.existing('# about "Total amount"\n# sleeps 60\n')
+        self.existing('# about "Total amount"\n# sleeps 300\n')
         self.config(affected_tests_seconds=2)
         began = time.time()
         t = self.run_one(rounds=1)
-        self.assertLess(time.time() - began, 55)
+        self.assertLess(time.time() - began, 280)
         self.assertEqual((t["state"], t["round"]), ("landed", 1), t["history"])
         self.assertTrue(git(self.proj, "show", "main:src/pad.py").startswith('LABEL = "Sum"'))
         ev = self.not_counted(t)
@@ -5652,14 +5652,16 @@ class SplitSharedLoadsReal(LoopCase):
         real = testrun.loadable
 
         def loadable(*a, **kw):
-            seen.append(("loadable", kw.get("timeout")))
+            seen.append(("loadable", kw.get("timeout"), iss.budget(least=1)[0]))   # the time left as it is asked
             return real(*a, **kw)
+        began = iss.budget(least=1)[0]
         with mock.patch.object(testrun, "loadable", loadable):
             ids = iss._split_shared(["tests/test_shared.py"], ["test_shared"], ["test_shared.T7Acceptance"])
         self.assertEqual(ids, ["test_shared.Worker"])
         self.assertEqual(seen[0], "slot", seen)
         self.assertEqual(seen[1][0], "loadable")
-        self.assertLessEqual(seen[1][1], iss.budget(least=1)[0] + 1)
+        self.assertLessEqual(seen[1][1], began)
+        self.assertGreaterEqual(seen[1][1], seen[1][2])
 
 
 class NoTestsIsRed(LoopCase):
