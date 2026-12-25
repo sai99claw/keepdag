@@ -1174,3 +1174,9 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 換版後看：票的歷史裡 `affected tests red on the base too` 應該變少。還有的話，看是不是 id 沒寫出檔案的那一種。
 - `loadable` 只有 unittest 轉接器內建;其他專案要自己在設定裡給，沒給就交給 `select`。
 - 還沒處理的同 D-170、D-171 兩節。
+
+## 2026-12-26 D-174、D-175:時限、合併順位、#116、提示大小(直接改)
+- 換版後看三件事：票的歷史有沒有 `waits for its merge turn`，等多久;有沒有 `affected and selected tests not run`(時限過了仍做完的票);修正代理還會不會因提示過大而沒啟動。
+- 修正代理的提示仍會隨票數變大。28 張票是 244 KB;群組再大一點就可能又超過預設上限。那時要考慮只放跟紅燈有關的票，其餘寫進檔案。
+- 規劃 session 的分支也改了 `core/pool.py` 與 `ticket_issuer.py`，合併時留意 `_sync_locked`、`integrate`、`budget`、`deadline`。
+- 還沒處理：發版 rc 1 時的同步開票(`release_fix`，少見)、#103(沒有重現)、Linux 上 3 條 CI 紅燈、SSD 寫入量的比較、看板裝成系統服務(等外接碟授權)、15 個舊工作資料夾(有未合併或未提交的內容)。
