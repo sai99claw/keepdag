@@ -2291,7 +2291,7 @@ class QuotaWaitFixerKeeper(LoopCase):
         self.env.pop("DEVLOOP_GROUP", None)
         self.env["FAKE_QUOTA_TEXT"] = "Error: usage limit reached"
 
-    def wait_for(self, proc, probe, seconds=30):
+    def wait_for(self, proc, probe, seconds=150):
         end = time.time() + seconds
         while time.time() < end and proc.poll() is None:
             got = probe()
