@@ -1892,10 +1892,10 @@ class Issuer:
                       "unit tests not run")
         return ids
 
-    def loadable(self, paths):
+    def loadable(self, paths, instead="the AST guess is used"):
         """testrun.loadable of `paths`, asked in the test slot (it imports the worker's modules) and
         within the unit gate's budget; {} when no time is left. An answer that is no list of ids is
-        no answer for its file (the AST guess is used); an answer refused (testrun.loadable's
+        no answer for its file (`instead` says what is done then); an answer refused (testrun.loadable's
         problems) leaves one `loadable answer ignored` event."""
         take = getattr(self, "_take", None)
         if take is not None:
@@ -1908,7 +1908,7 @@ class Issuer:
         loads = testrun.loadable(self.cfg, self.wt, paths, timeout=seconds, problems=problems)
         if problems:
             self.save(lambda x: event(x, "loadable answer ignored", paths=list(paths)[:10],
-                                      why="; ".join(problems)[:500] + "; the AST guess is used"),
+                                      why="; ".join(problems)[:500] + "; " + instead),
                       "loadable answer ignored")
         return loads
 
@@ -2147,13 +2147,21 @@ class Issuer:
         cases (T<n>Acceptance) are in `paths`, and the paths that gave some. The project's `select`
         maps a changed test file to the tests guarding it, which need not be the file's own cases
         (a downstream pool maps verify/*.py to its guard modules), so an old case naming what this ticket
-        changed would not run before the merge (T-c)."""
+        changed would not run before the merge (T-c). A recorded id of another file is not used: the
+        cases were moved since and it may not load (#114); the ids the file's cases have now, as the test
+        interface's `loadable` answers, take its place, or the file is left to `select`."""
         snap = self.pool.snapshot()
         ids, covered = [], []
         for path in paths:
             for n in sorted(set(CASE_RE.findall(self.text(path) or "")), key=int):
                 t = snap.ticket(n) if n != self.id else None
-                mine = [i for i in ((t or {}).get("cases") or {}).get("run") or [] if i not in ids]
+                run = ((t or {}).get("cases") or {}).get("run") or []
+                mine = [i for i in run if not testrun.of_other_file(i, path)]
+                if run and not mine:
+                    loads = self.memo(("loadable", path), lambda p=path: self.loadable(
+                        [p], instead="the file is left to select"))
+                    mine = [i for i in loads.get(path) or [] if testrun.is_case_id(i, n)]
+                mine = [i for i in mine if i not in ids]
                 ids += mine
                 if mine and path not in covered:
                     covered.append(path)

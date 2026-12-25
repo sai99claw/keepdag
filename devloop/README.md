@@ -2296,7 +2296,9 @@ Platform notes:
   the selected ids at 200 or fewer, are mapped and run as the unit tests are (one `affected tests`
   event); a file that holds another ticket's acceptance cases (`T<n>Acceptance`) also runs that
   ticket's recorded case ids (`cases.run`), since `select` may map a case file only to the tests
-  guarding it (T-c), within `devloop.affected_tests_seconds`. The run is advisory (#59): only an id that ran
+  guarding it (T-c); a recorded id of another file (the cases were moved since) gives way to the ids
+  `loadable` finds for them in this file, else the file is left to `select` (#114). All this is within
+  `devloop.affected_tests_seconds`. The run is advisory (#59): only an id that ran
   and failed can count. Ids whose failing row only says the test did not run or did not finish
   (as `classify` above: `finished: false`, or with no exception a message starting `did not run`,
   `did not finish`, `timed out`, `timeout`, `killed`, `stalled`, `stopped`, ...), and every id of a

@@ -5711,10 +5711,14 @@ class NoTestsIsRed(LoopCase):
                 ({"message": "AssertionError: 1 != 2", "exception": "AssertionError"}, ": AssertionError: 1 != 2"),
                 ({"message": "1 != 2", "exception": "AssertionError"}, ": AssertionError: 1 != 2"),
                 ({"message": "\x1b[31mTimeout 10000ms\x1b[39m\n\nCall log:\n  - waiting\n  - more"},
-                 ": Timeout 10000ms | Call log: | - waiting"),
+                 ": Timeout 10000ms | Call log: | - waiting | - more"),
+                ({"message": "Lists differ: ['a.py:4'] != []\n\nFirst list contains 1 additional elements.\n"
+                             "First extra element 0:\n'a.py:4'\n\n- ['a.py:4']\n+ [] : raw sql outside the store"},
+                 ": Lists differ: ['a.py:4'] != [] | First list contains 1 additional elements. | "
+                 "First extra element 0: | + [] : raw sql outside the store"),
                 ({"excerpt": "Traceback\nValueError: x\n"}, ": ValueError: x"),
                 ({"exception": "KeyError"}, ": KeyError"), ({}, ""),
-                ({"message": "x" * 400}, ": " + "x" * 297 + "...")):
+                ({"message": "x" * 400 + "y" * 150}, ": " + "x" * 145 + " ... " + "y" * 150)):
             out = testrun.Outcome(testrun.RED, failures=[dict(row, id="a.b")])
             self.assertEqual(out.summary(), "1 failing:\n- a.b" + want)
 
@@ -5941,6 +5945,50 @@ class AffectedLandedCaseFiles(LoopCase):
         self.assertEqual(self.runs()[:2], [["test_guard", "test_ticket_9"], ["test_ticket_9"]])
         events = [h for h in t["history"] if h["event"] == "affected tests"]
         self.assertEqual(events[0]["ids"], ["test_guard", "test_ticket_9"], t["history"])
+
+    def moved(self, loadable):
+        """#9's cases were recorded under a module they have left since (#114); (ids, covered paths, events)."""
+        self.pool.update(lambda tx: tx.put_ticket(dict(tx.data.tickets["9"], cases={
+            "branch": "t/9-cases", "run": ["test_old.T9Acceptance"]})), "test: #9's old case id")
+        path = os.path.join(self.proj, "board", "config.json")
+        with open(path) as fh:
+            cfg = json.load(fh)
+        script = os.path.join(self.tmp, "loadable.py")
+        with open(script, "w") as fh:
+            fh.write(loadable)
+        cfg["tests"]["loadable"] = "python3 %s" % script
+        with open(path, "w") as fh:
+            json.dump(cfg, fh)
+        import ticket_issuer
+        from core.config import Config
+        iss = ticket_issuer.Issuer.__new__(ticket_issuer.Issuer)
+        iss.cfg, iss.wt, iss.id, iss.pool = Config(self.proj), self.proj, "1", self.pool
+        iss.started_agents, iss.test_waited, iss.deadline = [], 0.0, time.time() + 600
+        saved = []
+        iss.save = lambda mutate, message: saved.append(mutate({"history": []})["history"][0])
+        return iss.landed_case_ids(["tests/test_ticket_9.py"]) + (saved,)
+
+    def test_a_moved_case_runs_under_the_id_it_has_now(self):
+        ids, covered, saved = self.moved(
+            "import json\nprint(json.dumps({'tests/test_ticket_9.py': "
+            "['test_ticket_9.T9Acceptance', 'test_ticket_9.Helper', 'test_ticket_9.T8Acceptance']}))\n")
+        self.assertEqual((ids, covered, saved), (["test_ticket_9.T9Acceptance"], ["tests/test_ticket_9.py"], []))
+
+    def test_a_moved_case_nobody_can_name_is_left_to_select(self):
+        self.assertEqual(self.moved("raise SystemExit(3)\n"), ([], [], []))
+        ids, covered, saved = self.moved("raise SystemExit(1)\n")
+        self.assertEqual((ids, covered), ([], []))
+        self.assertEqual(saved[0]["event"], "loadable answer ignored")
+        self.assertIn("the file is left to select", saved[0]["why"])
+
+    def test_which_ids_are_of_another_file(self):
+        from core import testrun
+        for ident, other in (("test_a.T5Acceptance", False), ("verify.test_a.T5Acceptance.test_x", False),
+                             ("test_a", False), ("test_a.Plain.test_x", False), ("tests/test_a.py::T5Acceptance", False),
+                             ("test_a.py::T5Acceptance", False), ("T5Acceptance", False), ("the case T5Acceptance 1", False),
+                             ("test_b.T5Acceptance", True), ("verify.test_b.T5Acceptance.test_x", True), ("test_b", True),
+                             ("tests/test_b.py::T5Acceptance", True)):
+            self.assertIs(testrun.of_other_file(ident, "tests/test_a.py"), other, ident)
 
 
 class AffectedCaseFilesFirstAndFileNames(LoopCase):

@@ -69,16 +69,21 @@ class Outcome:
 
 
 def reason(row, limit=300):
-    """Why a failing row failed, on one line (#113): the first lines of its message, or the last of its
-    excerpt, with the exception's name when they do not say it; "" when the row has none of them."""
+    """Why a failing row failed, on one line (#113): the first lines of its message and its last (where
+    unittest puts the test's own words), or the last of its excerpt, with the exception's name when they
+    do not say it; a long one loses its middle. "" when the row has none of them."""
     def lines(key):
         text = re.sub(r"\x1b\[[0-9;]*m", "", str(row.get(key) or ""))
         return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
-    text = " | ".join(lines("message")[:3] or lines("excerpt")[-1:])
+    said = lines("message")
+    text = " | ".join(said[:3] + said[3:][-1:] or lines("excerpt")[-1:])
     exc = str(row.get("exception") or "")
     if exc and exc.split(".")[-1] not in text:
         text = exc + ": " + text if text else exc
-    return text if len(text) <= limit else text[:limit - 3] + "..."
+    if len(text) <= limit:
+        return text
+    tail = limit // 2
+    return text[:limit - tail - 5] + " ... " + text[-tail:]
 
 
 class Verdict:
@@ -97,6 +102,18 @@ def is_case_id(ident, ticket=None):
     ticket `ticket` when given."""
     found = CASE_RE.findall(str(ident))
     return bool(found) if ticket is None else str(ticket) in found
+
+
+def of_other_file(ident, path):
+    """True when the test id says it is in another file than `path` (#114): a dotted name whose module,
+    or a `file::name` id whose file, is not that one. An id that names no file says nothing."""
+    ident = str(ident)
+    if "::" in ident:
+        return not ("/" + path).endswith("/" + ident.split("::")[0].lstrip("./"))
+    if not re.fullmatch(r"[\w.]+", ident):
+        return False
+    module = CASE_RE.split(ident)[0].rstrip(".")
+    return bool(module) and os.path.splitext(os.path.basename(path))[0] not in module.split(".")
 
 
 def row_unfinished(row, cut=False, advisory=False):
