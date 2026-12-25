@@ -158,9 +158,11 @@ class Wrapper(LoopCase):
         self.assertEqual(hand.cost["fell_back_from"][0]["outcome"], "out of quota")
         recs = self.records()
         at = os.path.getmtime(os.path.join(self.tmp, "run", "agent-1.log"))
-        want = min(agents.quota_reset(CODEX, at), at + 5 * 3600) + 60
+        reset = min(agents.quota_reset(CODEX, at), at + 5 * 3600)
         self.assertEqual(recs["rotate.sh m"]["state"], "quota")
-        self.assertAlmostEqual(cooldown.epoch(recs["rotate.sh m"]["until"]), want, delta=2)
+        until = cooldown.epoch(recs["rotate.sh m"]["until"])     # quota_wait: at least 60 s, also when 3:21 PM just passed
+        self.assertGreaterEqual(until, max(reset, at) + 60 - 2)
+        self.assertLessEqual(until, max(reset, time.time()) + 60 + 2)
         member = recs[MEMBER]
         self.assertEqual((member["state"], member["until"], member["member"], member["text"]),
                          ("no_credit", None, MEMBER, CREDIT))
