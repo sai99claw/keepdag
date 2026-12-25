@@ -158,6 +158,32 @@ class PoolRules(TwoClones):
         self.assertIn("5", self.b.snapshot().tickets)
 
 
+class LocalPoolSync(TwoClones):
+    """A pool with no remote: a read throws away what a stopped write left, and writes no reflog line"""
+
+    def test_a_read_restores_the_files_and_leaves_the_reflog_alone(self):
+        pool = Pool(os.path.join(self.tmp, "seed"), remote=None)
+        for i in ("1", "2"):
+            pool.update(lambda tx: tx.write("tickets/%s.json" % i, {"id": i}), "add " + i)
+
+        def path(rel):
+            return os.path.join(pool.path, rel)
+        with open(path(".git/logs/HEAD")) as fh:
+            before = fh.read()
+        with open(path("tickets/1.json"), "w") as fh:       # changed and staged
+            fh.write('{"id": "X"}')
+        with open(path("tickets/3.json"), "w") as fh:       # new and staged
+            fh.write('{"id": "3"}')
+        git(pool.path, "add", "-A")
+        os.remove(path("tickets/2.json"))                   # gone, not staged
+        self.assertEqual({k: t["id"] for k, t in pool.snapshot().tickets.items()}, {"1": "1", "2": "2"})
+        self.assertEqual(git(pool.path, "status", "--porcelain"), "")
+        for _ in range(3):
+            pool.snapshot()
+        with open(path(".git/logs/HEAD")) as fh:
+            self.assertEqual(fh.read(), before)
+
+
 class SnapshotCache(TwoClones):
     """#40: reads are parsed once per HEAD sha and synced once per controller tick"""
 

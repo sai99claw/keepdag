@@ -13,6 +13,7 @@ All notable changes to KeepDAG are recorded here. The format follows
   where the full output is; before, a row without an excerpt gave only its id (#113).
 - The tests run before a merge no longer include an older ticket's recorded case id that names a file its cases have
   left; the cases run under the id they have now (#114).
+- Reading a pool that has no remote no longer adds a line to its git reflog; on a busy pool that file grew to 180 MB.
 - `devloop.max_test_runs` caps the test runs on the machine across projects, those inside an agent's
   slot included (null = one per 8 GiB of memory; applies when `machine_slots` is set). `run_tests.py`
   waits up to 300 s for a place before it says machine busy.

@@ -141,7 +141,8 @@ class Pool:
 
     def _sync_locked(self):
         if not self.remote:
-            self.git.run("reset", "-q", "--hard", "HEAD")
+            # what `reset --hard HEAD` does to the files, without its line in the reflog at every read
+            self.git.run("read-tree", "--reset", "-u", "HEAD")
             return
         self.git.run("fetch", "-q", self.remote_name, self.branch)
         upstream = "%s/%s" % (self.remote_name, self.branch)
