@@ -70,7 +70,8 @@ A file holds only what helps its readers do their own job. A line that belongs t
 Merge the lessons into the file and weigh the whole file again, its old lines too: drop
 duplicates and anything that belongs nowhere, move what belongs to another file, merge
 near-duplicates into one sharper line, remove old lines a new lesson proves wrong, keep the
-file's first heading. Do not invent lessons.
+file's first heading. Do not invent lessons: they are the waiting ones and the counted
+failures, when the readers section has any.
 
 There is no size cap; balance instead. The readers above read this file in the runs counted
 there, so keep a line only when its value to them - how often it changes what they do, and how

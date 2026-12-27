@@ -118,7 +118,7 @@ import subprocess
 import sys
 import time
 
-from . import accounts, availability, codemap, cooldown, inflight, osx, promptsize, rotation, sandbox, slots
+from . import accounts, availability, codemap, cooldown, failures, inflight, osx, promptsize, rotation, sandbox, slots
 
 PROMPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "prompts")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -2173,7 +2173,7 @@ def usage_from_transcript(cwd, since, config_dir=None):
 
 # ---------------------------------------------------------------- run metrics (#73, #71 item 4)
 
-METRICS = ("turns", "peak_context_tokens", "top_tool_results")
+METRICS = ("turns", "peak_context_tokens", "top_tool_results", "failures")
 TOP_TOOL_RESULTS = 3
 
 
@@ -2210,6 +2210,13 @@ def _text_bytes(content):
     return 0
 
 
+def _text(content):
+    """A tool result's text: a string, or the text parts of a list of blocks."""
+    if isinstance(content, list):
+        return "\n".join(str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return content if isinstance(content, str) else ""
+
+
 def _top(results):
     """The TOP_TOOL_RESULTS largest of [(bytes, tool)], largest first, as [{"tool", "bytes"}]."""
     ranked = sorted(results, key=lambda r: -r[0])[:TOP_TOOL_RESULTS]
@@ -2220,9 +2227,10 @@ def transcript_metrics(path):
     """What a claude session transcript (<session_id>.jsonl) says about the run's own conversation,
     its subagents' (isSidechain) rows left out: messages (distinct assistant message ids),
     peak_context_tokens (the largest input + cache read + cache write of one assistant message: the
-    context that call read; None when no message has a usage) and top_tool_results (the largest
-    tool results, each tool named by its tool_use id). None when the file cannot be read."""
-    names, peak, results, seen = {}, None, [], set()
+    context that call read; None when no message has a usage), top_tool_results (the largest
+    tool results, each tool named by its tool_use id) and failures (core/failures.of_run of the tool
+    results). None when the file cannot be read."""
+    names, peak, results, texts, seen = {}, None, [], [], set()
     try:
         with open(path, errors="replace") as fh:
             for line in fh:
@@ -2252,15 +2260,17 @@ def transcript_metrics(path):
                 for block in content:
                     if isinstance(block, dict) and block.get("type") == "tool_result":
                         results.append((_text_bytes(block.get("content")), names.get(block.get("tool_use_id"))))
+                        texts.append(_text(block.get("content")))
     except OSError:
         return None
-    return {"messages": len(seen), "peak_context_tokens": peak, "top_tool_results": _top(results)}
+    return {"messages": len(seen), "peak_context_tokens": peak, "top_tool_results": _top(results),
+            "failures": failures.of_run(texts)}
 
 
 def claude_metrics(log, cwd, session_id, config_dir=None):
     """A claude run's METRICS: turns is num_turns of the log's result line (a run stopped before it
-    printed one: the transcript's assistant message count); peak_context_tokens and top_tool_results
-    come from the session's transcript (transcript_metrics). A value the run left no record of is
+    printed one: the transcript's assistant message count); peak_context_tokens, top_tool_results and
+    failures come from the session's transcript (transcript_metrics). A value the run left no record of is
     None, never a guess."""
     out = dict.fromkeys(METRICS)
     out["turns"] = _result_turns(_read(log))
@@ -2269,18 +2279,19 @@ def claude_metrics(log, cwd, session_id, config_dir=None):
         if got is not None:
             out["peak_context_tokens"] = got["peak_context_tokens"]
             out["top_tool_results"] = got["top_tool_results"]
+            out["failures"] = got["failures"]
             if out["turns"] is None and got["messages"]:
                 out["turns"] = got["messages"]
     return out
 
 
 def log_metrics(log):
-    """METRICS of a run that is not claude: a codex `exec --json` log gives top_tool_results from its
+    """METRICS of a run that is not claude: a codex `exec --json` log gives top_tool_results and failures from its
     command_execution items' aggregated_output; turns and peak context are not in such a log (codex
     reports usage per turn of the whole exec, not per model call) and stay None, as does everything
     for any other program."""
     out = dict.fromkeys(METRICS)
-    results, found = [], False
+    results, texts, found = [], [], False
     for line in (_read(log) or "").splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -2298,8 +2309,9 @@ def log_metrics(log):
                 and item.get("type") == "command_execution" and isinstance(item.get("aggregated_output"), str)):
             found = True
             results.append((len(item["aggregated_output"].encode("utf-8")), "command_execution"))
+            texts.append(item["aggregated_output"])
     if found:
-        out["top_tool_results"] = _top(results)
+        out["top_tool_results"], out["failures"] = _top(results), failures.of_run(texts)
     return out
 
 

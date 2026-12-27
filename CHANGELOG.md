@@ -26,6 +26,8 @@ All notable changes to KeepDAG are recorded here. The format follows
   the sha the red regression measured; before, the full regression ran again first, sure to be red (#117).
 - The reason in a red run's feedback is the whole message when it fits; a longer one drops lines of brackets first, so
   the values that differ in a Node assertion diff stay (#118).
+- Memory learns from what agents do not report: every run's cost row counts its failed commands, and the
+  consolidator sees those that many runs share.
 - Claude agents run their shell commands in `/bin/bash`: in zsh, the macOS default, an unquoted
   `grep --include=*.py` is an error, and the search silently found nothing.
 - `run_tests.py` given heavy and light tests together runs the light ones at once when no test place is free; before,

@@ -284,7 +284,7 @@ class RunMetrics(HomeInTmp):
         from core import agents
         self.transcript(self.proj)
         got = agents.claude_metrics(self.log(["text", self.RESULT]), self.proj, "sess-m")
-        self.assertEqual(got, {"turns": 7, "peak_context_tokens": 2601, "top_tool_results": self.TOP})
+        self.assertEqual(got, {"turns": 7, "peak_context_tokens": 2601, "top_tool_results": self.TOP, "failures": []})
 
     def test_without_a_result_line_turns_are_the_transcripts_assistant_messages(self):
         from core import agents
@@ -296,9 +296,9 @@ class RunMetrics(HomeInTmp):
     def test_without_a_transcript_only_turns_are_known(self):
         from core import agents
         got = agents.claude_metrics(self.log([self.RESULT]), self.proj, "sess-m")
-        self.assertEqual(got, {"turns": 7, "peak_context_tokens": None, "top_tool_results": None})
+        self.assertEqual(got, {"turns": 7, "peak_context_tokens": None, "top_tool_results": None, "failures": None})
         got = agents.claude_metrics(self.log(["plain"]), self.proj, None)
-        self.assertEqual(got, {"turns": None, "peak_context_tokens": None, "top_tool_results": None})
+        self.assertEqual(got, {"turns": None, "peak_context_tokens": None, "top_tool_results": None, "failures": None})
         got = agents.claude_metrics(os.path.join(self.tmp, "missing.log"), self.proj, "")
         self.assertEqual(got, dict.fromkeys(agents.METRICS))
 
@@ -311,7 +311,7 @@ class RunMetrics(HomeInTmp):
                   {"type": "turn.completed", "usage": {"input_tokens": 10}}]
         got = agents.log_metrics(self.log(events, "codex.log"))
         self.assertEqual(got, {"turns": None, "peak_context_tokens": None, "top_tool_results": [
-            {"tool": "command_execution", "bytes": 70}, {"tool": "command_execution", "bytes": 40}]})
+            {"tool": "command_execution", "bytes": 70}, {"tool": "command_execution", "bytes": 40}], "failures": []})
         got = agents.log_metrics(self.log(events[:1] + events[-1:], "codex2.log"))
         self.assertEqual(got["top_tool_results"], [])
         self.assertEqual(agents.log_metrics(self.log(["hello", self.RESULT], "other.log")),
@@ -367,7 +367,7 @@ class RunMetrics(HomeInTmp):
         cmd = self.bin_script("agent.sh", ["cat >/dev/null", "cat '%s'" % data,
                                            "echo '{\"kind\": \"done\"}' > \"$DEVLOOP_RESULT\""])
         cost = self.start_cost(cmd, "run-sh")
-        for k in ("turns", "peak_context_tokens", "top_tool_results"):
+        for k in ("turns", "peak_context_tokens", "top_tool_results", "failures"):
             self.assertIn(k, cost)
             self.assertIsNone(cost[k], k)
 

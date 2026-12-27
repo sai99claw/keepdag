@@ -33,7 +33,7 @@ import sys
 import tempfile
 import time
 
-from . import gitx, osx, pages
+from . import failures, gitx, osx, pages
 
 LAYERS = ("role", "model", "project")
 DUE_COUNT = 5
@@ -468,6 +468,22 @@ def _count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def reader_rows(snap, layer, name, now=None, days=USE_DAYS):
+    """The cost rows of the last `days` days whose agent read this file: a reading role's (for a model
+    file also on that model)."""
+    now = now or time.time()
+    roles, rows = set(reading_roles(layer, name)), []
+    for row in cost_rows(snap):
+        if row.get("role") not in roles or (layer == "model" and row.get("model") != name):
+            continue
+        try:
+            if now - calendar.timegm(time.strptime(row.get("at"), "%Y-%m-%dT%H:%M:%SZ")) <= days * DAY:
+                rows.append(row)
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return rows
+
+
 def use(snap, layer, name, now=None, days=USE_DAYS):
     """(runs, average prompt tokens per run) of the agents that read this file in the last `days`
     days, from the pool's cost rows: rows of a reading role (for a model file also on that model);
@@ -476,17 +492,8 @@ def use(snap, layer, name, now=None, days=USE_DAYS):
     reported its tokens."""
     if snap is None:
         return None, None
-    now = now or time.time()
-    roles = set(reading_roles(layer, name))
     plain, split = [], {}
-    for row in cost_rows(snap):
-        if row.get("role") not in roles or (layer == "model" and row.get("model") != name):
-            continue
-        try:
-            if now - calendar.timegm(time.strptime(row.get("at"), "%Y-%m-%dT%H:%M:%SZ")) > days * DAY:
-                continue
-        except (TypeError, ValueError, OverflowError):
-            continue
+    for row in reader_rows(snap, layer, name, now, days):
         parts = [_count(row.get(k)) for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens")]
         tokens = None if parts[0] is None else sum(p or 0 for p in parts)
         if row.get("split_over"):
@@ -519,7 +526,23 @@ def readers_section(cfg, layer, name, snap=None, now=None):
                  "not written yet" if text is None else "now %d bytes" % len(text.encode())))
     return ("## Who reads this file\n\n%s\n\n%s %s\n\nThere is no size cap: keep a line only when its "
             "value to these readers is worth what it costs them in those runs (How to work says how)."
-            % (bullets, how if models else "Nothing reads it.", often))
+            % (bullets, how if models else "Nothing reads it.", often)) + failures_section(snap, layer, name, now)
+
+
+def failures_section(snap, layer, name, now=None):
+    """The counted failures many runs of a role or model file's readers share (core/failures.shared), as a
+    section after the readers'; "" for project.md and when there is none."""
+    if snap is None or layer == "project":
+        return ""
+    runs, found = failures.shared(reader_rows(snap, layer, name, now))
+    if not found:
+        return ""
+    return ("\n\n## What went wrong in many of these runs\n\nCounted by devloop from the tool results of %d runs in the last "
+            "%d days (names, paths and numbers left out); no agent reported it. Each is a waiting lesson too: write the "
+            "line that prevents it when a reader can prevent it, sharpen a line that is there and did not help, and leave "
+            "out what is this loop's own way (a refused read of a big file, machine busy).\n\n%s" % (
+                runs, USE_DAYS, "\n".join("- %d runs, %d times: `%s`" % (n, times, what.replace("`", "'"))
+                                          for n, times, what in found)))
 
 
 def for_prompt(cfg, role, model):
