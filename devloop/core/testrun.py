@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 
-from . import osx
+from . import osx, slots
 from .cases import CASE_RE
 
 GREEN, RED, ENV, UNMEASURED = "green", "red", "env", "unmeasured"
@@ -42,6 +42,8 @@ DEADLINE_RE = re.compile(r"\b(not started|never started|stopped at (the|its) dea
 CUT_SHARE, CUT_MAX = 10, 180   # cut_margin: a tenth of the limit, at most 3 minutes
 # a row's exception that a run cut by its own limit raises in the test it stopped
 TIMEOUT_EXC = re.compile(r"(^|\.)(Timeout|TimeoutError|TimeoutExpired|Killed|DidNotRun|NotRun)$")
+
+CAFFEINATE = "/usr/bin/caffeinate"
 
 # a line of an assertion's diff that holds no value: only brackets and markers, or Node's legend (#118);
 # "- []" is a value: the whole of an empty one
@@ -261,6 +263,21 @@ def enforced(cfg, command, timeout=None, limit=None):
     return own, "tests.timeout_seconds.%s" % command
 
 
+def display_kept_on(cfg, command, ids):
+    """#119: macOS draws at 10-20 frames a second while the display is off, headless browsers too, and tests
+    that count frames or wait short times go red. The caffeinate that wakes the display and keeps it on
+    until this process ends or it is terminated; None off macOS, for a project without devloop.heavy_tests
+    (it has no browser tests) and for a light run."""
+    heavy = getattr(cfg, "heavy_tests", None)
+    if sys.platform != "darwin" or not isinstance(heavy, list) or not heavy or not os.access(CAFFEINATE, os.X_OK) \
+            or (command == "run" and slots.light(cfg, list(ids))):
+        return None
+    try:         # -d alone does not wake a display that is off
+        return osx.spawn(["sh", "-c", '"$0" -u -t 5 & exec "$0" -d -w "$1"', CAFFEINATE, str(os.getpid())])
+    except osx.OSFailure:
+        return None
+
+
 def run(cfg, code_root, command, ids=(), timeout=None, keep_dir=None, limit=None):
     """Run `preflight`, `quick`, `run <ids>` or `full` on `code_root` (quick maps rc 0/1/86/2 as full does).
     `limit`: what set `timeout`; an unmeasured run whose testiface line blames the caller's
@@ -275,11 +292,15 @@ def run(cfg, code_root, command, ids=(), timeout=None, keep_dir=None, limit=None
                   KEEPDAG_TEST_TIMEOUT=int(timeout) if timeout else None)
     seconds, why = enforced(cfg, command, timeout, limit)   # read as testiface reads it, at the start
     began = time.time()
+    awake = display_kept_on(cfg, command, ids)
     try:
         res = osx.run(["python3", iface, command] + list(ids), cwd=code_root, env=env,
                       timeout=(timeout + 120) if timeout else None, what="tests " + command)
     finally:
         osx.stop_marked("KEEPDAG_TEST_OUT", out)
+        if awake is not None:
+            awake.terminate()
+            awake.wait()
     took = dict(elapsed=time.time() - began, timeout=seconds, limit=why)
     if res.timed_out:
         return Outcome(UNMEASURED, detail="%s timed out" % command, log_dir=out, timed_out=True, **took)

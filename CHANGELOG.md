@@ -26,6 +26,8 @@ All notable changes to KeepDAG are recorded here. The format follows
   the sha the red regression measured; before, the full regression ran again first, sure to be red (#117).
 - The reason in a red run's feedback is the whole message when it fits; a longer one drops lines of brackets first, so
   the values that differ in a Node assertion diff stay (#118).
+- On macOS the display is woken and kept on during a regression and any other heavy test run of a project that names
+  `devloop.heavy_tests`: with the display off, headless Chromium draws at 10-20 frames a second and browser tests go red (#119).
 - Memory learns from what agents do not report: every run's cost row counts its failed commands, and the
   consolidator sees those that many runs share.
 - Claude agents run their shell commands in `/bin/bash`: in zsh, the macOS default, an unquoted

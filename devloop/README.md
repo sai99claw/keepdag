@@ -1455,6 +1455,10 @@ more than 20 ids, takes a place; every other run of the issuer, a merge gate or 
 once, still under its agent's or its own machine slot and never beside an exclusive regression. A
 regression, a release and the rehearsal always count. `[]` = only the runs of more than 20 ids.
 
+On macOS a run that is not light, of a project that names `heavy_tests`, wakes the display and keeps it on until it
+ends (`caffeinate`, #119): with the display off, headless Chromium draws at 10-20 frames a second, and tests that
+count frames or wait short times go red. A project without `heavy_tests` is left alone.
+
 Runs get a `max_test_runs` place in the order in which they began to wait (#112), across projects. Before them go
 what holds up a whole group (a merge gate, a non-exclusive regression or release), then the tests of a
 ticket that only has to merge and those a fixer or merger asks for. The line is `<machine folder>/slots/line`, one locked file per waiting run. A
