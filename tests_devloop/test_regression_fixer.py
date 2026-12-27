@@ -2829,6 +2829,7 @@ class TimeoutGraceUnits(unittest.TestCase):
         self.addCleanup(osx.kill_tree, child.pid, 1.0)
         self.assertFalse(mod.stop_group(child, 5))
 
+    @unittest.skipUnless(sys.platform == "darwin", "Linux signals a group of zombies without an error")
     def test_signal_group_on_zombie_group_returns_false(self):
         """On macOS, killpg on a group whose members are all zombies raises EPERM."""
         mod = self.testiface()

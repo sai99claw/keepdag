@@ -362,7 +362,7 @@ class PhaseLoop(LoopCase):
         return os.path.exists(path)
 
     def test_stable_reviews_a_simple_ticket(self):
-        self.config(phase="stable")
+        self.config(phase="stable", sandbox="off")   # a machine without bwrap starts no agent by default
         self.add(1, complexity="simple")
         res = self.controller()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

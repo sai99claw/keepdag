@@ -1931,6 +1931,7 @@ class TimeoutTextIssuerUnits(LoopCase):
             iss.left = lambda left=left: left
             iss.issuer_left_name.return_value = self.ti.ISSUER_LEFT + " (900 s): 870 s of it went to ..."
             with mock.patch.object(self.ti.agents, "start", return_value=mock.Mock()) as start, \
+                    mock.patch.object(self.ti, "sandbox_check"), \
                     mock.patch.object(self.ti.agents, "render", return_value="p"), \
                     mock.patch.object(self.ti.memory, "for_prompt", return_value=""), \
                     mock.patch.object(self.ti.memory, "project_path", return_value=""):

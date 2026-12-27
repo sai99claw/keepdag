@@ -10,6 +10,7 @@ import io
 import os
 import subprocess
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -382,7 +383,9 @@ class MergeBeforeStart(Dispatch):
                     fh.write("x")
                 git(self.proj, "add", "-A")
                 git(self.proj, "commit", "-q", "-m", "main moves again")
-        with mock.patch.object(ticket_issuer.time, "sleep", sleep), mock.patch.object(iss, "run_cases", run_cases):
+        # the module's own `time` only: subprocess waits with time.sleep too
+        clock = types.SimpleNamespace(**dict(vars(time), sleep=sleep))
+        with mock.patch.object(ticket_issuer, "time", clock), mock.patch.object(iss, "run_cases", run_cases):
             self.assertIsNone(iss.integrate(Git(iss.wt), iss.ticket()))
         self.assertEqual(looks, [False, False], "waited each time main moved, and was not merged meanwhile")
         self.assertEqual(tested, [True, True], "its tests ran again on each main it took in")
