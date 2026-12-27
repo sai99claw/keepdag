@@ -1180,3 +1180,9 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 修正代理的提示仍會隨票數變大。28 張票是 244 KB;群組再大一點就可能又超過預設上限。那時要考慮只放跟紅燈有關的票，其餘寫進檔案。
 - 規劃 session 的分支也改了 `core/pool.py` 與 `ticket_issuer.py`，合併時留意 `_sync_locked`、`integrate`、`budget`、`deadline`。
 - 還沒處理：發版 rc 1 時的同步開票(`release_fix`，少見)、#103(沒有重現)、Linux 上 3 條 CI 紅燈、SSD 寫入量的比較、看板裝成系統服務(等外接碟授權)、15 個舊工作資料夾(有未合併或未提交的內容)。
+
+## 2026-12-27 D-176:裁示直接回修正代理、紅燈原因留住不同的值、Linux 的 4 條測試(直接改)
+- 換版後看：修正代理要求裁示後，群組歷史裡 `ready again by the user` 的下一筆應該是 `fixer started`，不是 `regression started`(前提是有帶 `--note`、分支沒動過)。
+- 推上後看 GitHub 的 CI：原本每次都紅的 3 條加上偶爾卡住的 1 條應該變綠。再紅就是別的原因。
+- 給使用者看過一份 12 個 prompt 的清單，建議先做第 2、10、12、4 項;使用者還沒回答。第 2 項有時間性：代理用的 Claude 帳號沒設 `cleanupPeriodDays`，最舊的紀錄是 12-02，預設 30 天，元旦前後會開始被刪。
+- 還沒處理的同上一節，扣掉 Linux 的 CI 紅燈。
