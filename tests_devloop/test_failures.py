@@ -37,7 +37,7 @@ class Signatures(unittest.TestCase):
         self.assertEqual(failures.signatures("AssertionError: 1 != 2\nsee fatal: here\n  error: indented"), set())
 
     def test_no_name_path_or_token_stays(self):
-        (sig,) = failures.signatures("error: cannot reach host.example.com with sk-abcdefghijklmnopqrstuvwxyz1234 in /Users/me/x")
+        (sig,) = failures.signatures("error: cannot reach host.example.com with sk-abcdefghijklmnopqrstuvwxyz1234 in /srv/me/x")
         for secret in ("example", "abcdef", "me"):
             self.assertNotIn(secret, sig.replace("NAME", ""))
         self.assertLessEqual(len(failures.signature("error: " + "word " * 90)), failures.LENGTH)
