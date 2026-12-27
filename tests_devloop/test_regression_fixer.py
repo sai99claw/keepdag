@@ -1146,6 +1146,7 @@ class RedefinedTestUpdates(LoopCase):
         with open(os.path.join(self.tmp, "wt", "runs", "fix", "g1", "r1", "prompt.md")) as fh:
             prompt = fh.read()
         self.assertIn('"updates_tests"', prompt)      # the members' JSON carries the list
+        self.assertIn('"acceptance_item": 1', prompt)  # and names the item instead of repeating its text
         self.assertIn('"test_updates"', prompt)       # and the declaration format is given
 
     def test_a_declared_test_with_a_member_and_its_acceptance_item_lands(self):

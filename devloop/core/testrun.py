@@ -43,8 +43,9 @@ CUT_SHARE, CUT_MAX = 10, 180   # cut_margin: a tenth of the limit, at most 3 min
 # a row's exception that a run cut by its own limit raises in the test it stopped
 TIMEOUT_EXC = re.compile(r"(^|\.)(Timeout|TimeoutError|TimeoutExpired|Killed|DidNotRun|NotRun)$")
 
-# a line of an assertion's diff that holds no value: only brackets and markers, or Node's legend (#118)
-DIFF_FRAME_RE = re.compile(r"[-+?^~\s\[\]{}(),;.]*|\+ actual - expected.*")
+# a line of an assertion's diff that holds no value: only brackets and markers, or Node's legend (#118);
+# "- []" is a value: the whole of an empty one
+DIFF_FRAME_RE = re.compile(r"(?![-+] ?(\[\]|\{\}),?$)[-+?^~\s\[\]{}(),;.]*|\+ actual - expected.*")
 
 
 class Outcome:

@@ -373,6 +373,7 @@ def prompt_refused(log, rc):
 
 LARGE_READ_HOOK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks",
                                "large_read.py")
+BASH = "/bin/bash"           # with_bash
 LARGE_READ_BYTES = 20000     # default of devloop.large_read_bytes
 BASH_MAX_OUTPUT = 15000      # default of devloop.bash_max_output
 CODEX_CHARS_PER_TOKEN = 4    # codex caps tool output in tokens: bash_max_output // this
@@ -484,6 +485,16 @@ def with_context_limits(cfg, argv, cwd=None, log=None, delegate=None):
     elif name == "codex" and cap:
         argv = with_codex_option(argv, "tool_output_token_limit", max(1, cap // CODEX_CHARS_PER_TOKEN))
     return argv, env
+
+
+def with_bash(argv, env):
+    """Extra env that makes a claude command run its Bash tool in BASH: {} for another command, without
+    BASH, or when `env` names a shell. In zsh (the macOS default) an unquoted `grep --include=*.py` is an
+    error and searches nothing."""
+    if os.path.basename(str(argv[0]) if argv else "") != "claude" or env.get("CLAUDE_CODE_SHELL") \
+            or not os.access(BASH, os.X_OK):
+        return {}
+    return {"CLAUDE_CODE_SHELL": BASH}
 
 
 def model_of(argv):
@@ -887,7 +898,7 @@ class Pending:
             # #71: a claude command's whole-file reads over devloop.large_read_bytes are denied by a
             # hook whose denials go to agent-<n>.hook.jsonl beside the log; outputs are capped
             argv, limits = with_context_limits(self.cfg, argv, self.cwd, self.hook_log(), delegate)
-            more = dict(more, **limits)
+            more = dict(more, **limits, **with_bash(argv, os.environ if env is None else env))
             run_env = dict(env, **more) if more else env
             try:
                 account = accounts.account_of(argv)

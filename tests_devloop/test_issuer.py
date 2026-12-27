@@ -5729,9 +5729,9 @@ class NoTestsIsRed(LoopCase):
         node = "no overflow\n+ actual - expected\n\n+ [\n+   '%s'\n+ ]\n- []\n"
         self.assertEqual(testrun.reason({"message": node % "scrollWidth=373 > 360"}),
                          "no overflow | + actual - expected | + [ | + 'scrollWidth=373 > 360' | + ] | - []")
-        self.assertEqual(testrun.reason({"message": node % ("w" * 250)}), "no overflow | + '%s'" % ("w" * 250))
+        self.assertEqual(testrun.reason({"message": node % ("w" * 250)}), "no overflow | + '%s' | - []" % ("w" * 250))
         many = "own words\n+ actual - expected\n\n+ [\n" + "".join("+   'value %d'\n" % i for i in range(60)) + "+ ]\n- []"
-        self.assertEqual(testrun.reason({"message": many}), "own words | + 'value 0' | + 'value 1' | + 'value 59'")
+        self.assertEqual(testrun.reason({"message": many}), "own words | + 'value 0' | + 'value 1' | - []")
         self.assertEqual(testrun.reason({"message": "[\n" * 200}), "[ | [ | [ | [", "nothing but brackets stays as it is")
 
     def test_only_a_cut_run_or_a_marked_row_is_not_finished(self):

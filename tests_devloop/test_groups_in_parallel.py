@@ -10,6 +10,7 @@ import io
 import os
 import subprocess
 import sys
+import threading
 import time
 import types
 import unittest
@@ -433,20 +434,62 @@ class MergeBeforeStart(Dispatch):
         self.assertIsNotNone(fd, "given back after the merge")
         os.close(fd)
 
-    def test_a_merge_turn_that_does_not_come_is_not_waited_for_for_ever(self):
-        import ticket_issuer
+    def held_turn(self, **limits):
+        """(#2's issuer, the held merge turn of int/g2)."""
         from core import ticketlock
-        from core.gitx import Git
-        self.config(aggressive_parallel=False, slot_wait_seconds=1)
+        self.config(aggressive_parallel=False, slot_wait_seconds=1, **limits)
         self.moved(state="running")
         iss = self.issuer()
         fd = ticketlock.take_merge_turn(iss.cfg, "int/g2")
-        self.addCleanup(os.close, fd)
+        self.addCleanup(lambda: fd in open_fds and os.close(fd))
+        open_fds = {fd}
+
+        def give_back():
+            open_fds.discard(fd)
+            os.close(fd)
+        return iss, give_back
+
+    def test_a_merge_turn_that_never_comes_stops_the_ticket_unmerged(self):
+        import ticket_issuer
+        from core.gitx import Git
+        iss, _ = self.held_turn(issuer_timeout_seconds=1)
+        with mock.patch.object(ticket_issuer, "MAIN_POLL", 0.2), self.assertRaises(ticket_issuer.Stuck) as stop:
+            iss.integrate(Git(iss.wt), iss.ticket())
+        self.assertEqual(stop.exception.reason, "env")
+        self.assertIn("merge turn of int/g2", stop.exception.text)
+        self.assertFalse(self.carries(iss.branch, "int/g2"), "only the holder of the turn moves the branch")
+        self.assertGreaterEqual(iss.test_waited, 1)
+        self.assertEqual([h["event"] for h in self.snap().ticket("2")["history"]].count("waits for its merge turn"), 1)
+
+    def test_a_merge_turn_that_comes_after_the_slot_wait_is_taken(self):
+        import ticket_issuer
+        from core.gitx import Git
+        iss, give_back = self.held_turn()
+        threading.Timer(2, give_back).start()
         with mock.patch.object(ticket_issuer, "MAIN_POLL", 0.2):
             self.assertIsNone(iss.integrate(Git(iss.wt), iss.ticket()))
         self.assertTrue(self.carries(iss.branch, "int/g2"))
-        self.assertGreaterEqual(iss.test_waited, 1)
-        self.assertEqual([h["event"] for h in self.snap().ticket("2")["history"]].count("waits for its merge turn"), 1)
+        self.assertGreaterEqual(iss.test_waited, 1.5)
+
+    def test_a_revision_that_comes_while_the_ticket_waits_for_its_turn_ends_the_round_unmerged(self):
+        import ticket_issuer
+        from core.gitx import Git
+        iss, give_back = self.held_turn()
+
+        def revise(tx):
+            t = tx.ticket("2")
+            t["history"] = (t.get("history") or []) + [{"at": osx.now(), "event": "revised", "fields": ["objective"]}]
+            tx.put_ticket(t)
+
+        def revised_then_free():
+            self.pool.update(revise, "test: revised")
+            give_back()
+        threading.Timer(0.5, revised_then_free).start()
+        with mock.patch.object(ticket_issuer, "MAIN_POLL", 0.2), \
+                mock.patch.object(ticket_issuer.ticket_creator, "apply_unapplied", return_value=[]):
+            self.assertEqual(iss.integrate(Git(iss.wt), iss.ticket()), ticket_issuer.REVISED_MID_ROUND)
+        self.assertEqual(iss._free, "revision")
+        self.assertFalse(self.carries(iss.branch, "int/g2"))
 
     def test_off_a_running_ticket_does_not_wait_for_main(self):
         from core.gitx import Git

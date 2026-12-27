@@ -540,6 +540,11 @@ class WaitReadsAgain(unittest.TestCase):
         self.assertRegex(str(rc), r"could not be read for \d+ s: rc -9")
         self.assertEqual(out, "")
 
+    def test_the_time_between_two_polls_is_not_time_the_pool_could_not_be_read(self):
+        """A poll interval as long as the limit: one failed read is still no news."""
+        rc, out, err = self.wait([{}, osx.OSFailure("rc -9"), {"p1": self.PAGE}], unreadable=0.01)
+        self.assertEqual(rc, 0, err)
+
     def test_the_timeout_ends_it_while_reads_fail(self):
         rc, out, _ = self.wait([{}] + [osx.OSFailure("rc -9")] * 1000, timeout=0.05)
         self.assertEqual(rc, 1)

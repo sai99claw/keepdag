@@ -1340,7 +1340,10 @@ class Issuer:
                     tested = tested or not quiet
                 if turn is None:
                     turn = self.merge_turn()
-                self.owned(self.ticket())
+                now = self.ticket()
+                self.owned(now)
+                if brief_revised(now):              # it came while this waited or tested
+                    return self.revised_mid_round([], [])
                 if self.lacks_main():
                     continue
                 head = g.sha("HEAD")
@@ -1354,16 +1357,23 @@ class Issuer:
                 os.close(turn)
 
     def merge_turn(self):
-        """The target's merge turn (ticketlock.take_merge_turn's fd), waited for at most
-        devloop.slot_wait_seconds; the wait does not use up the issuer's time. None when it did not
-        come: the ticket goes on without it, and moves the target only if nobody else did."""
+        """The target's merge turn (ticketlock.take_merge_turn's fd). The wait does not use up the
+        issuer's time. A holder that ends gives its turn back, so the limit is only for one that hangs:
+        the longer of devloop.slot_wait_seconds (null = no limit) and devloop.issuer_timeout_seconds,
+        then Stuck env."""
         began, told = time.time(), False
         until = slots.wait_deadline(self.cfg, began)
+        if until is not None:
+            until = max(until, began + self.cfg.issuer_timeout_seconds)
         try:
             while True:
                 fd = ticketlock.take_merge_turn(self.cfg, self.target)
-                if fd is not None or (until is not None and time.time() >= until):
+                if fd is not None:
                     return fd
+                if until is not None and time.time() >= until:
+                    raise Stuck("env", "%s passed and is not merged: another ticket has held the merge turn of %s "
+                                "for %d s. See which issuer of the group no longer moves, end it, then "
+                                "`actl tickets ready %s`." % (self.branch, self.target, until - began, self.id))
                 if not told:
                     told = True
                     self.save(lambda x: event(x, "waits for its merge turn", why="another ticket is merging into "

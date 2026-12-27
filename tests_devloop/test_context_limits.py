@@ -217,6 +217,16 @@ class Builders(Files):
                 argv = ["/x/claude", "--settings", value]
                 self.assertEqual(agents.with_context_limits(self.Cfg(20000, None), argv, self.dir), (argv, {}))
 
+    def test_a_claude_agent_gets_bash(self):
+        from core import agents
+        want = {"CLAUDE_CODE_SHELL": "/bin/bash"} if os.access("/bin/bash", os.X_OK) else {}
+        self.assertEqual(agents.with_bash(["/x/claude", "-p"], {}), want)
+        self.assertEqual(agents.with_bash(["/x/claude", "-p"], {"CLAUDE_CODE_SHELL": "/bin/zsh"}), {})
+        self.assertEqual(agents.with_bash(["codex", "exec"], {}), {})
+        self.assertEqual(agents.with_bash([], {}), {})
+        with mock.patch.object(agents, "BASH", "/nowhere/bash"):
+            self.assertEqual(agents.with_bash(["claude"], {}), {})
+
     def test_with_context_limits(self):
         from core import agents
         argv, env = agents.with_context_limits(self.Cfg(20000, 15000), ["/x/claude", "-p"], self.dir,
@@ -263,7 +273,8 @@ class ThroughDevloop(LoopCase):
         with open(path, "w") as fh:
             fh.write("#!/usr/bin/env python3\nimport json, os, sys\nsys.stdin.read()\n"
                      "open(os.path.join(os.path.dirname(__file__), 'calls'), 'a').write(json.dumps("
-                     "{'argv': sys.argv[1:], 'env': os.environ.get('BASH_MAX_OUTPUT_LENGTH')}) + '\\n')\n"
+                     "dict({'argv': sys.argv[1:], 'env': os.environ.get('BASH_MAX_OUTPUT_LENGTH')}, **{'shell': v for k, v in "
+                     "os.environ.items() if k == 'CLAUDE_CODE_SHELL'})) + '\\n')\n"
                      "open(os.environ['DEVLOOP_RESULT'], 'w').write('{\"kind\": \"done\"}')\n")
         os.chmod(path, 0o755)
         return path
@@ -298,6 +309,7 @@ class ThroughDevloop(LoopCase):
         args = ["-p", "--model", "m", "--settings", '{"enableTerminalSandbox": false}']
         call, run_dir = self.run_with(exe, args, large_read_bytes=20000, bash_max_output=15000)
         self.assertEqual(call["env"], "15000")
+        self.assertEqual(call["shell"], "/bin/bash")
         settings = self.settings_of(call["argv"])
         self.assertIs(settings["enableTerminalSandbox"], False)
         (group,) = settings["hooks"]["PreToolUse"]
@@ -337,7 +349,7 @@ class ThroughDevloop(LoopCase):
                 exe = self.recorder("off%d" % n, "claude")
                 args = ["-p", "--model", "m", "--settings", '{"enableTerminalSandbox": false}']
                 call, _ = self.run_with(exe, args, large_read_bytes=limit, bash_max_output=cap)
-                self.assertEqual(call, {"argv": args, "env": None})
+                self.assertEqual(call, {"argv": args, "env": None, "shell": "/bin/bash"})
 
     def test_other_clis(self):
         codex = self.recorder("x1", "codex")

@@ -336,6 +336,27 @@ class RulingGoesToTheFixer(FixerCase):
         self.assertIn("goes back to the fixer", self.ready("--allow-test", "test_old.py"))
         self.assertEqual(self.advance(), [("fixer", "g1", self.report, 1)])
 
+    def test_a_test_granted_before_is_a_ruling_when_it_is_granted_again(self):
+        self.commit_on_branch("test_old.py", "def test_a():\n    pass\n", "a test")
+        self.report = self.write_report("red2.json", self.head())
+        self.stuck(fix_end_sha=self.head(), allow_tests=[{"path": "test_old.py", "case": None}])
+        self.assertIn("goes back to the fixer", self.ready("--allow-test", "test_old.py"))
+        self.assertEqual(len(self.group()["allow_tests"]), 1)
+
+    def test_a_page_answered_before_grants_nothing_to_a_later_round(self):
+        self.commit_on_branch("test_old.py", "def test_a():\n    pass\n", "a test")
+        self.pool.update(lambda tx: tx.write("inbox/p1.json", {
+            "kind": "decision", "ref": "g1", "text": "t", "at": "2026-12-01T00:00:00Z", "acked": False,
+            "allow_tests": ["test_old.py"]}), "test: a page")
+        self.stuck()
+        self.ready("--note", "do it another way")
+        self.stuck()
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", "--page", "p1")
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertIn("answered before", res.stderr)
+        g = self.group()
+        self.assertEqual((g["state"], g.get("allow_tests")), ("stuck", None))
+
     def test_without_a_ruling_the_group_is_verified(self):
         self.stuck()
         self.verified_first()
@@ -356,10 +377,12 @@ class RulingGoesToTheFixer(FixerCase):
     def test_a_report_that_is_gone_or_not_red_is_verified(self):
         self.stuck(fix_report=os.path.join(self.tmp, "gone.json"))
         self.verified_first("--note", "n")
-        with open(self.report, "w") as fh:
-            json.dump({"status": "unmeasured", "sha": self.measured}, fh)
-        self.stuck()
-        self.verified_first("--note", "n")
+        for report in ({"status": "unmeasured", "sha": self.measured}, [{"status": "red"}]):
+            with self.subTest(report=report):
+                with open(self.report, "w") as fh:
+                    json.dump(report, fh)
+                self.stuck(fix_report=self.report)
+                self.verified_first("--note", "n")
 
 
 class BranchMovedPastTheRound(FixerCase):

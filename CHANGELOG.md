@@ -26,6 +26,16 @@ All notable changes to KeepDAG are recorded here. The format follows
   the sha the red regression measured; before, the full regression ran again first, sure to be red (#117).
 - The reason in a red run's feedback is the whole message when it fits; a longer one drops lines of brackets first, so
   the values that differ in a Node assertion diff stay (#118).
+- Claude agents run their shell commands in `/bin/bash`: in zsh, the macOS default, an unquoted
+  `grep --include=*.py` is an error, and the search silently found nothing.
+- `run_tests.py` given heavy and light tests together runs the light ones at once when no test place is free; before,
+  all of them waited for a place and often none ran.
+- A ticket that waits for its merge turn never merges without it, and a ticket revised during that wait goes into
+  a new round instead of being merged as it was.
+- `actl tickets ready gN --page P` refuses the test grants of a page that was answered before, a grant given again counts
+  as a ruling, and a damaged report no longer stops the command.
+- The reason of a red test keeps an empty expected value (`- []`), and `actl tickets wait` counts failed reads
+  from the first one.
 - `devloop.max_test_runs` caps the test runs on the machine across projects, those inside an agent's
   slot included (null = one per 8 GiB of memory; applies when `machine_slots` is set). `run_tests.py`
   waits up to 300 s for a place before it says machine busy.

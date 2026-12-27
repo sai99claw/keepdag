@@ -2105,6 +2105,48 @@ class T116Acceptance(LoopCase):
         self.hold_file("exclusive", 20)
         self.assert_busy()
 
+    def test_the_light_tests_of_a_mixed_run_do_not_wait_for_a_place(self):
+        self.config(machine_slots=4, max_test_runs=1, heavy_tests=["web_*"])
+        folder = self.env["DEVLOOP_RUN_DIR"] = os.path.join(self.tmp, "agent-run")
+        self.hold_file("test-0", 6)
+        began = time.time()
+        res = self.run_py("run_tests.py", "case_1", "web_1", "case_2", timeout=60)
+        self.assertGreater(time.time() - began, 5, "the heavy one waited")
+        ran = []
+        for path in glob.glob(os.path.join(folder, "tests-*", "tree.json")):
+            with open(path) as fh:
+                ran.append((os.path.getmtime(path) - began < 5, json.load(fh)["ids"]))
+        self.assertEqual(sorted(ran), [(False, ["web_1"]), (True, ["case_1", "case_2"])], res.stdout + res.stderr)
+        self.assertEqual(res.stdout.count("(log: "), 2, res.stdout)
+        self.assertFalse(os.path.exists(os.path.join(folder, "not-run.json")))
+
+    def test_a_mixed_run_with_a_free_place_is_one_run(self):
+        self.config(machine_slots=4, max_test_runs=1, heavy_tests=["web_*"])
+        res = self.run_py("run_tests.py", "case_1", "web_1", timeout=60)
+        self.assertEqual(res.stdout.count("(log: "), 1, res.stdout + res.stderr)
+
+    def test_a_mixed_run_names_what_found_no_place_and_exits_with_the_worse_code(self):
+        import contextlib
+        import io
+        import run_tests
+        from core import slots, testrun
+        run = os.path.join(self.tmp, "agent-run")
+        cfg = self.cfg()
+        cfg.heavy_tests = ["web_*"]
+        for status, code in ((testrun.GREEN, 2), (testrun.RED, 1)):
+            out, err = io.StringIO(), io.StringIO()
+            with self.subTest(status=status), mock.patch.object(run_tests, "Config", lambda: cfg), \
+                    mock.patch.object(run_tests.signal, "signal"), \
+                    mock.patch.dict(os.environ, {"DEVLOOP_RUN_DIR": run}), \
+                    mock.patch.object(slots, "take_test_run", side_effect=[None, slots.Slot(), None]) as take, \
+                    mock.patch.object(testrun, "run", return_value=testrun.Outcome(status)), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(run_tests.main(["case_1", "web_1"]), code)
+            self.assertEqual([c.args[4] for c in take.call_args_list], [["case_1", "web_1"], ["case_1"], ["web_1"]])
+            self.assertIn("not run, give only these again: web_1", err.getvalue())
+            with open(os.path.join(run, "not-run.json")) as fh:
+                self.assertEqual(json.load(fh)["ids"], ["web_1"])
+
     def test_run_tests_records_the_content_its_results_are_for(self):
         from core.gitx import Git
         folder = self.env["DEVLOOP_RUN_DIR"] = os.path.join(self.tmp, "agent-run")

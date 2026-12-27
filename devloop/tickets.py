@@ -179,15 +179,22 @@ def fix_round_ends(g, repo):
     return measured, head
 
 
+READY = "tickets ready"     # acked_by of the pages cmd_ready_group closes
+
+
 def _grant_tests(tx, g, repo, page, allow_tests, by, why):
     """Q1: add to the group's `allow_tests` (the tests and cases its fixer may rewrite, auto_fixer's
     audit) each `--allow-test PATH[::Name]` and, when `page` is a page about this group that lists
     `allow_tests` (#85: a decision whose fix needs tests the fixer may not change), each of those;
     one event names what was added (core.cases.grant_text). A grant that does not resolve on the
-    group's branch (core.cases.resolve) refuses the whole answer. Returns the added refs."""
+    group's branch (core.cases.resolve), or a page the user's answer has already closed, refuses the
+    whole answer. Returns the refs this answer grants, also those the group had."""
     refs = [(r, None) for r in allow_tests or []]
     row = tx.data.inbox.get(page) if page else None
     if row and str(row.get("ref")) == g["id"] and isinstance(row.get("allow_tests"), list):
+        if row.get("acked_by") == READY or (row.get("answer") or {}).get("action") == "ready":
+            raise osx.OSFailure("page %s was answered before: its test grants were for that fix round; name the "
+                                "tests this one may change with --allow-test; nothing was written" % page)
         refs += [(r, page) for r in row["allow_tests"]]
     have = g.setdefault("allow_tests", [])
     added = []
@@ -206,7 +213,7 @@ def _grant_tests(tx, g, repo, page, allow_tests, by, why):
     if added:
         event(g, "tests granted to the fixer: %s" % "; ".join(casediff.grant_text(r) for r in added),
               by=by or "user", why=why, tests=added)
-    return added
+    return [ref for ref, _ in refs]
 
 
 def ruled_report(g, head, ruling):
@@ -217,10 +224,11 @@ def ruled_report(g, head, ruling):
     if not (ruling and path and g.get("fixer_decision") is not None):
         return None
     try:
-        report = osx.read_json(path, {}) or {}
+        report = osx.read_json(path, {})
     except osx.OSFailure:
         return None
-    return path if report.get("status") == "red" and report.get("sha") == head else None
+    return path if (isinstance(report, dict) and report.get("status") == "red"
+                    and report.get("sha") == head) else None
 
 
 def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None, allow_tests=None):
@@ -257,7 +265,7 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
                 g.get("branch"), measured[:12], head[:12]), by=by or "user", **detail)
             tx.put_group(g)
             ack_in(tx, page, by, "ready", why)
-            close_pages(tx, gid, "tickets ready")
+            close_pages(tx, gid, READY)
             return "fix-ended"
         if g.get("state") == "open" and g.get("merge_wait"):   # #75: the merge before its tickets, again
             if g.get("job"):
@@ -267,7 +275,7 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
             event(g, "the merge of main before its tickets is tried again by the user", by=by or "user", **detail)
             tx.put_group(g)
             ack_in(tx, page, by, "ready", why)
-            close_pages(tx, gid, "tickets ready")
+            close_pages(tx, gid, READY)
             return "merge-again"
         if g.get("state") != "stuck":
             raise osx.OSFailure("group %s is %s, not stuck; only a stuck group, a fixing group whose branch "
@@ -282,7 +290,7 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
             event(g, "manual check approved by the user", by=by or "user", **detail)
             tx.put_group(g)
             ack_in(tx, page, by, "ready", why)
-            close_pages(tx, gid, "tickets ready")
+            close_pages(tx, gid, READY)
             return "manual"
         if not any(tx.data.tickets.get(m, {}).get("state") == "merged" for m in g.get("members") or []):
             raise osx.OSFailure("group %s has no merged ticket; ready its tickets one by one instead" % gid)
@@ -308,7 +316,7 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
         event(g, "ready again by the user", by=by or "user", **detail)
         tx.put_group(g)
         ack_in(tx, page, by, "ready", why)
-        close_pages(tx, gid, "tickets ready")
+        close_pages(tx, gid, READY)
         return "to-fixer" if report else None
     done = pool.update(change, "group %s: ready again (main)" % gid)
     if done == "manual":
@@ -434,7 +442,8 @@ WAIT_UNREADABLE = 900    # #116: `wait` ends once the pool could not be read for
 def cmd_wait(pool, args, poll):
     """Print the first new page (of --kind) and return 0, or 1 after --timeout. A read of the pool
     that fails inside the loop (one slow `git fetch`) is no news: one stderr line, read again at the
-    next poll; it ends the wait only after WAIT_UNREADABLE seconds without one good read (#116)."""
+    next poll; it ends the wait only WAIT_UNREADABLE seconds after the first of the failed reads in a
+    row (#116)."""
     kinds = None
     if args.kind is not None:
         kinds = {k.strip() for k in args.kind.split(",") if k.strip()}
@@ -447,7 +456,7 @@ def cmd_wait(pool, args, poll):
         raise osx.OSFailure("--timeout must be greater than 0")
     seen = set(pool.snapshot().inbox)
     end = None if args.timeout is None else time.monotonic() + args.timeout
-    good, failing = time.monotonic(), False
+    failed = None        # when the first of the failed reads in a row was
     while True:
         left = None if end is None else end - time.monotonic()
         if left is not None and left <= 0:
@@ -457,14 +466,14 @@ def cmd_wait(pool, args, poll):
         try:
             inbox = pool.snapshot().inbox
         except osx.OSFailure as exc:
-            since = time.monotonic() - good
+            if failed is None:
+                failed = time.monotonic()
+                print("wait: the pool could not be read, trying again: %s" % exc, file=sys.stderr, flush=True)
+            since = time.monotonic() - failed
             if since >= WAIT_UNREADABLE:
                 raise osx.OSFailure("wait: the pool could not be read for %d s: %s" % (since, exc))
-            if not failing:
-                print("wait: the pool could not be read, trying again: %s" % exc, file=sys.stderr, flush=True)
-            failing = True
             continue
-        good, failing = time.monotonic(), False
+        failed = None
         rows = [(k, v) for k, v in sorted(inbox.items())   # its own questions (asked_by main) do not wake the main session
                 if k not in seen and not v.get("acked") and v.get("asked_by") != pages.MAIN
                 and (kinds is None or v.get("kind") in kinds)]

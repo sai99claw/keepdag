@@ -1483,7 +1483,8 @@ LOCK_SH on `slots/tests` for its whole run. The issuer's wait for it is a slot w
 time limit counts from when the slot is taken). `run_tests.py` does not wait, inside an agent
 neither (the wait would use up the agent's own timeout): while the mark is held it runs nothing and
 exits 2 with machine busy on stderr. Only for a `max_test_runs` place it waits, at most 300 s, and the next call of the same agent keeps
-its position in the line. The regression's test commands get `DEVLOOP_MACHINE` (the
+its position in the line. A call that mixes heavy and light tests runs the light ones at once when no place is free, and only
+the heavy ones wait. The regression's test commands get `DEVLOOP_MACHINE` (the
 mark's path) in the environment, and a test run with it set takes nothing (no slot, no lock, never
 busy). A regression waits for the whole machine at most `regression_timeout_seconds` ("unmeasured" when the
 machine is not free in time) and its run gets `regression_timeout_seconds` from when the machine is taken, and a regression that dies leaves nothing locked. With
@@ -1787,6 +1788,9 @@ only in that run's command line: the main session and the user's own Claude Code
 command's own `--settings` (inline JSON or a file, every occurrence, merged in order) are kept,
 their hooks included, and passed as one inline `--settings`; when one of them cannot be read the
 command runs as configured, without the hook. A settings value `disableAllHooks: true` turns it off.
+
+A claude command gets `CLAUDE_CODE_SHELL=/bin/bash` unless the environment names a shell: in zsh, the macOS
+default, an unquoted `grep --include=*.py` is an error and searches nothing.
 
 `devloop.bash_max_output` (default 15000; null or 0 = each CLI's own limit): a claude command gets
 `BASH_MAX_OUTPUT_LENGTH=<value>` in its environment, the number of characters of a command's output
@@ -2337,8 +2341,9 @@ Platform notes:
 - A ticket moves the group's branch only while it holds that branch's merge turn
   (`<worktrees>/locks/merge-<branch>.lock`, #115). It takes the turn right before the merge, and keeps it
   while it tests again a second time, so quicker tickets cannot make one with long tests start over each
-  time it is done. The others wait (one `waits for its merge turn` event, at most
-  `devloop.slot_wait_seconds`, not counted against the issuer's time).
+  time it is done. The others wait (one `waits for its merge turn` event, not counted against the issuer's
+  time) for at most the longer of `devloop.slot_wait_seconds` and `devloop.issuer_timeout_seconds`, then stop as
+  `stuck` (env): the holder hangs. A work-changing revision that comes in this wait ends the round without a merge.
 - devloop calls only `tests.preflight`, the optional `tests.quick`, `tests.run`, `tests.full` and,
   for the worker's unit tests before merging, `tests.select` and the optional `tests.loadable` (it does not use `regression`). `full` is the regression and must run every layer the
   project has (unit tests, a separate verification layer, every browser engine). `tests.quick`, when
