@@ -22,6 +22,10 @@ All notable changes to KeepDAG are recorded here. The format follows
   one (#116).
 - The fixer's prompt names an updated test's acceptance item by its number instead of repeating its text: with 28
   tickets the list was 353 KB, which took the prompt over `devloop.prompt_max_bytes`; it is now 195 KB with the same content.
+- `actl tickets ready gN --note` on a fixer's decision starts the next fix round at once while the branch is still at
+  the sha the red regression measured; before, the full regression ran again first, sure to be red (#117).
+- The reason in a red run's feedback is the whole message when it fits; a longer one drops lines of brackets first, so
+  the values that differ in a Node assertion diff stay (#118).
 - `devloop.max_test_runs` caps the test runs on the machine across projects, those inside an agent's
   slot included (null = one per 8 GiB of memory; applies when `machine_slots` is set). `run_tests.py`
   waits up to 300 s for a place before it says machine busy.

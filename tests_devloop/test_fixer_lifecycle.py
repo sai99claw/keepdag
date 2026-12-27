@@ -298,6 +298,70 @@ class UncountedRound(FixerCase):
         self.assertEqual(self.fixer_calls(), 0)
 
 
+class RulingGoesToTheFixer(FixerCase):
+    """#117: the answer to a fixer's decision starts the next fix round from the same red report while the
+    branch is still at the sha that report measured; anything else is verified first."""
+
+    def stuck(self, **fields):
+        self.put(**dict({"state": "stuck", "job": None, "fix_round": 1, "fix_agent_round": 1, "fixer_decision": 1,
+                         "fix_end_sha": self.measured}, **fields))
+
+    def ready(self, *extra):
+        res = self.run_py("tickets.py", "ready", "--by", "user", "g1", *extra)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        return res.stdout
+
+    def verified_first(self, *extra):
+        out = self.ready(*extra)
+        self.assertIn("goes back to the regression", out)
+        g = self.group()
+        self.assertNotIn("fix_retry", g)
+        self.assertNotIn("fix_report", g)
+        self.assertEqual(self.advance(), [("regression", "g1")])
+
+    def test_a_note_starts_the_fixer_without_a_regression(self):
+        self.stuck()
+        self.assertIn("goes back to the fixer with your ruling", self.ready("--note", "apply the patch"))
+        g = self.group()
+        self.assertEqual((g["state"], g["fix_round"], g["notes"][-1]["text"]), ("pr", 0, "apply the patch"), g)
+        self.assertEqual(g["history"][-1].get("to"), "fixer", g["history"][-1])
+        for key in ("fixer_decision", "fix_end_sha", "fix_agent_round"):
+            self.assertNotIn(key, g)
+        self.assertEqual(self.advance(), [("fixer", "g1", self.report, 1)])
+
+    def test_a_test_grant_is_a_ruling_too(self):
+        self.commit_on_branch("test_old.py", "def test_a():\n    pass\n", "a test")
+        self.report = self.write_report("red2.json", self.head())
+        self.stuck(fix_end_sha=self.head())
+        self.assertIn("goes back to the fixer", self.ready("--allow-test", "test_old.py"))
+        self.assertEqual(self.advance(), [("fixer", "g1", self.report, 1)])
+
+    def test_without_a_ruling_the_group_is_verified(self):
+        self.stuck()
+        self.verified_first()
+
+    def test_a_blank_note_is_no_ruling(self):
+        self.stuck()
+        self.verified_first("--note", "  ")
+
+    def test_a_branch_that_moved_is_verified(self):
+        self.stuck()
+        self.commit_on_branch("impl_1.txt", "fixed\n", "fix by the main session")
+        self.verified_first("--note", "fixed by hand")
+
+    def test_a_group_stuck_for_another_reason_is_verified(self):
+        self.stuck(fixer_decision=None)
+        self.verified_first("--note", "try again")
+
+    def test_a_report_that_is_gone_or_not_red_is_verified(self):
+        self.stuck(fix_report=os.path.join(self.tmp, "gone.json"))
+        self.verified_first("--note", "n")
+        with open(self.report, "w") as fh:
+            json.dump({"status": "unmeasured", "sha": self.measured}, fh)
+        self.stuck()
+        self.verified_first("--note", "n")
+
+
 class BranchMovedPastTheRound(FixerCase):
     """#69: the main session fixed the branch itself."""
 

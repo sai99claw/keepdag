@@ -159,7 +159,7 @@ def default_options(kind, ref, subject=None):
             return [option("release", "the release of %s runs again" % ref),
                     option("ack", "nothing runs; %s stays landed as it is" % ref)]
         first = (option("rerun", "%s is verified again once the environment is fixed" % ref) if kind == "env"
-                 else option("group-ready", "%s goes back to the regression, with your note for its fixer" % ref))
+                 else option("group-ready", "%s goes on with your note: to its fixer, or to the regression when its branch moved" % ref))
         return [first, option("group-cancel", "%s is cancelled with its unfinished tickets; its branch is kept" % ref)]
     return [option("ack", "nothing is run; the page is marked read")]
 

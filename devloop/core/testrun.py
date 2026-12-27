@@ -43,6 +43,9 @@ CUT_SHARE, CUT_MAX = 10, 180   # cut_margin: a tenth of the limit, at most 3 min
 # a row's exception that a run cut by its own limit raises in the test it stopped
 TIMEOUT_EXC = re.compile(r"(^|\.)(Timeout|TimeoutError|TimeoutExpired|Killed|DidNotRun|NotRun)$")
 
+# a line of an assertion's diff that holds no value: only brackets and markers, or Node's legend (#118)
+DIFF_FRAME_RE = re.compile(r"[-+?^~\s\[\]{}(),;.]*|\+ actual - expected.*")
+
 
 class Outcome:
     def __init__(self, status, failures=None, env_rows=None, detail="", log_dir=None, rows=None,
@@ -69,14 +72,19 @@ class Outcome:
 
 
 def reason(row, limit=300):
-    """Why a failing row failed, on one line (#113): the first lines of its message and its last (where
-    unittest puts the test's own words), or the last of its excerpt, with the exception's name when they
-    do not say it; a long one loses its middle. "" when the row has none of them."""
+    """Why a failing row failed, on one line (#113): its whole message when that fits in `limit` (#118),
+    else the message without DIFF_FRAME_RE lines, its first lines and its last (where unittest puts the
+    test's own words); or the last of its excerpt, with the exception's name when they do not say it; a
+    long one loses its middle. "" when the row has none of them."""
     def lines(key):
         text = re.sub(r"\x1b\[[0-9;]*m", "", str(row.get(key) or ""))
         return [" ".join(line.split()) for line in text.splitlines() if line.strip()]
     said = lines("message")
-    text = " | ".join(said[:3] + said[3:][-1:] or lines("excerpt")[-1:])
+    if len(" | ".join(said)) > limit:
+        said = [line for line in said if not DIFF_FRAME_RE.fullmatch(line)] or said
+    if len(" | ".join(said)) > limit:
+        said = said[:3] + said[3:][-1:]
+    text = " | ".join(said or lines("excerpt")[-1:])
     exc = str(row.get("exception") or "")
     if exc and exc.split(".")[-1] not in text:
         text = exc + ": " + text if text else exc

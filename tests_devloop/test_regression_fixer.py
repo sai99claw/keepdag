@@ -343,6 +343,8 @@ class T52Acceptance(LoopCase):
         self.assertIn(self.HEADER, prompt.splitlines())
         self.assertIn("keep the newer output", prompt)
         self.assertNotIn("WEB INPUT", prompt)
+        events = [e.get("event") for e in self.snap().groups["g1"]["history"]]
+        self.assertEqual(events.count("regression started"), 2, "#117: the red one and the one after the fix: %s" % events)
 
     def test_item3_rejected_hand_in_stops_the_group_with_a_decision_page(self):
         self.add(1)

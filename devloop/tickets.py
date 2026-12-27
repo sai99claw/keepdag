@@ -209,8 +209,23 @@ def _grant_tests(tx, g, repo, page, allow_tests, by, why):
     return added
 
 
+def ruled_report(g, head, ruling):
+    """#117: the red report the next fix round starts from when `tickets ready` answers a fixer's decision
+    (`ruling`: a note or a test grant) and the branch is still at the sha that report measured, so a
+    regression could only be red again; None when the group is to be verified first."""
+    path = g.get("fix_report")
+    if not (ruling and path and g.get("fixer_decision") is not None):
+        return None
+    try:
+        report = osx.read_json(path, {}) or {}
+    except osx.OSFailure:
+        return None
+    return path if report.get("status") == "red" and report.get("sha") == head else None
+
+
 def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None, allow_tests=None):
-    """Send a stuck group (branch kept, at least one merged member) back to the regression.
+    """Send a stuck group (branch kept, at least one merged member) back to the regression, or, with the
+    ruling its fixer asked for and an unchanged branch, straight to its fixer (ruled_report).
     Only the group is written; its tickets stay as they are. A fixing group (or a pr group
     waiting to start a fix round, fix_retry) goes back too when its branch moved past the sha its
     fix round was measured on and no fixer agent of the round runs (#69, fix_round_ends): the
@@ -226,7 +241,7 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
         g = tx.data.groups.get(gid)
         if not g:
             raise osx.OSFailure("no group %s" % gid)
-        _grant_tests(tx, g, Git(cfg.root), page, allow_tests, by, why)
+        granted = _grant_tests(tx, g, Git(cfg.root), page, allow_tests, by, why)
         if g.get("state") == "fixing" or (g.get("state") == "pr" and g.get("fix_retry")):
             measured, head = fix_round_ends(g, Git(cfg.root))
             rnd = int(g.get("fix_round") or 0)
@@ -279,17 +294,22 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
             text = "main session changed %s: %s..%s" % (g["branch"], seen[:12], head[:12])
             event(g, text, by=by or "user", old=seen, new=head)
             moved.append(text)
+        report = ruled_report(g, head, (note or "").strip() or granted)
         set_group_state(g, "pr")
         g["fix_round"], g["job"] = 0, None
         g.pop("fix_end_sha", None)   # the user's re-verify is not the regression after a fix round
-        for key in ("fix_retry", "fix_report", "paused", "fixer_decision"):   # no fixer with the old report: verify first
-            g.pop(key, None)
+        for key in ("fix_retry", "fix_report", "paused", "fixer_decision", "fix_agent_round"):
+            g.pop(key, None)         # no fixer with the old report: verify first
         detail = {"why": why}
+        if report:
+            g["fix_retry"], g["fix_report"] = True, report
+            detail["to"] = "fixer"
         _add_note(g, note, by, via, detail)
         event(g, "ready again by the user", by=by or "user", **detail)
         tx.put_group(g)
         ack_in(tx, page, by, "ready", why)
         close_pages(tx, gid, "tickets ready")
+        return "to-fixer" if report else None
     done = pool.update(change, "group %s: ready again (main)" % gid)
     if done == "manual":
         print("group %s: manual check approved; it lands at the controller's next tick (a controller "
@@ -305,6 +325,10 @@ def cmd_ready_group(pool, cfg, gid, why, note=None, by=None, page=None, via=None
         return 0
     for text in moved:
         print("group %s: %s (recorded as a group event)" % (gid, text))
+    if done == "to-fixer":
+        print("group %s goes back to the fixer with your ruling (fix rounds reset to 0); no regression first: its "
+              "branch is still at the sha the red one measured" % gid)
+        return 0
     print("group %s goes back to the regression (fix rounds reset to 0)" % gid)
     return 0
 

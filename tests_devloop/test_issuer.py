@@ -5715,12 +5715,23 @@ class NoTestsIsRed(LoopCase):
                 ({"message": "Lists differ: ['a.py:4'] != []\n\nFirst list contains 1 additional elements.\n"
                              "First extra element 0:\n'a.py:4'\n\n- ['a.py:4']\n+ [] : raw sql outside the store"},
                  ": Lists differ: ['a.py:4'] != [] | First list contains 1 additional elements. | "
-                 "First extra element 0: | + [] : raw sql outside the store"),
+                 "First extra element 0: | 'a.py:4' | - ['a.py:4'] | + [] : raw sql outside the store"),
                 ({"excerpt": "Traceback\nValueError: x\n"}, ": ValueError: x"),
                 ({"exception": "KeyError"}, ": KeyError"), ({}, ""),
                 ({"message": "x" * 400 + "y" * 150}, ": " + "x" * 145 + " ... " + "y" * 150)):
             out = testrun.Outcome(testrun.RED, failures=[dict(row, id="a.b")])
             self.assertEqual(out.summary(), "1 failing:\n- a.b" + want)
+
+    def test_the_reason_keeps_the_differing_values_of_a_node_diff(self):
+        """#118: brackets and the legend are the first to go when the message is too long."""
+        from core import testrun
+        node = "no overflow\n+ actual - expected\n\n+ [\n+   '%s'\n+ ]\n- []\n"
+        self.assertEqual(testrun.reason({"message": node % "scrollWidth=373 > 360"}),
+                         "no overflow | + actual - expected | + [ | + 'scrollWidth=373 > 360' | + ] | - []")
+        self.assertEqual(testrun.reason({"message": node % ("w" * 250)}), "no overflow | + '%s'" % ("w" * 250))
+        many = "own words\n+ actual - expected\n\n+ [\n" + "".join("+   'value %d'\n" % i for i in range(60)) + "+ ]\n- []"
+        self.assertEqual(testrun.reason({"message": many}), "own words | + 'value 0' | + 'value 1' | + 'value 59'")
+        self.assertEqual(testrun.reason({"message": "[\n" * 200}), "[ | [ | [ | [", "nothing but brackets stays as it is")
 
     def test_only_a_cut_run_or_a_marked_row_is_not_finished(self):
         from core import testrun
