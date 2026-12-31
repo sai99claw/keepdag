@@ -41,6 +41,8 @@ DUE_AGE = 3 * 24 * 3600
 MIN_GAP = 24 * 3600
 MAX_TEXT = 1200
 MAX_MOVED = 50
+MAX_CHECKS = 3          # checks proposed by one consolidation
+CHECKS_KEPT = 100       # proposals memory/state.json 'checks' keeps, newest last
 DAY = 24 * 3600
 USE_DAYS = 14          # readers_section counts the readers' runs of the last 14 days
 ROLES = ("creator", "worker", "verifier", "reviewer", "fixer", "merger", "consolidator")
@@ -686,3 +688,55 @@ def moved_rows(rows, layer, name, source):
         keep.append({"layer": to, "name": target, "text": text.strip()[:MAX_TEXT], "source": source,
                      "at": osx.now()})
     return keep
+
+
+def _flat(text):
+    return " ".join(str(text).split()).casefold()
+
+
+def proposed_checks(snap):
+    rows = (snap.memory_state or {}).get("checks")
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def check_rows(rows, snap, path):
+    """A consolidator's "checks" list (D-178): lessons of memory file `path` a program could enforce,
+    each {"text": the lesson, "check": what to check}. At most MAX_CHECKS; bad entries and ones
+    proposed before (the same check, or the same lesson of the same file) are dropped, not fatal."""
+    if not isinstance(rows, list):
+        return []
+    seen = {_flat(r.get("check")) for r in proposed_checks(snap)}
+    seen |= {(r.get("path"), _flat(r.get("text"))) for r in proposed_checks(snap)}
+    keep = []
+    for row in rows:
+        if len(keep) == MAX_CHECKS:
+            break
+        if not isinstance(row, dict):
+            continue
+        text, check = row.get("text"), row.get("check")
+        if not all(isinstance(v, str) and v.strip() for v in (text, check)):
+            continue
+        marks = {_flat(check), (path, _flat(text))}
+        if marks & seen:
+            continue
+        seen |= marks
+        keep.append({"path": path, "text": text.strip()[:MAX_TEXT], "check": check.strip()[:MAX_TEXT],
+                     "at": osx.now()})
+    return keep
+
+
+def checks_section(snap, path):
+    """The checks already proposed for memory file `path`, for the consolidator's prompt."""
+    rows = [r for r in proposed_checks(snap) if r.get("path") == path]
+    return "\n".join("- %s" % " ".join(str(r.get("check")).split()) for r in rows) or "(none)"
+
+
+def checks_page(path, rows):
+    """The text of the page that hands proposed checks to the main session. Nothing is opened by it."""
+    out = ["%d lesson(s) of %s could be enforced by a program instead of remembered." % (len(rows), path),
+           "Nothing was opened, and the lines stay in memory. For each one worth it, open a ticket: "
+           "actl new --request \"...\", asking its worker to hand in a lesson that the check now exists, so the "
+           "next consolidation can drop the line."]
+    for i, row in enumerate(rows, 1):
+        out += ["", "%d. check: %s" % (i, row["check"]), "   lesson: %s" % row["text"]]
+    return "\n".join(out)

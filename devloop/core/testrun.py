@@ -272,10 +272,31 @@ def display_kept_on(cfg, command, ids):
     if sys.platform != "darwin" or not isinstance(heavy, list) or not heavy or not os.access(CAFFEINATE, os.X_OK) \
             or (command == "run" and slots.light(cfg, list(ids))):
         return None
+    fd, log = tempfile.mkstemp(prefix="devloop-display-")
+    os.close(fd)
     try:         # -d alone does not wake a display that is off
-        return osx.spawn(["sh", "-c", '"$0" -u -t 5 & exec "$0" -d -w "$1"', CAFFEINATE, str(os.getpid())])
-    except osx.OSFailure:
+        awake = osx.spawn(["sh", "-c", '{ "$0" -u -t 5 || echo "waking the display failed (rc $?)"; } & '
+                                       'exec "$0" -d -w "$1"', CAFFEINATE, str(os.getpid())], log_path=log)
+    except osx.OSFailure as exc:
+        os.unlink(log)
+        print("display: %s; tests that count frames may go red" % exc, file=sys.stderr)
         return None
+    awake.log = log
+    return awake
+
+
+def display_let_go(awake):
+    """End what display_kept_on() started; one stderr line when it had failed."""
+    early = awake.poll()
+    awake.terminate()
+    awake.wait()
+    with open(awake.log, errors="replace") as fh:
+        said = " ".join(fh.read().split())
+    os.unlink(awake.log)
+    if early is not None:
+        said = ("%s; " % said if said else "") + "keeping it on ended early (rc %s)" % early
+    if said:
+        print("display: %s; tests that count frames may go red" % said[:400], file=sys.stderr)
 
 
 def run(cfg, code_root, command, ids=(), timeout=None, keep_dir=None, limit=None):
@@ -299,8 +320,7 @@ def run(cfg, code_root, command, ids=(), timeout=None, keep_dir=None, limit=None
     finally:
         osx.stop_marked("KEEPDAG_TEST_OUT", out)
         if awake is not None:
-            awake.terminate()
-            awake.wait()
+            display_let_go(awake)
     took = dict(elapsed=time.time() - began, timeout=seconds, limit=why)
     if res.timed_out:
         return Outcome(UNMEASURED, detail="%s timed out" % command, log_dir=out, timed_out=True, **took)

@@ -142,6 +142,37 @@ class KeeperBalance(LoopCase):
         self.assertEqual(self.snap().memory_state["runs"][-1]["moved"], 2)
         self.assertNotIn("a verifier line", self.memory_texts("memory/role/worker.md"))
 
+    def test_checks_go_to_the_main_session_once(self):
+        key = "memory/role/worker.md"
+        self.plan(consolidator={"*": ["checks"]})
+        self.env["FAKE_CHECKS"] = json.dumps([
+            {"text": "Register every new test file.", "check": "Fail when a test file is not listed."},
+            {"text": "no check"}, "not a dict", {"text": " ", "check": "x"},
+            {"text": "Register  every new test FILE.", "check": "the same lesson again"},
+            {"text": "b", "check": "check b"}, {"text": "c", "check": "check c"}, {"text": "d", "check": "check d"}])
+        self.lesson()
+        self.keep()
+        snap = self.snap()
+        self.assertEqual([r["check"] for r in snap.memory_state["checks"]],
+                         ["Fail when a test file is not listed.", "check b", "check c"])
+        self.assertEqual(snap.memory_state["runs"][-1]["checks"], 3)
+        found = [p for p in snap.inbox.values() if p.get("ref") == key]
+        self.assertEqual([(p["kind"], p["audience"]) for p in found], [("decision", "main")])
+        self.assertIn("lesson: Register every new test file.", found[0]["text"])
+        self.assertNotIn("options repaired", found[0]["text"])
+        self.assertEqual(snap.tickets, {}, "nothing is opened by itself")
+
+        self.env["FAKE_CHECKS"] = json.dumps([{"text": "other words", "check": "fail when a test file is NOT listed."}])
+        self.lesson()
+        time.sleep(1.1)          # a run folder is named by the second
+        with open(os.path.join(self.keep(), "prompt.md")) as fh:
+            prompt = fh.read()
+        self.assertIn("- Fail when a test file is not listed.\n- check b", prompt)
+        self.assertNotIn("{proposed_checks}", prompt)
+        snap = self.snap()
+        self.assertEqual(len(snap.memory_state["checks"]), 3)
+        self.assertEqual(len([p for p in snap.inbox.values() if p.get("ref") == key]), 1, "no second page")
+
     def test_reweigh_is_due_with_zero_lessons_and_the_keeper_runs(self):
         from core.config import Config
         key = "memory/role/worker.md"

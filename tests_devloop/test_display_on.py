@@ -1,5 +1,7 @@
 """#119: a heavy test run on macOS wakes the display and keeps it on until it ends."""
 
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -72,8 +74,29 @@ class DisplayOn(unittest.TestCase):
     def test_a_heavy_id_holds_it(self):
         awake = testrun.display_kept_on(self.cfg(), "run", ["e2e/a"])
         self.assertIsNotNone(awake)
-        awake.terminate()
+        said = io.StringIO()
+        self.lines()
+        with contextlib.redirect_stderr(said):
+            testrun.display_let_go(awake)
+        self.assertEqual(said.getvalue(), "", "nothing to say when it worked")
+        self.assertFalse(os.path.exists(awake.log))
+
+    def test_a_failure_leaves_one_line(self):
+        fake = os.path.join(os.path.dirname(self.calls), "broken")
+        with open(fake, "w") as fh:
+            fh.write("#!/bin/sh\nexit 3\n")
+        os.chmod(fake, 0o755)
+        with mock.patch.object(testrun, "CAFFEINATE", fake):
+            awake = testrun.display_kept_on(self.cfg(), "full", [])
         awake.wait()
+        until = time.time() + 10
+        while not os.path.getsize(awake.log) and time.time() < until:
+            time.sleep(0.05)
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            testrun.display_let_go(awake)
+        self.assertEqual(said.getvalue(), "display: waking the display failed (rc 3); keeping it on ended early "
+                                          "(rc 3); tests that count frames may go red\n")
 
 
 if __name__ == "__main__":

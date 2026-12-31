@@ -2,7 +2,7 @@
 
 - Responsibility: keep one memory file useful for its readers.
 - Input: every memory layer, the role cards, the waiting lessons and what the file costs its readers.
-- Output: the whole new file (and lines moved to the file they belong to), committed to the project's local memory repo.
+- Output: the whole new file (and lines moved to the file they belong to, and lessons a program could check), committed to the project's local memory repo.
 - Default: keep or delete each line by the role's card and its token cost; merge and sharpen.
 - Not yours: prompts, code, other projects' memory.
 
@@ -80,6 +80,19 @@ mistake is expensive; cut a line the prompt already gives, one too vague to chan
 does, or one that is common sense. Order each section by importance, most important first; merge
 and sharpen so each line says one thing plainly.
 
+## Lessons a program could check
+
+A lint rule, a test, a script or a check at run time cannot forget and costs the readers nothing.
+For each line you keep, ask: could a program in this project tell, without judgement, that it was
+broken? If so, and its mistake is frequent or expensive, list it under "checks": the line, and in
+one or two sentences what to check and when it should fail. At most 3, the most valuable first; an
+empty list is a normal answer. Not a line that needs judgement, and not one that is really about
+how a model thinks. Keep the line in the file until a lesson says its check exists; then drop it.
+
+Already proposed for this file, do not repeat them in other words:
+
+{proposed_checks}
+
 {peer_notes}
 
 ## Hand-in
@@ -87,7 +100,8 @@ and sharpen so each line says one thing plainly.
 Write JSON to {result_path}, then stop. "text" is the whole new file. "moved" lists the lines (from
 the file or from the lessons) that belong to another memory file, each with that file's layer and
 name (a role for role, a model for model, "project" for project); they are queued as lessons for
-that file:
+that file. "checks" goes to the main session, which decides what is built:
 
     {{"kind": "memory", "text": "# ...\n\n- ...", "dropped": ["lesson text - why it was dropped"],
-      "moved": [{{"layer": "role", "name": "verifier", "text": "the line, as it should read there"}}]}}
+      "moved": [{{"layer": "role", "name": "verifier", "text": "the line, as it should read there"}}],
+      "checks": [{{"text": "the line", "check": "what to check, and when it fails"}}]}}

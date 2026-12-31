@@ -1205,3 +1205,9 @@ Source: `sai99claw/tabby_pool` default branch, commit 7a5c0cfb (read 2026-10-21 
 - 12 個 prompt 的清單：第 2、4、10、12 項已做，程式改動見 D-177。
 - 暫存資料夾重開後可能清空。還要用的腳本、審查全文和 D-176 的測試結果在 `local/scratch-2026-12-28/`(不進 git)。
 - 還沒處理的同 D-176 那一節。
+
+## 2027-01-01 D-178:能自動檢查的經驗(直接改)
+- 換版後看：下游專案下一次整理記憶後，主線收件匣有沒有「could be enforced by a program」那一頁，建議有沒有用。太空泛就改 `prompts/consolidator.md` 的「Lessons a program could check」。
+- 喚醒螢幕失敗時，測試的 stderr 會有一行 `display: ...`。
+- 還沒做、只是建議：大檔案的讀取擋法。實測 20 到 40 KB 的程式碼和文件被擋後，七成還是分次讀了八成以上;使用者還沒決定要不要放寬。
+- 還沒處理的同前一節。

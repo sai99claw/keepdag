@@ -461,6 +461,8 @@ elif role == "consolidator":
     done = {"kind": "memory", "text": "# Role memory: worker\n\n- merged %d lessons\n" % count}
     if action == "move":   # #39: hand in lines that belong to other memory files ($FAKE_MOVED)
         done["moved"] = json.loads(os.environ["FAKE_MOVED"])
+    if action == "checks":   # D-178: lessons a program could enforce ($FAKE_CHECKS)
+        done["checks"] = json.loads(os.environ["FAKE_CHECKS"])
     hand(done)
 elif role == "creator" and '{"kind": "placement"' in prompt_in:   # D-154: a placement run
     placed = os.environ.get("FAKE_PLACEMENT")

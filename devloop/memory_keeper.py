@@ -6,7 +6,8 @@ lessons waiting for it and writes the whole file again (D-013: not one session d
 the consolidator is the configured higher model). The lessons it was shown are removed; ones
 that arrived meanwhile stay for next time. With no lesson waiting the file is re-weighed as it
 stands, but only when devloop.memory_reweigh_days says it is due (else nothing runs). Lines the
-consolidator hands in under "moved" are queued as lessons for the memory file they belong to. The attempt is recorded either way, so a failing
+consolidator hands in under "moved" are queued as lessons for the memory file they belong to; lessons
+it lists under "checks" (a program could enforce them) go on one page for the main session (D-178). The attempt is recorded either way, so a failing
 consolidation is retried after 24 hours, not in a loop.
 
 The file is written in the memory folder (devloop.memory, through memory.write_files); the
@@ -35,8 +36,9 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core import agents, osx, phase, promptsize, ticketlock  # noqa: E402
-from core import cooldown, memory  # noqa: E402
+from core import cooldown, memory, pages  # noqa: E402
 from core.config import Config, pool_for  # noqa: E402
+from core.pool import page_in  # noqa: E402
 
 
 class NotRecorded(Exception):
@@ -199,6 +201,7 @@ def _keep(cfg, pool, layer, name, cur, costs, check=None):
         "readers": memory.readers_section(cfg, layer, name, snap),
         "reader_prompts": ", ".join(memory.prompt_paths(cfg, layer, name)) or "(none)",
         "reweigh": reweigh,
+        "proposed_checks": memory.checks_section(snap, path),
         "memory": agents.MEMORY_MARK,
     }
     hook = quota_hook(pool, path, costs)
@@ -223,6 +226,7 @@ def _keep(cfg, pool, layer, name, cur, costs, check=None):
     stamp = osx.now()
     moved = memory.moved_rows((moved_from.result or {}).get("moved"), layer, name,
                               "moved by the consolidation of %s at %s" % (path, stamp)) if ok else []
+    checks = memory.check_rows((moved_from.result or {}).get("checks"), snap, path) if ok else []
     problem = None
     if ok:
         try:
@@ -237,8 +241,11 @@ def _keep(cfg, pool, layer, name, cur, costs, check=None):
         state.pop("waiting", None)
         state.setdefault("last", {})[path] = osx.now()
         state.setdefault("runs", []).append({"path": path, "at": osx.now(), "ok": bool(ok),
-                                             "lessons": len(rows), "moved": len(moved), "cost": costs})
+                                             "lessons": len(rows), "moved": len(moved), "checks": len(checks) if ok else 0,
+                                             "cost": costs})
         del state["runs"][:-50]
+        if ok and checks:
+            state["checks"] = (memory.proposed_checks(tx.data) + checks)[-memory.CHECKS_KEPT:]
         tx.write("memory/state.json", state)
         if discussion:
             tx.write_text("memory/discussions/%s-%s-%s.md" % (
@@ -249,6 +256,11 @@ def _keep(cfg, pool, layer, name, cur, costs, check=None):
             prefix = "moved-%s-%s-%s" % (stamp.replace(":", ""), layer, memory._safe(name))
             for i, row in enumerate(moved):
                 tx.write("memory/inbox/%s-%02d.json" % (prefix, i), row)
+            if checks:
+                page_in(tx, "decision", path, memory.checks_page(path, checks), audience=pages.MAIN, **pages.ask(
+                    "Which of these %d lesson(s) of %s should become a check?" % (len(checks), path),
+                    [pages.option("ack", "nothing is opened by this page; open tickets for the ones worth it")],
+                    "a check cannot be forgotten and costs no prompt tokens"))
     pool.update(change, "memory: consolidated %s (%d lessons%s)%s" % (
         path, len(rows), ", %d moved" % len(moved) if moved else "", "" if ok else " - failed"))
     if not ok:
